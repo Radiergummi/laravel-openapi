@@ -429,7 +429,7 @@ final class SpecTreeBuilder
                     $schema = $mediaType->schema ?? null;
 
                     if ($schema !== null && !is_array($schema) && is_defined($schema)) {
-                        $ref = SchemaAccessor::extractRef($schema);
+                        $ref = SchemaAccessor::extractBodyRef($schema);
 
                         if ($ref !== null) {
                             $schemaRef = $ref;
@@ -689,7 +689,7 @@ final class SpecTreeBuilder
                             && !is_array($schema)
                             && is_defined($schema)
                         ) {
-                            $ref = SchemaAccessor::extractRef($schema);
+                            $ref = SchemaAccessor::extractBodyRef($schema);
 
                             if ($ref !== null) {
                                 $schemaRef = $ref;

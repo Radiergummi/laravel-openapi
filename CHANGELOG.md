@@ -103,6 +103,7 @@ All notable changes to this project are documented here.
 - Internal: the four per-site return-scan statement-limit constants are consolidated into a single shared `Support\MethodBody\ReturnScan::STATEMENT_LIMIT` backstop. No behaviour change. (#577)
 - The `response.no-success` lint rule now also stays silent for an operation that documents a 3xx, alongside the existing `default`-response skip: what the rule catches is an operation documenting *failure only*, and a redirect is a documented outcome, not an absent one. It still fires for an operation carrying error responses alone. (#550)
 - The installed package no longer ships the test suite, examples, survey tooling, or docs (`.gitattributes` `export-ignore`).
+- Fixed (lint): a nullable structured body (`?SomeData`, emitted as `oneOf: [{$ref}, {type: null}]`) is no longer read as body-less by the lint tree. The response and request-body nodes now recover the component reference through the nullable wrapper, so `response.status-unconventional` stops firing on a POST/DELETE `200` that returns one, and `response.example-missing` and `operation.response-type-abstract` start inspecting it. (#629)
 
 ### Fixed
 - Compatibility with `zircote/swagger-php` 6.4, which moved `OpenApi\Pipeline` to `OpenApi\Utils\Pipeline` and now hands the base class to `withProcessorPipeline()` callbacks. The SwaggerPhp harvester's callback no longer pins the old subclass in a parameter type, so the scan works across the whole supported range (5.8, 6.1 to 6.4).
