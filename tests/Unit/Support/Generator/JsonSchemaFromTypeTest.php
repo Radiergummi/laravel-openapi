@@ -32,6 +32,7 @@ it('maps a property typed against DateTimeInterface to string/date-time', functi
 });
 
 it('maps a concrete date class to string/date-time', function (string $className): void {
+    /** @var class-string $className */
     $schema = new JsonSchemaFromType(new NullLogger(), new ComponentSchemaRegistry())
         ->fromType(new ObjectType($className));
 

@@ -13,7 +13,7 @@ final readonly class UriParameterDescriptor
 {
     /**
      * @param string                 $name            Parameter name as it appears in the URI template.
-     * @param Type                   $type            Resolved symfony/type-info Type tree.
+     * @param Type<mixed>            $type            Resolved symfony/type-info Type tree.
      * @param bool                   $optional        True when the type allows null (`?Foo` or `Foo|null`).
      * @param null|string            $whereConstraint Raw regex from a `#[Where*]` attribute or `$route->wheres[]`.
      * @param null|WhereKind         $whereKind       Semantic classification of the constraint.

@@ -85,9 +85,10 @@ final readonly class JsonSchemaFromType
     ) {}
 
     /**
-     * @param null|callable(string): ?OA\Schema $leafClassSchema resolves a leaf class FQCN to a
-     *                                                           schema; when it returns non-null it
-     *                                                           wins over the built-in leaf handling
+     * @param Type<mixed>                             $type
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema resolves a leaf class FQCN to a
+     *                                                                 schema; when it returns non-null it
+     *                                                                 wins over the built-in leaf handling
      */
     public function fromType(Type $type, ?callable $leafClassSchema = null): OA\Schema
     {
@@ -153,7 +154,8 @@ final readonly class JsonSchemaFromType
     /**
      * The caller-supplied leaf schema for a class, or null when no callback is given or it declines.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param class-string                            $className
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function leafOrBuiltin(string $className, ?callable $leafClassSchema): ?OA\Schema
     {
@@ -264,7 +266,7 @@ final readonly class JsonSchemaFromType
      * symfony's constructor, so properties serialize in sorted-key order. An open shape
      * (`array{…, ...}`) contributes an `additionalProperties` value schema from its extra value type.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function fromArrayShape(ArrayShapeType $type, ?callable $leafClassSchema): OA\Schema
     {
@@ -307,8 +309,8 @@ final readonly class JsonSchemaFromType
      * collection classes are array-like; any other generic class (`JsonResource<int>`) is not, and
      * degrades to the unmapped fallback.
      *
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
-     * @param null|callable(string): ?OA\Schema                                                                                 $leafClassSchema
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
+     * @param null|callable(class-string): ?OA\Schema                                                                     $leafClassSchema
      */
     private function fromCollectionType(CollectionType $type, ?callable $leafClassSchema): OA\Schema
     {
@@ -344,7 +346,7 @@ final readonly class JsonSchemaFromType
      * (the shape `T[]` and `iterable<V>` resolve to) is a list, matching the phpstan path's treatment
      * of `T[]` / `iterable<T>`.
      *
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
      */
     private function isMap(CollectionType $type): bool
     {
@@ -358,7 +360,8 @@ final readonly class JsonSchemaFromType
      * A `mixed`-valued map is a permissive map (`additionalProperties: true`), matching the Spatie
      * Data path; otherwise the value type's schema.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param Type<mixed>                             $valueType
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function mapValueSchema(Type $valueType, ?callable $leafClassSchema): OA\Schema|bool
     {
@@ -373,7 +376,7 @@ final readonly class JsonSchemaFromType
      * Whether the collection wraps an array/iterable builtin or one of the recognised collection
      * classes; a generic over any other class (e.g. `JsonResource<int>`) is not array-like.
      *
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
      */
     public function isArrayLikeCollection(CollectionType $type): bool
     {
@@ -416,7 +419,7 @@ final readonly class JsonSchemaFromType
         return new OA\Schema(['type' => 'array', 'items' => $items]);
     }
 
-    /** @param ObjectType<class-string> $type */
+    /** @param ObjectType<object> $type */
     private function fromObjectType(ObjectType $type): OA\Schema
     {
         $className = $type->getClassName();

@@ -22,13 +22,13 @@ final readonly class ReturnShape
 {
     /**
      * @param ReturnContainer    $container     single value vs. list vs. paginated envelope
-     * @param null|Type          $itemType      for {@see ReturnContainer::Single} the whole return
+     * @param null|Type<mixed>   $itemType      for {@see ReturnContainer::Single} the whole return
      *                                          type; for {@see ReturnContainer::ListOf} /
      *                                          {@see ReturnContainer::Paginated} the element type;
      *                                          null when it cannot be resolved
      * @param null|PaginatorKind $paginatorKind set only when $container is {@see ReturnContainer::Paginated}
      * @param bool               $nullable      whether the return may be null (`?T`, `T|null`)
-     * @param list<Type>         $unionMembers  the resolved non-null members of a multi-class union
+     * @param list<Type<mixed>>  $unionMembers  the resolved non-null members of a multi-class union
      *                                          return; empty for every non-union shape
      */
     public function __construct(

@@ -911,6 +911,8 @@ final class EloquentModelToSchema
      * Related models become a pooled `$ref`; other classes are shaped by JsonSchemaFromType.
      * Supplied as the leaf-class callback to JsonSchemaFromType.
      *
+     * @param class-string $className
+     *
      * @throws ReflectionException
      */
     private function classTagSchema(string $className): OA\Schema

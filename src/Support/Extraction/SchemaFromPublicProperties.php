@@ -170,7 +170,7 @@ final class SchemaFromPublicProperties
      * The reader's leaf callback: resolve a nested plain object to its pooled `$ref`, or null so the
      * reader omits the property rather than stubbing it.
      *
-     * @return callable(string): ?OA\Schema
+     * @return callable(class-string): ?OA\Schema
      */
     private function leafCallback(): callable
     {

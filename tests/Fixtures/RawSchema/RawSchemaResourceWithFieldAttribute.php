@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Tests\Fixtures\RawSchema;
 
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Radiergummi\OpenApi\Attributes\RawSchema;
 use Radiergummi\OpenApi\Plugins\ApiResources\Attributes\ResourceField;
@@ -23,7 +24,7 @@ use Radiergummi\OpenApi\Plugins\ApiResources\Attributes\ResourceField;
 class RawSchemaResourceWithFieldAttribute extends JsonResource
 {
     /** @return array<string, mixed> */
-    public function toArray($request): array
+    public function toArray(Request $request): array
     {
         return ['ignored' => 'this would be inferred without #[RawSchema]'];
     }
