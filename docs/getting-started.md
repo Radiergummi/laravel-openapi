@@ -70,7 +70,7 @@ extra packages:
 
 ```php
 /**
- * @property string $id
+ * @property int    $id
  * @property string $number
  * @property string $origin
  * @property string $destination

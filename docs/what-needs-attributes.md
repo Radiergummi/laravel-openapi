@@ -52,7 +52,7 @@ A typed return whose schema the generator can read end to end. The model's
 
 ```php
 /**
- * @property string $id
+ * @property int    $id
  * @property string $number
  * @property Carbon $departs_at
  */

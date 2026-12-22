@@ -30,7 +30,7 @@ operation — parameters, response, and a reusable component schema:
 
 ```php
 /**
- * @property string $id
+ * @property int    $id
  * @property string $number
  * @property string $origin
  * @property string $destination
@@ -84,15 +84,15 @@ components:
   schemas:
     Flight:
       type: object
-      required: [ id, number, origin, destination, departs_at ]
+      required: [ id, departs_at, number, origin, destination ]
       properties:
-        id: { type: string }
+        id: { type: integer, readOnly: true }
+        departs_at: { type: string, format: date-time }
         number: { type: string }
         origin: { type: string }
         destination: { type: string }
-        departs_at: { type: string, format: date-time }
-        created_at: { type: [ string, 'null' ], format: date-time }
-        updated_at: { type: [ string, 'null' ], format: date-time }
+        created_at: { type: [ string, 'null' ], format: date-time, readOnly: true }
+        updated_at: { type: [ string, 'null' ], format: date-time, readOnly: true }
 ```
 
 </td>
