@@ -46,6 +46,11 @@ final class ResourceFieldTypeMissing implements Rule, OperationRuleVisitor
             return;
         }
 
+        // The generator documents no response for this resource, so no field of it is emitted.
+        if (!$target->carriesBody) {
+            return;
+        }
+
         $resourceClass = $target->resourceClass;
 
         // A wrapped-model target uses the model's schema directly; no resource to inspect.

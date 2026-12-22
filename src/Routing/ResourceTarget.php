@@ -16,6 +16,20 @@ final class ResourceTarget
     }
 
     /**
+     * Whether the resource is part of the document at all. An action that authored a status which
+     * cannot carry a resource body (any non-2xx, or `204` / `205`, on which RFC 9110 forbids
+     * content) returns the resource at runtime but documents no response for it.
+     */
+    public bool $carriesBody {
+        get => $this->authoredStatus === null || (
+            $this->authoredStatus >= 200
+            && $this->authoredStatus < 300
+            && $this->authoredStatus !== 204
+            && $this->authoredStatus !== 205
+        );
+    }
+
+    /**
      * @param null|class-string $resourceClass
      * @param null|class-string $modelClass     Model wrapped by a base `JsonResource`; mutually
      *                                          exclusive with `resourceClass`.
