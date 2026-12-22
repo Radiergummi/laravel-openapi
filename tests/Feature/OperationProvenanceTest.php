@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Tests\Feature;
 
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route as RouteFacade;
@@ -93,6 +94,19 @@ class ProvenanceTotalController extends Controller
     }
 }
 
+class ProvenanceExplicitStatusController extends Controller
+{
+    public function show(): RedirectResponse
+    {
+        return new RedirectResponse('/elsewhere');
+    }
+
+    public function accept(): JsonResponse
+    {
+        return response()->json(['queued' => true], 202);
+    }
+}
+
 /**
  * Runs `openapi:why` and returns the captured output. `expectsOutputToContain` mangles its buffer
  * when chained with multibyte arrows (← →), so we assert against the raw output instead.
@@ -166,6 +180,32 @@ it('reports an explicit #[Response] status as the source, not the convention', f
         // pre-empts the convention leaves supersededBy empty. A richer record belongs to #484, not
         // this byte-identical PR — pin it so the merge order can't drift silently.
         ->and(str_contains($output, 'superseded'))->toBeFalse();
+});
+
+it('reports a RedirectResponse status as read from the declared return type', function (): void {
+    RouteFacade::get('legacy', [ProvenanceExplicitStatusController::class, 'show'])
+        ->name('legacy.show');
+    app()->forgetScopedInstances();
+
+    $output = whyOutput('legacy.show');
+
+    expect($output)
+        ->toContain('status')
+        ->toContain('302 return type (status constrained by the declared return type)')
+        ->and(str_contains($output, 'handler body'))->toBeFalse()
+        ->and(str_contains($output, 'response body'))->toBeFalse();
+});
+
+it('still reports a body-scanned explicit status as read from the handler body', function (): void {
+    RouteFacade::post('imports', [ProvenanceExplicitStatusController::class, 'accept'])
+        ->name('imports.accept');
+    app()->forgetScopedInstances();
+
+    $output = whyOutput('imports.accept');
+
+    expect($output)
+        ->toContain('status')
+        ->toContain('202 response body (explicit status in handler body)');
 });
 
 it('degrades to default status and absent summary when no convention matches', function (): void {
