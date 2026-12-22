@@ -217,7 +217,10 @@ Reading it:
   app that is `blocked-compat` in both runs), is no result for that document.
   With nothing comparable at all it exits 2, never 0.
 - **Empty containers are leaves** (`{}` / `[]`), so `absent` → `type: []` shows up,
-  and scalars keep their JSON type (`1`, `1.0` and `"1"` differ).
+  and scalars keep their JSON type (`1`, `1.0` and `"1"` differ). A list that
+  turned into an object with the same members (`["a","b"]` → `{"0":"a","1":"b"}`,
+  PHP's numeric-key serialisation hazard) is reported at the container's pointer
+  as `[…]` against `{…}`.
 - **Two kinds of per-boot churn are masked**, and the report counts how often each
   mask fired: the Livewire endpoint hash (`livewire-<hex>` / `livewire_<hex>`, in
   path keys, string values and the operationId derived from the path) and the

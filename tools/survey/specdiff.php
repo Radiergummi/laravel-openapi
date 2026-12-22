@@ -71,10 +71,14 @@ function surveySpecMask(string $text, bool $isOperationId, array &$maskHits): st
  *
  * An empty object or array is itself a leaf (`{}` / `[]`), so `absent` against `type: []` is a
  * difference instead of two documents with the same leaves. Scalars keep their JSON type, so
- * `1`, `1.0`, `"1"` and `true` are four different leaves.
+ * `1`, `1.0`, `"1"` and `true` are four different leaves. A non-empty container contributes no
+ * leaf of its own; its kind is recorded in `$containers` so the caller can tell an object from an
+ * array with the same children.
  *
- * @param array<string, string> $leaves   collected leaves, by pointer
- * @param array<string, int>    $maskHits replacements made so far, by mask name
+ * @param array<string, string> $leaves     collected leaves, by pointer
+ * @param array<string, string> $containers kind of each non-empty container (`{…}` or `[…]`),
+ *                                          by pointer
+ * @param array<string, int>    $maskHits   replacements made so far, by mask name
  *
  * @throws RuntimeException when masking maps two distinct keys onto the same pointer
  */
@@ -83,6 +87,7 @@ function surveySpecFlatten(
     string $pointer,
     ?string $key,
     array &$leaves,
+    array &$containers,
     array &$maskHits,
 ): void {
     $children = match (true) {
@@ -110,6 +115,7 @@ function surveySpecFlatten(
         return;
     }
 
+    $containers[$pointer] = $node instanceof stdClass ? '{…}' : '[…]';
     $seen = [];
 
     foreach ($children as $childKey => $child) {
@@ -125,7 +131,7 @@ function surveySpecFlatten(
 
         $seen[$segment] = true;
 
-        surveySpecFlatten($child, $childPointer, $childKey, $leaves, $maskHits);
+        surveySpecFlatten($child, $childPointer, $childKey, $leaves, $containers, $maskHits);
     }
 }
 
@@ -145,8 +151,19 @@ function surveySpecDiffDocuments(mixed $baseline, mixed $candidate): array
     $baselineLeaves = $candidateLeaves = [];
     $baselineHits = $candidateHits = [];
 
-    surveySpecFlatten($baseline, '', null, $baselineLeaves, $baselineHits);
-    surveySpecFlatten($candidate, '', null, $candidateLeaves, $candidateHits);
+    $baselineContainers = $candidateContainers = [];
+
+    surveySpecFlatten($baseline, '', null, $baselineLeaves, $baselineContainers, $baselineHits);
+    surveySpecFlatten($candidate, '', null, $candidateLeaves, $candidateContainers, $candidateHits);
+
+    // An object and an array with the same children (`["a"]` against `{"0":"a"}`) have the same
+    // leaves, so a container that changed kind is compared as one more leaf at its own pointer.
+    foreach (array_intersect_key($baselineContainers, $candidateContainers) as $pointer => $kind) {
+        if ($candidateContainers[$pointer] !== $kind) {
+            $baselineLeaves[$pointer] = $kind;
+            $candidateLeaves[$pointer] = $candidateContainers[$pointer];
+        }
+    }
 
     $pointers = array_keys($baselineLeaves + $candidateLeaves);
     sort($pointers, SORT_STRING);
@@ -580,6 +597,18 @@ function surveySpecSelfTest(): array
         $schema('{"properties":{}}'),
         $schema('{"properties":[]}'),
         [$id . '/properties'],
+    );
+    $expect(
+        'a list that became an object with the same members is reported',
+        $schema('{"enum":["a","b"]}'),
+        $schema('{"enum":{"0":"a","1":"b"}}'),
+        [$id . '/enum'],
+    );
+    $expect(
+        'an object that became a list is reported at every level it happens',
+        '{"a":{"0":{"0":"x"}},"b":{"k":1}}',
+        '{"a":[["x"]],"b":{"k":1}}',
+        ['/a', '/a/0'],
     );
     $expect(
         'an emptied container is reported',
