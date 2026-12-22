@@ -667,7 +667,12 @@ final class EloquentModelToSchema
         // A `$ref` property (a relation or enum cast) takes only a description sibling in OAS 3.1;
         // type-shaping keywords next to a `$ref` would be ignored or invalid, so apply none of them.
         // A `default` sibling is likewise dropped, so the $attributes fill is skipped here too.
-        if (is_defined($property->ref)) {
+        //
+        // A composed property gets the same treatment. Its constraints live in the branches (a
+        // nullable `$ref` or structured tag arrives already split into a `oneOf`), so a keyword
+        // written here would have to hold in addition to a branch: a json column's `object` type
+        // beside a list branch matches nothing. The raw column default describes no branch either.
+        if (is_defined($property->ref) || $this->isComposed($property)) {
             if ($column?->description !== null && is_undefined($property->description)) {
                 $property->description = $column->description;
             }
@@ -720,6 +725,16 @@ final class EloquentModelToSchema
         // Lowest-precedence default: runs after the migration default write above, so a migration
         // (or any earlier) default wins by leaving `default` already defined.
         $this->applyAttributeDefault($property, $attributes);
+    }
+
+    /**
+     * Reports whether a property is expressed through `oneOf`, `anyOf` or `allOf` branches.
+     */
+    private function isComposed(OA\Property $property): bool
+    {
+        return is_defined($property->oneOf)
+            || is_defined($property->anyOf)
+            || is_defined($property->allOf);
     }
 
     /**
@@ -777,9 +792,9 @@ final class EloquentModelToSchema
      * depends on its members' own types.
      *
      * Only the outer node is read, which is complete solely because the nullability split runs
-     * before the migration writes: those keywords land beside a `oneOf`, never inside a branch.
-     * Move the split downstream of them and a split property would carry an inapplicable keyword
-     * inside its branch, where this pass cannot see it.
+     * before the migration writes, and those skip a property that is already split: no migration
+     * keyword ever sits inside a branch. Move the split downstream of them and a split property
+     * would carry an inapplicable keyword inside its branch, where this pass cannot see it.
      *
      * @param class-string<Model> $modelClass
      */
