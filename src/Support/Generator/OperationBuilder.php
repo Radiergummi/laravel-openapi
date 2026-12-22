@@ -38,6 +38,7 @@ use Radiergummi\OpenApi\Support\Generator\Appliers\ExampleApplier;
 use Radiergummi\OpenApi\Support\Generator\Appliers\LinkApplier;
 use Radiergummi\OpenApi\Support\Generator\Appliers\RequestParameterApplier;
 use Radiergummi\OpenApi\Support\Generator\Appliers\ResponseHeaderApplier;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Provenance\FieldCandidate;
 use Radiergummi\OpenApi\Support\Provenance\FieldProvenance;
@@ -748,6 +749,12 @@ final readonly class OperationBuilder
             'response' => (string) $attribute->status,
             'description' => $attribute->description,
         ];
+
+        // An authored body cannot ride on a status that forbids content. It is left out rather
+        // than emitted, and the `response.contentless-status-has-body` lint rule reports it.
+        if (HttpStatus::forbidsContent($attribute->status)) {
+            return new OA\Response($props);
+        }
 
         $mediaType = $attribute->mediaType ?? MediaType::Json;
 
