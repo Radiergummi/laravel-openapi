@@ -63,6 +63,13 @@ routes are **excluded from your generated spec by default** — a stock
 `openapi:generate` won't document the endpoints serving the document itself.
 To include them, remove `SkipSelfRoutes::class` from `config('openapi.filters')`.
 
+The routes Laravel registers on its own (the `/up` health check and the local
+disk's file routes) are excluded the same way, by `SkipFrameworkRoutes::class`.
+
+Everything else in your route table is documented, web routes included. If the
+spec should cover only your API, scope it with a `match` rule on the spec
+(see [Multi-spec](multi-spec.md)) or add a route filter of your own.
+
 ## A worked example
 
 Plain Laravel — an Eloquent model and a typed controller return, no DTOs or
