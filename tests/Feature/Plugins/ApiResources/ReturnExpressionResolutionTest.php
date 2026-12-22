@@ -456,6 +456,65 @@ class ReturnExpressionController extends Controller
     }
 
     #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedWithHeadersChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->withHeaders(['X-Author' => 'yes']);
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedCookieChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->header('X-Author', 'yes')
+            ->cookie('seen', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedAdditionalChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            // @phpstan-ignore method.notFound (resolves only through a JsonResponse macro; the scan reads the name, never the call)
+            ->additional(['meta' => ['seen' => true]]);
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedVariableHeaderChain(): JsonResponse
+    {
+        $response = response()->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403);
+
+        return $response->header('X-Author', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedSetStatusCodeChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->setStatusCode(200);
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedUnknownLinkBeforeHeaderChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->setStatusCode(200)
+            ->header('X-Author', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedAcceptedHeaderChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 202)
+            ->header('X-Author', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
     public function attributedNoContentStatus(): JsonResponse
     {
         return response()->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 204);
@@ -1429,23 +1488,60 @@ it('yields when every branch of an attributed action agrees on the same non-2xx 
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 });
 
-it('pins a residual: any chain after json() still leaves the envelope on a phantom 200', function (): void {
-    Route::get('/attributed-header-chain', [ReturnExpressionController::class, 'attributedHeaderChain']);
+it('reads the attributed status through a chain link that cannot change it', function (string $action): void {
+    Route::get('/attributed-status-chain', [ReturnExpressionController::class, $action]);
 
     $spec = generateSpec();
-    $responses = $spec['paths']['/attributed-header-chain']['get']['responses'];
-    $schema = successSchema($spec, '/attributed-header-chain');
+    $responses = $spec['paths']['/attributed-status-chain']['get']['responses'];
 
-    // Known-bad output, pinned so it cannot change unnoticed, not correct output. Only a bare
-    // response()->json(...) is read for the status here, so *any* trailing link hides it, including
-    // the ->additional() the inference path does unwrap. And the consequence is worse than there:
-    // that path loses the resource with the status, so nothing is documented, whereas the attribute
-    // names the resource regardless, leaving the envelope and its component on a 200 beside the
-    // authored 403 the action actually returns. This bug's own shape, one chain link away.
+    // The attribute names the resource regardless of the chain, so a status left unread would put
+    // its envelope on a 200 the action never returns.
+    expect(successStatuses($responses))->toBe([200])
+        ->and($responses['200'])->not->toHaveKey('content')
+        ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
+})->with([
+    '->header()' => ['attributedHeaderChain'],
+    '->withHeaders()' => ['attributedWithHeadersChain'],
+    '->header()->cookie()' => ['attributedCookieChain'],
+    '->additional()' => ['attributedAdditionalChain'],
+    '->header() on the assigned variable' => ['attributedVariableHeaderChain'],
+]);
+
+it('documents the authored 403 beside the body-less default when the chain is a header', function (): void {
+    Route::get('/attributed-header-chain', [ReturnExpressionController::class, 'attributedHeaderChain']);
+
+    $responses = generateSpec()['paths']['/attributed-header-chain']['get']['responses'];
+
+    expect($responses)->toHaveKey('403')
+        ->and($responses['200'])->not->toHaveKey('content');
+});
+
+it('leaves the attributed status unread behind a link that may rewrite it', function (string $action): void {
+    Route::get('/attributed-status-rewrite', [ReturnExpressionController::class, $action]);
+
+    $spec = generateSpec();
+    $responses = $spec['paths']['/attributed-status-rewrite']['get']['responses'];
+    $schema = successSchema($spec, '/attributed-status-rewrite');
+
+    // ->setStatusCode() replaces the very thing being read, so the 403 inside it proves nothing and
+    // the resource keeps the conventional status.
     expect($schema['properties']['data']['$ref'])->toBe('#/components/schemas/NestedAuthorResource')
-        ->and(successStatuses($responses))->toBe([200])
-        ->and($responses)->toHaveKey('403')
-        ->and($spec['components']['schemas'])->toHaveKey('NestedAuthorResource');
+        ->and(successStatuses($responses))->toBe([200]);
+})->with([
+    '->setStatusCode()' => ['attributedSetStatusCodeChain'],
+    '->setStatusCode()->header()' => ['attributedUnknownLinkBeforeHeaderChain'],
+]);
+
+it('honours an attributed 2xx status read through a header chain', function (): void {
+    Route::get('/attributed-accepted-chain', [ReturnExpressionController::class, 'attributedAcceptedHeaderChain']);
+
+    $spec = generateSpec();
+    $responses = $spec['paths']['/attributed-accepted-chain']['get']['responses'];
+
+    // The positive direction: looking through the chain must read the status, not merely yield.
+    expect(successStatuses($responses))->toBe([202])
+        ->and($responses['202']['content']['application/json']['schema']['properties']['data']['$ref'])
+        ->toBe('#/components/schemas/NestedAuthorResource');
 });
 
 it('documents a content-less attributed status under its own code, without the envelope', function (

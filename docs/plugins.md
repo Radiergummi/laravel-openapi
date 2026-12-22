@@ -291,12 +291,13 @@ Recognised shapes:
   Chaining anything but `->additional(...)` after `json()` — `->header(...)`,
   `->setStatusCode(...)` — makes the scan refuse the expression outright, so no
   resource is resolved and the operation falls back to a bare `200`. On an action
-  carrying `#[ResponseResource]` the rule is narrower and the outcome is worse: the
-  status is read from a **bare** `response()->json(...)` only, so *every* chained
-  form hides it — `->additional(...)` included, unlike above — and because the
-  attribute named the resource rather than the body, the resource survives the
-  refusal. Its envelope then lands on that `200` alongside the authored error
-  status. A known gap, tracked separately. (Distinct from
+  carrying `#[ResponseResource]` only the status is read, and the rule is the one
+  that fits a status: links that cannot change it (`->header(...)`,
+  `->withHeaders(...)`, `->cookie(...)`, `->withCookie(...)`, `->additional(...)`)
+  are looked through, so `response()->json($r, 403)->header(...)` yields like the
+  bare call does. Any other link (`->setStatusCode(...)`, an unrecognised method)
+  leaves the status unread, and the attribute's resource is documented under the
+  conventional status. (Distinct from
   the literal-body `->setStatusCode()` rule in
   [Auto-derivation → Inline JSON responses](auto-derivation.md#inline-json-responses),
   which reads a literal body rather than a resource.)
