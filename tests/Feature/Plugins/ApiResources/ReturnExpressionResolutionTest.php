@@ -674,6 +674,22 @@ class AttributedResetContentDestroyController extends Controller
 }
 
 /**
+ * The resource resolver's refusal notes about one action, told apart from other resolvers' notes
+ * about it by their wording.
+ *
+ * @param list<array{level: mixed, message: string, context: array<string, mixed>}> $records
+ *
+ * @return list<string>
+ */
+function refusalNotesFor(array $records, string $action): array
+{
+    return array_values(array_filter(
+        array_map(static fn(array $record): string => $record['message'], $records),
+        static fn(string $message): bool => str_contains($message, '::' . $action . ' returns a resource under'),
+    ));
+}
+
+/**
  * @param array<string, mixed> $spec
  *
  * @return array<string, mixed>
@@ -1629,7 +1645,7 @@ it('leaves neither a lint finding nor a component behind for a refused attribute
         ->and($schemas)->not->toHaveKey('FieldlessForbiddenResource');
 });
 
-it('stays silent about an attributed action whose body it cannot read', function (): void {
+it('never advises #[ResponseResource] on an attributed action whose body it cannot read', function (): void {
     Route::get('/attributed-opaque-log', [ReturnExpressionController::class, 'attributedOpaqueForbiddenStatus']);
 
     $logger = recordingLogger();
@@ -1638,13 +1654,54 @@ it('stays silent about an attributed action whose body it cannot read', function
     generateSpec();
 
     // The reader's refusal notice advises annotating the action with #[ResponseResource], which is
-    // nonsense on an action that already carries it. The status-only read never notes.
-    $noted = array_any(
-        $logger->records,
-        static fn(array $record): bool => str_contains($record['message'], 'attributedOpaqueForbiddenStatus'),
-    );
+    // nonsense on an action that already carries it. Only the resolver's own note may name it.
+    $notes = refusalNotesFor($logger->records, 'attributedOpaqueForbiddenStatus');
 
-    expect($noted)->toBeFalse();
+    expect($notes)->toHaveCount(1)
+        ->and($notes[0])->toContain('authored 403')
+        ->and($notes[0])->not->toContain('#[ResponseResource]');
 });
+
+it('notes a refused resource once per action and run, naming the action and the reason', function (
+    string $action,
+    string $reason,
+): void {
+    // Two verbs on one action: the note is about the action, so it must not repeat per operation.
+    Route::get('/refused-resource-note', [ReturnExpressionController::class, $action]);
+    Route::post('/refused-resource-note', [ReturnExpressionController::class, $action]);
+
+    $logger = recordingLogger();
+    app()->instance(LoggerInterface::class, $logger);
+
+    generateSpec();
+
+    $notes = refusalNotesFor($logger->records, $action);
+
+    expect($notes)->toHaveCount(1)
+        ->and($notes[0])->toContain(ReturnExpressionController::class . '::' . $action)
+        ->and($notes[0])->toContain($reason)
+        // Advice the author of an attributed action has already taken.
+        ->and($notes[0])->not->toContain('#[ResponseResource]');
+})->with([
+    'unattributed 403' => ['jsonWrappedForbiddenStatus', 'authored 403, which is not a success status'],
+    'attributed 403' => ['attributedForbiddenStatus', 'authored 403, which is not a success status'],
+    'attributed 403 behind a header chain' => ['attributedHeaderChain', 'authored 403'],
+    'attributed 204' => ['attributedNoContentStatus', 'authored 204, which cannot carry a response body'],
+    'attributed 205' => ['attributedResetContentStatus', 'still sends it at runtime'],
+]);
+
+it('does not note a resource it documents normally', function (string $action): void {
+    Route::get('/documented-resource-note', [ReturnExpressionController::class, $action]);
+
+    $logger = recordingLogger();
+    app()->instance(LoggerInterface::class, $logger);
+
+    generateSpec();
+
+    expect(refusalNotesFor($logger->records, $action))->toBe([]);
+})->with([
+    'attributed 202 behind a header chain' => ['attributedAcceptedHeaderChain'],
+    'attributed, status unread' => ['attributedSetStatusCodeChain'],
+]);
 
 // endregion

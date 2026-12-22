@@ -279,7 +279,13 @@ Recognised shapes:
   like any other authored status, so a resourceful `destroy()` authoring `205`
   documents `205`, not the convention's `204`. On an unattributed action the
   inline-JSON resolver makes that claim; on an action carrying `#[ResponseResource]`,
-  which Core skips entirely, the resource resolver does.
+  which Core skips entirely, the resource resolver does. Whenever the resource
+  resolver drops a resource for its status (a non-2xx on any action, a `204`/`205`
+  on an attributed one) it **notes it in the generation log**, once per action and
+  run, naming the action and the status; the note never suggests
+  `#[ResponseResource]`, since the resource is known and it is the status that
+  needs attention. (An unattributed `205` gets the inline-JSON resolver's own note
+  instead; an unattributed `204` needs none, as the runtime sends no body either.)
   When several returns disagree on the status the claim is dropped rather than the
   resource, so an action guarding with a `403` beside a legitimate success branch
   keeps its schema under the conventional status.

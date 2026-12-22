@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Resources\Json\JsonResource;
 use OpenApi\Annotations as OA;
 use Override;
+use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
@@ -43,17 +44,26 @@ use function sprintf;
  * documented under its own status, without the envelope.
  */
 #[Scoped]
-final readonly class ResourceResponseResolver implements PrimaryResponseResolver
+final class ResourceResponseResolver implements PrimaryResponseResolver
 {
+    /**
+     * Actions whose refused resource has been noted this run, so an action reached through several
+     * routes or verbs is reported once.
+     *
+     * @var array<string, true>
+     */
+    private array $notedRefusals = [];
+
     public function __construct(
-        private ResourceTargetLocator $locator,
-        private SchemaFromResource $schemaFromResource,
-        private ResourceEnvelopeFactory $envelopeFactory,
-        private EloquentModelToSchema $modelToSchema,
-        private ComponentSchemaRegistry $componentRegistry,
-        private FindingsCollector $findings,
-        private ResourceToArrayReader $toArrayReader,
-        private WrappedModelLocator $wrappedModelLocator,
+        private readonly ResourceTargetLocator $locator,
+        private readonly SchemaFromResource $schemaFromResource,
+        private readonly ResourceEnvelopeFactory $envelopeFactory,
+        private readonly EloquentModelToSchema $modelToSchema,
+        private readonly ComponentSchemaRegistry $componentRegistry,
+        private readonly FindingsCollector $findings,
+        private readonly ResourceToArrayReader $toArrayReader,
+        private readonly WrappedModelLocator $wrappedModelLocator,
+        private readonly LoggerInterface $logger,
     ) {}
 
     /**
@@ -71,6 +81,8 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
         // Ahead of every other step on purpose: an authored status that cannot carry the envelope
         // means this response does not exist, so nothing may be emitted or registered for it.
         if ($target->authoredStatus !== null && !$this->carriesResourceBody($target->authoredStatus)) {
+            $this->noteRefusedResource($descriptor, $target->authoredStatus);
+
             return $this->contentlessResponse($target->authoredStatus);
         }
 
@@ -121,6 +133,53 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
             'response' => (string) $status,
             'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
         ]), statusIsExplicit: true);
+    }
+
+    /**
+     * Notes, once per action and run, that a resource went undocumented because of the status it
+     * is returned under.
+     *
+     * The wording has to hold on an action that already carries `#[ResponseResource]`, so unlike
+     * the return-expression reader's notice it never advises adding that attribute: the resource is
+     * known here, and it is the status that needs the author's attention.
+     */
+    private function noteRefusedResource(ActionDescriptor $descriptor, int $status): void
+    {
+        $method = $descriptor->method;
+
+        if ($method === null) {
+            return;
+        }
+
+        $action = sprintf('%s::%s', $method->getDeclaringClass()->getName(), $method->getName());
+
+        if (isset($this->notedRefusals[$action])) {
+            return;
+        }
+
+        $this->notedRefusals[$action] = true;
+
+        $this->logger->notice(match (true) {
+            !HttpStatus::forbidsContent($status) => sprintf(
+                '%s returns a resource under an authored %d, which is not a success status; no '
+                . 'resource response is documented.',
+                $action,
+                $status,
+            ),
+            HttpStatus::bodyIsStrippedBeforeSending($status) => sprintf(
+                '%s returns a resource under an authored %d, which cannot carry a response body; '
+                . 'the status is documented without the resource.',
+                $action,
+                $status,
+            ),
+            default => sprintf(
+                '%s returns a resource under an authored %d, which cannot carry a response body; '
+                . 'the status is documented without the resource. The application still sends '
+                . 'it at runtime.',
+                $action,
+                $status,
+            ),
+        });
     }
 
     /**
