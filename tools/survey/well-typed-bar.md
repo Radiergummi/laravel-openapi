@@ -1,10 +1,10 @@
 # The well-typed coverage bar (#460)
 
 A reproducible, segmented metric for the release premise *"well-typed apps → almost automatic;
-less-typed apps → more attributes."* The corpus headline (~28% substantive over 11 apps,
+less-typed apps → more attributes."* The corpus headline (~32% substantive over 11 apps,
 Fractal-off) is **dragged down by architecturally dynamic apps** and understates the case the
 release wants to stand on. This page defines the segmentation, states the reproducible command,
-reports the measured numbers (labelling fresh vs cited), and proposes a bar.
+reports the measured numbers, and states the bar.
 
 > **The committed bar is the maintainer's call.** Per `measure first, then commit`, this page is
 > a measurement + a *proposal*. No percentage is published to README/docs by this work.
@@ -15,8 +15,8 @@ The headline `substantivePercent` (`responseSchemas / apiOperations`) is **pessi
 ways that have nothing to do with how well an app is typed:
 
 - A **correctly-empty** action (a `void`/`204`/`noContent` endpoint) has no body to document, yet
-  it counts against `substantivePercent`. Lychee is the extreme case: **40.0%** substantive but
-  **97.6%** complete — the gap is ~120 genuinely no-content operations scored as misses.
+  it counts against `substantivePercent`. Lychee is the extreme case: **66.3%** substantive but
+  **95.6%** complete — the gap is some sixty genuinely no-content operations scored as misses.
 - A **dynamic** action (`response()->json($runtimeArray)`, a Fractal transformer, a multi/conditional
   return) produces no static shape the generator can read **by design** — Tier-2 territory the
   premise explicitly does *not* claim to cover unaided.
@@ -67,11 +67,10 @@ php tools/survey/typedness.php "$WS/apps/Vito" --prefix=/api
 php tools/survey/typedness.php --corpus "$WS"
 ```
 
-`classify.json` is the one input not yet produced by the committed harness — the classifier lands
-with **#413** ("fold a lean version into `metrics.php`"). Until then, `typedness.php` consumes the
-recorded `classify.json` artifacts; run without one it still prints `substantivePercent` and marks
-the action-typedness fields `null` (it never guesses the shape — spec contentless-2xx cannot tell a
-void action from a generator give-up, which is exactly why #413 exists).
+`corpus.sh` writes `classify.json` for each app (`classify.php`). Run on an app directory without
+one, `typedness.php` still prints `substantivePercent` and marks the action-typedness fields `null`:
+it never guesses the shape, because a contentless 2xx in the spec cannot tell a void action from a
+generator give-up.
 
 ## 4. Measured results
 
