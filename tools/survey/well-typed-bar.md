@@ -91,6 +91,11 @@ figures are not comparable.
 | dynamic-fractal (Fractal off) | 680 | 11.8% | 11.9% | 2 | 50% (n=2) |
 | **corpus (11)** | 1611 | 31.8% | 34.1% | 280 | **93.9%** |
 
+The classifier's `typed` bucket includes bare array and scalar literal returns alongside Resource
+and Data constructions. Restricted to Resource/Data returns alone the figures are **98.6%**
+(213 of 216) for the well-typed tier and **94.8%** (256 of 270) corpus-wide, so the quoted bar
+holds for either population. The public field report uses the narrower one.
+
 (`typedReturnCoverage` for the two dynamic tiers is over a negligible `n=2` typed actions: dynamic
 apps barely *have* typed returns, which is the point of the segmentation.)
 

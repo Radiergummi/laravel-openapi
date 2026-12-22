@@ -50,15 +50,15 @@ how often the generator produced a response schema for it with no attributes at 
 
 | When the action returns… | Actions | Got a schema unaided |
 |---|---:|---:|
-| A typed API Resource or Data object, in a well-typed app | 222 | **98.6%** |
-| A typed API Resource or Data object, anywhere in the corpus | 280 | **93.9%** |
+| A typed API Resource or Data object, in a well-typed app | 216 | **98.6%** |
+| A typed API Resource or Data object, anywhere in the corpus | 270 | **94.8%** |
 
 Per application, the picture splits cleanly along how the app is written:
 
 | Application | Typed returns covered | Operations with a response schema | Operations fully accounted for¹ |
 |---|---:|---:|---:|
 | Server-management panel A | 100% (93 of 93) | 74.7% | 94.5% |
-| Photo manager | 96.1% (74 of 77) | 66.3% | 95.6% |
+| Photo manager | 95.8% (68 of 71) | 66.3% | 95.6% |
 | Plugin-based ERP | 100% (52 of 52) | 86.7% | 86.7% |
 | Multi-tenant CRM | n/a² | 71.0% | 87.1% |
 | Music streamer | 100% (34 of 34) | 32.9% | 51.8% |
@@ -79,7 +79,7 @@ understate the result.
 Three things stand out.
 
 1. **Typed returns are covered almost completely.** In the four well-typed applications, three
-   typed actions out of 222 came back without a schema.
+   typed actions out of 216 came back without a schema.
 2. **The remainder in a well-typed app is mostly correct emptiness.** The photo manager shows a
    schema on 66% of its operations and is 96% accounted for, because some sixty of its endpoints
    return no content.

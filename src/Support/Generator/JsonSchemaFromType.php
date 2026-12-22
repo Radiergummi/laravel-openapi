@@ -12,7 +12,9 @@ use OpenApi\Annotations as OA;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use Ramsey\Uuid\UuidInterface;
+use ReflectionEnum;
 use ReflectionEnumBackedCase;
+use ReflectionException;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\ArrayShapeType;
 use Symfony\Component\TypeInfo\Type\BackedEnumType;
@@ -160,6 +162,24 @@ final readonly class JsonSchemaFromType
     }
 
     /**
+     * The JSON Schema type of a backed enum's declared backing type.
+     *
+     * @param class-string<BackedEnum> $enumClass
+     *
+     * @return 'integer'|'string'
+     */
+    private function backingTypeOf(string $enumClass): string
+    {
+        try {
+            $backingType = new ReflectionEnum($enumClass)->getBackingType();
+        } catch (ReflectionException) {
+            return 'string';
+        }
+
+        return (string) $backingType === 'int' ? 'integer' : 'string';
+    }
+
+    /**
      * The caller-supplied leaf schema for a class, or null when no callback is given or it declines.
      *
      * @param class-string                            $className
@@ -206,10 +226,11 @@ final readonly class JsonSchemaFromType
     {
         $cases = $enumClass::cases();
 
-        // A caseless enum (declared before its cases were filled in) says nothing about its
-        // values yet. An empty `enum` would match nothing, so the schema stays unconstrained.
+        // A caseless enum (declared before its cases were filled in) has no values to list, and an
+        // empty `enum` would match nothing. Its backing type is still declared, and keeping it
+        // keeps the schema disjoint from the null branch of a nullable wrapper.
         if ($cases === []) {
-            return new OA\Schema([]);
+            return new OA\Schema(['type' => $this->backingTypeOf($enumClass)]);
         }
 
         $isInt = is_int($cases[0]->value);
