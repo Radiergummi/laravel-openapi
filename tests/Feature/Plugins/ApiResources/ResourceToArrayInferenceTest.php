@@ -517,7 +517,7 @@ it('carries the model attribute prose onto a typed Model property read', functio
     // Prose lives only on `@property` tags, so it proves the model reader produced this schema.
     expect($properties['release_date'])->toMatchArray([
         'type' => 'string',
-        'format' => 'date',
+        'format' => 'date-time',
         'description' => 'The day the article goes on sale.',
     ]);
 });

@@ -197,7 +197,14 @@ final readonly class JsonSchemaFromType
     public function fromBackedEnumClass(string $enumClass): OA\Schema
     {
         $cases = $enumClass::cases();
-        $isInt = $cases !== [] && is_int($cases[0]->value);
+
+        // A caseless enum (declared before its cases were filled in) says nothing about its
+        // values yet. An empty `enum` would match nothing, so the schema stays unconstrained.
+        if ($cases === []) {
+            return new OA\Schema([]);
+        }
+
+        $isInt = is_int($cases[0]->value);
 
         $props = [
             'type' => $isInt ? 'integer' : 'string',

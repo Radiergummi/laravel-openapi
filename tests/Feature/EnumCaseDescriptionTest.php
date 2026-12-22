@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Tests\Feature;
 use Psr\Log\NullLogger;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\CaselessStatus;
 use Radiergummi\OpenApi\Tests\Fixtures\StatusFixtureEnum;
 
 // TODO(tracker §5): these tests call JsonSchemaFromType directly; rewrite to
@@ -39,4 +40,11 @@ it('OAPI-034: each enum case description line starts with a backtick-quoted valu
     foreach ($lines as $line) {
         expect($line)->toMatch('/^- `[^`]+`: .+/');
     }
+});
+
+it('documents a caseless backed enum as an unconstrained schema rather than an empty enum', function (): void {
+    $schemaFromType = new JsonSchemaFromType(new NullLogger(), new ComponentSchemaRegistry());
+    $schema = $schemaFromType->fromBackedEnumClass(CaselessStatus::class);
+
+    expect(json_decode(json_encode($schema), associative: true))->toBe([]);
 });

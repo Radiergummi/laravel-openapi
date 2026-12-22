@@ -18,6 +18,6 @@ class OverriddenTimestampsArticle extends Model
     protected $guarded = [];
 
     protected $casts = [
-        'updated_at' => 'date',
+        'updated_at' => 'date:Y-m-d',
     ];
 }
