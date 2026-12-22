@@ -205,6 +205,22 @@ final class SchemaAccessor
         return ComponentReference::name($ref);
     }
 
+    /**
+     * Returns the component a body schema points at, looking through the OAS 3.1 nullable wrapper.
+     *
+     * A nullable reference is encoded as `oneOf: [{$ref}, {type: 'null'}]`, which moves the `$ref`
+     * off the outer schema; without this a nullable body would read as carrying no schema at all.
+     */
+    public static function extractBodyRef(mixed $schema): ?string
+    {
+        if (!$schema instanceof OA\Schema) {
+            return null;
+        }
+
+        return self::extractRef($schema)
+            ?? self::extractRef(self::classifyComposition($schema)['branch']);
+    }
+
     /** Returns the first inline media-type schema; skips `$ref` schemas (inspected at their definition). */
     public static function bodySchema(OA\Response|OA\RequestBody $body): ?OA\Schema
     {

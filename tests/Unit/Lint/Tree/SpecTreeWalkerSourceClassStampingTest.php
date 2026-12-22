@@ -8,12 +8,14 @@ use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ApiNode;
+use Radiergummi\OpenApi\Lint\Tree\ComponentSchemaNode;
 use Radiergummi\OpenApi\Lint\Tree\FieldNode;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use Radiergummi\OpenApi\Lint\Tree\ResponseNode;
 use Radiergummi\OpenApi\Lint\Tree\SpecTreeBuilder;
 use Radiergummi\OpenApi\Lint\Tree\SpecTreeWalker;
 use Radiergummi\OpenApi\Lint\TreeIndex;
+use Radiergummi\OpenApi\Lint\Visitors\ComponentSchemaRule as ComponentSchemaRuleVisitor;
 use Radiergummi\OpenApi\Lint\Visitors\FieldRule as FieldRuleVisitor;
 use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
 use Radiergummi\OpenApi\Lint\Visitors\ResponseRule as ResponseRuleVisitor;
@@ -248,4 +250,57 @@ it('stamps different CONTEXT_SOURCE_CLASS values for operations from different c
     expect($findings)->toHaveCount(2)
         ->and($findings[0]->context[Finding::CONTEXT_SOURCE_CLASS] ?? null)->toBe(CleanController::class)
         ->and($findings[1]->context[Finding::CONTEXT_SOURCE_CLASS] ?? null)->toBe(ResponseEmptyController::class);
+});
+
+/**
+ * Walk a document holding one component schema named `Some` with a rule that fires on every
+ * component schema, and return the findings.
+ *
+ * @param array<string, class-string> $componentClassMap
+ *
+ * @return list<Finding>
+ */
+function componentSchemaFindings(array $componentClassMap): array
+{
+    $rule = new class () implements Rule, ComponentSchemaRuleVisitor {
+        public string $id = 'test.component-rule';
+        public Severity $severity = Severity::Inconsistent;
+        public string $description = 'test';
+        public function checkComponentSchema(ComponentSchemaNode $componentSchema, LintContext $context): iterable
+        {
+            yield new Finding(
+                ruleId: $this->id,
+                severity: $this->severity,
+                message: 'fire on ' . $componentSchema->name,
+            );
+        }
+    };
+
+    $document = new OA\OpenApi([
+        'openapi' => '3.1.0',
+        'info' => new OA\Info(['title' => 't', 'version' => '1']),
+        'paths' => [],
+        'components' => new OA\Components(['schemas' => [new OA\Schema(['schema' => 'Some'])]]),
+    ]);
+
+    $api = new SpecTreeBuilder(componentClassMap: $componentClassMap)->build($document, []);
+    $index = TreeIndex::build($api, $document, [$rule->id], []);
+    $context = new LintContext(api: $api, index: $index, rawSpec: $document, actionDescriptors: [], suppressions: []);
+
+    return iterator_to_array(new SpecTreeWalker([$rule])->walk($api, $context), preserve_keys: false);
+}
+
+it('stamps CONTEXT_SOURCE_CLASS on a component schema\'s own findings when its source class is known', function (): void {
+    $findings = componentSchemaFindings(['Some' => stdClass::class]);
+
+    expect($findings)->toHaveCount(1)
+        ->and($findings[0]->context[Finding::CONTEXT_SOURCE_CLASS] ?? null)->toBe(stdClass::class)
+        ->and($findings[0]->context)->not->toHaveKey(Finding::CONTEXT_SOURCE_MEMBER);
+});
+
+it('does not stamp CONTEXT_SOURCE_CLASS on a component schema\'s findings when no source class is known', function (): void {
+    $findings = componentSchemaFindings([]);
+
+    expect($findings)->toHaveCount(1)
+        ->and($findings[0]->context)->not->toHaveKey(Finding::CONTEXT_SOURCE_CLASS);
 });

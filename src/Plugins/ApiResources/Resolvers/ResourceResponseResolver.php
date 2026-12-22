@@ -80,7 +80,7 @@ final class ResourceResponseResolver implements PrimaryResponseResolver
 
         // Ahead of every other step on purpose: an authored status that cannot carry the envelope
         // means this response does not exist, so nothing may be emitted or registered for it.
-        if ($target->authoredStatus !== null && !$this->carriesResourceBody($target->authoredStatus)) {
+        if ($target->authoredStatus !== null && !$target->carriesBody) {
             $this->noteRefusedResource($descriptor, $target->authoredStatus);
 
             return $this->contentlessResponse($target->authoredStatus);
@@ -103,14 +103,6 @@ final class ResourceResponseResolver implements PrimaryResponseResolver
             'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
             'content' => [MediaType::Json->schema($envelope)],
         ]), statusIsExplicit: $target->authoredStatus !== null);
-    }
-
-    /**
-     * Whether a status may carry a resource envelope: a 2xx that is allowed content at all.
-     */
-    private function carriesResourceBody(int $status): bool
-    {
-        return $status >= 200 && $status < 300 && !HttpStatus::forbidsContent($status);
     }
 
     /**

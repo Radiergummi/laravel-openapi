@@ -90,6 +90,7 @@ use Radiergummi\OpenApi\Lint\Rules\SchemaDescriptionMissing;
 use Radiergummi\OpenApi\Lint\Rules\SchemaEnumEmpty;
 use Radiergummi\OpenApi\Lint\Rules\SchemaEnumTypeMismatch;
 use Radiergummi\OpenApi\Lint\Rules\SchemaExampleMissing;
+use Radiergummi\OpenApi\Lint\Rules\SchemaKeywordArrayEmpty;
 use Radiergummi\OpenApi\Lint\Rules\SchemaNullableViaDeprecatedKeyword;
 use Radiergummi\OpenApi\Lint\Rules\SchemaRawKeywordUnsupported;
 use Radiergummi\OpenApi\Lint\Rules\SchemaRequiredWithoutProperty;
@@ -165,6 +166,7 @@ final class BaselineRegistration
         SchemaRequiredWithoutProperty::class,
         SchemaEnumEmpty::class,
         SchemaEnumTypeMismatch::class,
+        SchemaKeywordArrayEmpty::class,
         PublicEndpointContradictsMiddleware::class,
         ResponseNoSuccess::class,
         ResponseSuccessEmptyBody::class,

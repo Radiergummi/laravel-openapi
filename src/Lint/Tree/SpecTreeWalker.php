@@ -93,7 +93,12 @@ final class SpecTreeWalker
         }
 
         foreach ($api->components as $component) {
-            yield from $this->dispatchComponentSchema($component, $context);
+            // The schema's own findings have no route or file to match a suppression by, so the
+            // class that produced the schema is the only handle an #[IgnoreLint] has on them.
+            yield from $this->stampSourceClass(
+                $this->dispatchComponentSchema($component, $context),
+                $component->sourceClass,
+            );
             yield from $this->walkFields(
                 $component->fields,
                 $context,
