@@ -270,17 +270,16 @@ Recognised shapes:
   so a `store()` authoring `202` documents `202`, not the convention's `201`. A
   `self::`/`static::` constant is not resolved (the same limitation the literal-body
   reader has), and neither is a variable; both keep the conventional status. A
-  status that cannot carry a resource body makes the resource path **yield
-  entirely**: a **non-2xx** status (`response()->json(X::make($m), 403)`) documents
-  no resource anywhere, leaving the authored error status to the error subsystem,
-  and the contentless successes `204` and `205` document no resource either, since
-  an envelope must not ride on a status RFC 9110 allows no content. A `204` is
-  claimed by the inline-JSON resolver first and documented as a body-less `204` —
-  except on an action carrying `#[ResponseResource]`, which Core skips entirely, so
-  the authored `204`/`205` is simply dropped and the route convention supplies the
-  status: a body-less `200` on an ordinary route, or `204` on a resourceful
-  `destroy()` — which restores an authored `204`, and renames an authored `205` to
-  it, exactly as it already does for an unattributed `destroy()`.
+  status that cannot carry a resource body documents no resource anywhere. A
+  **non-2xx** status (`response()->json(X::make($m), 403)`) makes the resource path
+  **yield entirely**, leaving the authored error status to the error subsystem. The
+  contentless successes `204` and `205` are documented **under their own status,
+  without a body**, since an envelope must not ride on a status RFC 9110 allows no
+  content, while the status itself is certain: it wins over the route convention
+  like any other authored status, so a resourceful `destroy()` authoring `205`
+  documents `205`, not the convention's `204`. On an unattributed action the
+  inline-JSON resolver makes that claim; on an action carrying `#[ResponseResource]`,
+  which Core skips entirely, the resource resolver does.
   When several returns disagree on the status the claim is dropped rather than the
   resource, so an action guarding with a `403` beside a legitimate success branch
   keeps its schema under the conventional status.

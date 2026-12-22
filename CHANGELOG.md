@@ -104,6 +104,7 @@ All notable changes to this project are documented here.
 - The installed package no longer ships the test suite, examples, survey tooling, or docs (`.gitattributes` `export-ignore`).
 
 ### Fixed
+- Fixed: a `response()->json(<body>, 205)` whose body the scan cannot read (a resource, a variable, an empty literal) documents a body-less `205` instead of losing its status to a conventional `200`, matching what a `204` already did. The same holds on an action carrying `#[ResponseResource]`, where an authored `204`/`205` is now kept under its own status rather than dropped for the route convention (so a `destroy()` authoring `205` no longer documents `204`). A `205` is noted in the generation log, since the application still sends the body the document cannot describe. (#614)
 - Compatibility with `zircote/swagger-php` 6.4, which moved `OpenApi\Pipeline` to `OpenApi\Utils\Pipeline` and now hands the base class to `withProcessorPipeline()` callbacks. The SwaggerPhp harvester's callback no longer pins the old subclass in a parameter type, so the scan works across the whole supported range (5.8, 6.1 to 6.4).
 - Lint now surfaces top-level and field-level bare `oneOf` / `anyOf` schemas across components, responses, and request bodies. (#294, #318)
 - Edit-time PHPStan rules resolve positionally-written attribute arguments, not just named ones. (#322)

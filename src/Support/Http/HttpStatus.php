@@ -22,9 +22,24 @@ final class HttpStatus
      */
     private const array CONTENTLESS = [204, 205, 304];
 
+    /**
+     * The statuses whose body the framework discards before sending, mirroring Symfony's
+     * `Response::isEmpty()`. Narrower than the set above: a `205` goes out with whatever body
+     * the action wrote.
+     *
+     * @var list<int>
+     */
+    private const array BODY_STRIPPED_BEFORE_SENDING = [204, 304];
+
     /** Whether a response with this status may not carry content at all. */
     public static function forbidsContent(int $status): bool
     {
         return in_array($status, self::CONTENTLESS, strict: true);
+    }
+
+    /** Whether the application sends no body under this status, whatever the action wrote. */
+    public static function bodyIsStrippedBeforeSending(int $status): bool
+    {
+        return in_array($status, self::BODY_STRIPPED_BEFORE_SENDING, strict: true);
     }
 }

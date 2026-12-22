@@ -39,7 +39,8 @@ use function sprintf;
  *
  * Returns null when the action is not a resource endpoint, when it returns a collection type whose
  * item class is undeclared (the latter is reported by the `resource.response-ambiguous` lint rule),
- * or when the authored status cannot carry a resource body at all.
+ * or when the authored status is not a success. A success that forbids content (`204`, `205`) is
+ * documented under its own status, without the envelope.
  */
 #[Scoped]
 final readonly class ResourceResponseResolver implements PrimaryResponseResolver
@@ -70,7 +71,7 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
         // Ahead of every other step on purpose: an authored status that cannot carry the envelope
         // means this response does not exist, so nothing may be emitted or registered for it.
         if ($target->authoredStatus !== null && !$this->carriesResourceBody($target->authoredStatus)) {
-            return null;
+            return $this->contentlessResponse($target->authoredStatus);
         }
 
         $this->emitEmptyResourceFinding($descriptor, $target);
@@ -94,13 +95,32 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
 
     /**
      * Whether a status may carry a resource envelope: a 2xx that is allowed content at all.
-     * `204 No Content` and `205 Reset Content` are excluded because RFC 9110 forbids content on
-     * either; with the Core plugin enabled the inline-JSON resolver claims a `204` first, so only a
-     * registry assembled without Core reaches this method with one.
      */
     private function carriesResourceBody(int $status): bool
     {
         return $status >= 200 && $status < 300 && !HttpStatus::forbidsContent($status);
+    }
+
+    /**
+     * The response for an authored status that cannot carry the envelope: the status alone when it
+     * is a success RFC 9110 forbids content on, nothing otherwise.
+     *
+     * The status is certain even though the body is refused, so yielding it would let the route
+     * convention document a success the action never returns. A non-2xx is an error response and
+     * must not claim the primary slot. With the Core plugin enabled the inline-JSON resolver has
+     * already claimed an unattributed action, so this is reached with one only on an action
+     * carrying `#[ResponseResource]`, or in a registry assembled without Core.
+     */
+    private function contentlessResponse(int $status): ?PrimaryResponse
+    {
+        if (!HttpStatus::forbidsContent($status) || $status < 200 || $status >= 300) {
+            return null;
+        }
+
+        return PrimaryResponse::of(new OA\Response([
+            'response' => (string) $status,
+            'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
+        ]), statusIsExplicit: true);
     }
 
     /**

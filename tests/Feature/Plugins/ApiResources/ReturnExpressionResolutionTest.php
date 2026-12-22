@@ -589,8 +589,8 @@ class AttributedAcceptedStoreController extends Controller
 }
 
 /**
- * Fixture controller whose attributed `destroy()` authors a `204`: the resource path yields, and the
- * resourceful-route convention then names `204` anyway, restoring the authored status.
+ * Fixture controller whose attributed `destroy()` authors a `204`, the status the resourceful-route
+ * convention names too.
  */
 class AttributedNoContentDestroyController extends Controller
 {
@@ -602,8 +602,8 @@ class AttributedNoContentDestroyController extends Controller
 }
 
 /**
- * Fixture controller whose attributed `destroy()` authors a `205`: the convention that fills the gap
- * names `204`, so the documented status is neither the authored one nor a body-bearing success.
+ * Fixture controller whose attributed `destroy()` authors a `205`, which the resourceful-route
+ * convention would otherwise rename to its `204`.
  */
 class AttributedResetContentDestroyController extends Controller
 {
@@ -1180,17 +1180,16 @@ it('yields for a non-2xx class constant, not only a bare integer literal', funct
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 });
 
-it('yields for a 205, which may no more carry a body than a 204', function (): void {
+it('documents a 205 under its own status without the envelope, as it does a 204', function (): void {
     Route::get('/json-reset-content', [ReturnExpressionController::class, 'jsonWrappedResetContentStatus']);
 
     $spec = generateSpec();
     $responses = $spec['paths']['/json-reset-content']['get']['responses'];
 
-    // Unlike a 204, nothing downstream claims the call: Core's inline-JSON resolver yields for a
-    // resource argument, so the operation keeps only its body-less default. Losing the status is
-    // the lesser error, since a 205 carrying a resource envelope is invalid either way.
-    expect(successStatuses($responses))->toBe([200])
-        ->and($responses['200'])->not->toHaveKey('content')
+    // The status is statically certain even though the envelope is refused, so it must not be
+    // traded for a conventional 200 the action never returns.
+    expect(successStatuses($responses))->toBe([205])
+        ->and($responses['205'])->not->toHaveKey('content')
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 });
 
@@ -1449,39 +1448,41 @@ it('pins a residual: any chain after json() still leaves the envelope on a phant
         ->and($spec['components']['schemas'])->toHaveKey('NestedAuthorResource');
 });
 
-it('drops a content-less attributed status on a non-resourceful route, leaving a body-less 200', function (string $action): void {
+it('documents a content-less attributed status under its own code, without the envelope', function (
+    string $action,
+    int $status,
+): void {
     Route::get('/attributed-content-less', [ReturnExpressionController::class, $action]);
 
     $spec = generateSpec();
     $responses = $spec['paths']['/attributed-content-less']['get']['responses'];
 
     // Core never sees the call (it skips actions carrying a primary-response authoring attribute),
-    // so the authored status is dropped and the conventional 200 is all that is left. Losing the
-    // status beats an envelope RFC 9110 forbids on either code.
-    expect(successStatuses($responses))->toBe([200])
-        ->and($responses['200'])->not->toHaveKey('content')
+    // so the resource resolver is the only reader of the status and has to keep it itself.
+    expect(successStatuses($responses))->toBe([$status])
+        ->and($responses[(string) $status])->not->toHaveKey('content')
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 })->with([
-    'authored 204' => ['attributedNoContentStatus'],
-    'authored 205' => ['attributedResetContentStatus'],
+    'authored 204' => ['attributedNoContentStatus', 204],
+    'authored 205' => ['attributedResetContentStatus', 205],
 ]);
 
-it('lets the resourceful destroy() convention supply 204 for a dropped content-less status', function (string $controller): void {
+it('keeps a content-less attributed status on a resourceful destroy()', function (
+    string $controller,
+    int $status,
+): void {
     Route::delete('/attributed-widgets/{widget}', [$controller, 'destroy']);
 
     $spec = generateSpec();
     $responses = $spec['paths']['/attributed-widgets/{widget}']['delete']['responses'];
 
-    // The route shape decides the outcome, so both halves of the matrix are pinned: on a DELETE the
-    // convention names 204, which restores the authored 204 — and renames an authored 205 to it, a
-    // status that action never returns. That mismatch is the convention's, not the attribute's: an
-    // unattributed destroy() authoring 205 documents 204 today too.
-    expect(successStatuses($responses))->toBe([204])
-        ->and($responses['204'])->not->toHaveKey('content')
+    // The authored status is explicit, so the route convention must not rename a 205 to its 204.
+    expect(successStatuses($responses))->toBe([$status])
+        ->and($responses[(string) $status])->not->toHaveKey('content')
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 })->with([
-    'authored 204 (restored)' => [AttributedNoContentDestroyController::class],
-    'authored 205 (renamed to 204)' => [AttributedResetContentDestroyController::class],
+    'authored 204' => [AttributedNoContentDestroyController::class, 204],
+    'authored 205' => [AttributedResetContentDestroyController::class, 205],
 ]);
 
 it('does not resurrect the resourceful 201 for a class-attributed store() wrapped in a 403', function (): void {

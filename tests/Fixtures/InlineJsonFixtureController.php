@@ -261,8 +261,8 @@ class InlineJsonFixtureController extends Controller
         return response()->json(['ok' => true])->setStatusCode(205);
     }
 
-    // The three shapes below reach the 205 with no readable body, so they keep today's degrade to
-    // the conventional status: an unreadable body is unknown, not affirmatively empty.
+    // The three shapes below reach the 205 with no readable body. The status is certain all the
+    // same, so it is documented without one.
     public function emptyResetContent(): JsonResponse
     {
         return response()->json([], 205);
