@@ -25,6 +25,7 @@ use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\Type\UnionType;
 use Symfony\Component\TypeInfo\TypeIdentifier;
 
+use function array_any;
 use function array_filter;
 use function array_map;
 use function explode;
@@ -36,6 +37,7 @@ use function ltrim;
 use function preg_replace;
 use function Radiergummi\OpenApi\class_resource_name;
 use function Radiergummi\OpenApi\copy_schema_fields;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 use function sprintf;
 use function str_starts_with;
 use function strrpos;
@@ -97,12 +99,18 @@ final readonly class JsonSchemaFromType
         }
 
         if ($type instanceof UnionType) {
-            return new OA\Schema([
-                'oneOf' => array_map(
-                    fn(Type $member): OA\Schema => $this->fromType($member, $leafClassSchema),
-                    $type->getTypes(),
-                ),
-            ]);
+            $members = array_map(
+                fn(Type $member): OA\Schema => $this->fromType($member, $leafClassSchema),
+                $type->getTypes(),
+            );
+
+            // A member nothing is known about accepts every value, so `oneOf` could never hold
+            // for exactly one branch. The union is then as unknown as that member.
+            if (array_any($members, is_unconstrained_schema(...))) {
+                return new OA\Schema([]);
+            }
+
+            return new OA\Schema(['oneOf' => $members]);
         }
 
         if ($type instanceof BackedEnumType) {

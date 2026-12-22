@@ -30,6 +30,7 @@ use Traversable;
 
 use function is_a;
 use function Radiergummi\OpenApi\copy_schema_fields;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 
 /**
  * The baseline primary-response resolver for statically-typed controller returns: a plain typed DTO,
@@ -171,7 +172,11 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             }
         }
 
-        return $this->jsonSchemaFromType->fromType($type, $this->leafCallback());
+        $schema = $this->jsonSchemaFromType->fromType($type, $this->leafCallback());
+
+        // Nothing is known about the body (a union of framework response classes, say), so
+        // degrade like the unbuildable plain object above instead of claiming a JSON body.
+        return is_unconstrained_schema($schema) ? null : $schema;
     }
 
     /**

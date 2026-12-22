@@ -95,6 +95,11 @@ class TypedReturnController extends Controller
         throw new LogicException('Signature-only fixture; never invoked.');
     }
 
+    public function responseUnion(): \Illuminate\Http\Response|\Illuminate\Http\JsonResponse
+    {
+        throw new LogicException('Signature-only fixture; never invoked.');
+    }
+
     /** @phpstan-ignore missingType.return (an untyped return is the degrade case under test) */
     public function untyped()
     {
@@ -249,6 +254,16 @@ it('documents a scalar union as oneOf', function (): void {
         ['type' => 'integer'],
         ['type' => 'string'],
     ]);
+});
+
+it('degrades a union of framework response classes to no response body', function (): void {
+    Route::get('/typed/response-union', [TypedReturnController::class, 'responseUnion']);
+
+    $response = generateSpec()['paths']['/typed/response-union']['get']['responses']['200'] ?? null;
+
+    // Neither member has a readable shape; `oneOf: [{}, {}]` would match no value at all.
+    expect($response)->not->toBeNull()
+        ->and($response['content'] ?? [])->not->toHaveKey('application/json');
 });
 
 it('degrades an untyped return to no response body', function (): void {
