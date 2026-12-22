@@ -26,6 +26,7 @@ use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Routing\ResourceTarget;
 use Radiergummi\OpenApi\Support\Extraction\EloquentModelToSchema;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use ReflectionClass;
 use ReflectionException;
 use Symfony\Component\HttpFoundation\Response as HttpFoundationResponse;
@@ -99,7 +100,7 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
      */
     private function carriesResourceBody(int $status): bool
     {
-        return $status >= 200 && $status < 300 && $status !== 204 && $status !== 205;
+        return $status >= 200 && $status < 300 && !HttpStatus::forbidsContent($status);
     }
 
     /**

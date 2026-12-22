@@ -14,8 +14,8 @@ use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ResponseNode;
 use Radiergummi\OpenApi\Lint\Visitors\ResponseRule as ResponseRuleVisitor;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 
-use function in_array;
 use function is_array;
 use function Radiergummi\OpenApi\is_defined;
 use function sprintf;
@@ -29,9 +29,6 @@ final class ResponseSuccessEmptyBody implements Rule, ResponseRuleVisitor
     public string $id = 'response.success-empty-body';
     public Severity $severity = Severity::Underspecified;
     public string $description = 'A 2xx response (other than 204/205/304) declares no body schema. Likely a void-return controller.';
-
-    /** @var list<int|string> */
-    private const array BODILESS_CODES = [204, 205, 304, '204', '205', '304'];
 
     /**
      * Schema keywords that say something about the body's shape. A media-type schema carrying any
@@ -51,7 +48,7 @@ final class ResponseSuccessEmptyBody implements Rule, ResponseRuleVisitor
             return;
         }
 
-        if (in_array($response->statusCode, self::BODILESS_CODES, true)) {
+        if (HttpStatus::forbidsContent((int) $response->statusCode)) {
             return;
         }
 
