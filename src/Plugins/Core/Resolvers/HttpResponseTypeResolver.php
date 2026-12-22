@@ -8,6 +8,7 @@ use Illuminate\Http\RedirectResponse;
 use OpenApi\Annotations as OA;
 use Override;
 use Psr\Log\LoggerInterface;
+use Radiergummi\OpenApi\Contracts\Registry\ExplicitStatusSource;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
@@ -76,7 +77,11 @@ final readonly class HttpResponseTypeResolver implements PrimaryResponseResolver
             // The type constrains the status to a redirect status, which excludes the conventional
             // 200/204, so the convention must not rewrite it and drop the Location with it. 302 is
             // the framework default; an action redirecting with another status authors a #[Response].
-            return PrimaryResponse::of($this->redirectResponse(), statusIsExplicit: true);
+            return PrimaryResponse::of(
+                $this->redirectResponse(),
+                statusIsExplicit: true,
+                statusSource: ExplicitStatusSource::DeclaredReturnType,
+            );
         }
 
         if (

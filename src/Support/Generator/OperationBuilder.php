@@ -19,6 +19,7 @@ use Radiergummi\OpenApi\Attributes\Security as SecurityAttribute;
 use Radiergummi\OpenApi\Attributes\Summary as SummaryAttribute;
 use Radiergummi\OpenApi\Attributes\Tag as TagAttribute;
 use Radiergummi\OpenApi\Contracts\Lint\Severity;
+use Radiergummi\OpenApi\Contracts\Registry\ExplicitStatusSource;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConvention;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConventionResolver;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
@@ -311,7 +312,7 @@ final readonly class OperationBuilder
             $statusProvenance = $this->statusProvenance(
                 (string) $primaryResponse->response,
                 $primaryOverride !== null,
-                $autoStatusIsExplicit,
+                $autoStatusIsExplicit ? $autoPrimaryResult?->statusSource : null,
                 $conventionSuppressedByBody,
                 $resolvedConvention,
                 $action,
@@ -929,26 +930,29 @@ final readonly class OperationBuilder
     }
 
     /**
-     * Provenance for the resolved success status code: explicit `#[Response(2xx)]`, a body-scanned
-     * explicit status, a content-bearing body overriding the conventional 204, the convention, or
+     * Provenance for the resolved success status code: explicit `#[Response(2xx)]`, an explicit
+     * status a resolver read from the action (`$explicitStatusSource`, null when none did), a
+     * content-bearing body overriding the conventional 204, the convention, or
      * the `200` fallback.
      */
     private function statusProvenance(
         string $status,
         bool $hasResponseOverride,
-        bool $bodyScannedExplicit,
+        ?ExplicitStatusSource $explicitStatusSource,
         bool $conventionSuppressedByBody,
         ?ResolvedConvention $convention,
         ActionDescriptor $descriptor,
     ): FieldProvenance {
         // The winning status value is already resolved; exactly one branch decided it, so only that
         // branch's candidate is present. Status records no superseded candidates (matching today's
-        // provenance), which holds because every non-deciding branch is absent — including the
-        // convention candidate when a higher-precedence branch (an explicit #[Response], a
-        // body-scanned status, or a content-bearing body suppressing a 204) already won, and the
-        // `default` fallback. A richer superseded record for status belongs to #484, not this
-        // byte-identical PR.
-        $higherBranchWon = $hasResponseOverride || $bodyScannedExplicit || $conventionSuppressedByBody;
+        // provenance), which holds because every non-deciding branch is absent, including the
+        // convention candidate when a higher-precedence branch (an explicit #[Response], an
+        // explicit status a resolver read, or a content-bearing body suppressing a 204) already
+        // won, and the `default` fallback. A richer superseded record for status belongs to #484,
+        // not this byte-identical PR.
+        $higherBranchWon = $hasResponseOverride
+            || $explicitStatusSource !== null
+            || $conventionSuppressedByBody;
         $conventional = !$higherBranchWon && $convention?->convention->successStatusCode !== null;
         $default = !$higherBranchWon && !$conventional;
 
@@ -956,9 +960,19 @@ final readonly class OperationBuilder
             $hasResponseOverride
                 ? FieldCandidate::present($status, '#[Response] (method)', 'author override')
                 : FieldCandidate::absent('#[Response] (method)', 'no 2xx response attribute'),
-            $bodyScannedExplicit
-                ? FieldCandidate::present($status, 'response body', 'explicit status in handler body')
-                : FieldCandidate::absent('response body', 'no explicit body status'),
+            match ($explicitStatusSource) {
+                ExplicitStatusSource::HandlerBody => FieldCandidate::present(
+                    $status,
+                    'response body',
+                    'explicit status in handler body',
+                ),
+                ExplicitStatusSource::DeclaredReturnType => FieldCandidate::present(
+                    $status,
+                    'return type',
+                    'status constrained by the declared return type',
+                ),
+                null => FieldCandidate::absent('response body', 'no explicit status'),
+            },
             $conventionSuppressedByBody
                 ? FieldCandidate::present(
                     $status,
