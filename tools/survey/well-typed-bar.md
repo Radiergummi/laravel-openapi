@@ -6,8 +6,8 @@ Fractal-off) is **dragged down by architecturally dynamic apps** and understates
 release wants to stand on. This page defines the segmentation, states the reproducible command,
 reports the measured numbers, and states the bar.
 
-> **The committed bar is the maintainer's call.** Per `measure first, then commit`, this page is
-> a measurement + a *proposal*. No percentage is published to README/docs by this work.
+> The figure quoted in the README and `docs/what-needs-attributes.md` is the conditional one from
+> section 6. Re-measure and update both when the corpus or the library moves materially.
 
 ## 1. Why a plain app-aggregate is the wrong number
 
