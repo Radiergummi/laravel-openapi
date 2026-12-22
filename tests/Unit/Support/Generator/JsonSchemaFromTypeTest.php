@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
 use OpenApi\Annotations as OA;
 use Psr\Log\NullLogger;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
@@ -113,6 +115,20 @@ it('maps a union type to a oneOf of its members', function (): void {
     expect($schema->oneOf)
         ->toHaveCount(2)
         ->and($memberTypes)->toContain('string')->toContain('integer');
+});
+
+it('leaves a union with a member it knows nothing about unconstrained', function (): void {
+    $type = new UnionType(
+        new ObjectType(Response::class),
+        new ObjectType(JsonResponse::class),
+    );
+    $schema = new JsonSchemaFromType(new NullLogger(), new ComponentSchemaRegistry())->fromType(
+        $type,
+        static fn(string $className): OA\Schema => new OA\Schema([]),
+    );
+
+    // `oneOf: [{}, {}]` would reject every value: each one matches both branches.
+    expect(json_decode(json_encode($schema), associative: true))->toBe([]);
 });
 
 it(

@@ -30,6 +30,7 @@ use Traversable;
 
 use function is_a;
 use function Radiergummi\OpenApi\copy_schema_fields;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 
 /**
  * The baseline primary-response resolver for statically-typed controller returns: a plain typed DTO,
@@ -118,7 +119,9 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             ? $this->listSchema($shape->itemType)
             : $this->mappableSchema($shape->itemType);
 
-        if ($inner === null) {
+        // Nothing is known about the body (a union of framework response classes, say), so
+        // degrade instead of claiming a JSON body. A list of unknown items is still a list.
+        if ($inner === null || is_unconstrained_schema($inner)) {
             return null;
         }
 

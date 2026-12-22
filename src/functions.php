@@ -66,6 +66,22 @@ function is_schema_field(string $field, mixed $value): bool
 }
 
 /**
+ * Reports whether a schema carries no JSON-Schema keyword at all, and so accepts any value.
+ *
+ * @internal
+ */
+function is_unconstrained_schema(Schema $schema): bool
+{
+    foreach (get_object_vars($schema) as $field => $value) {
+        if (is_schema_field($field, $value)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
  * Copies defined JSON-Schema fields from one {@see Schema} onto another, skipping swagger-php
  * internals (underscore-prefixed), component-key fields (`property`, `schema`), and undefined values.
  * Used to re-home a resolved schema as a named property or array item.
