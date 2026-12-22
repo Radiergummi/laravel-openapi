@@ -18,6 +18,15 @@ Run the pinned corpus and aggregate metrics:
 
 **It refuses modified app trees.** If an app still carries annotation scratch (uncommitted changes under `app/`, `src/`, `routes/`, `config/` or its corpus `sourcePaths`), `corpus.sh` aborts before measuring and names the apps. It never resets them. Either run `bin/survey-reset <App>` (this **deletes** the scratch — capture it with `bin/survey-capture-patch <App>` first if a lift is in progress) or, to measure the annotated corpus on purpose, set `SURVEY_ALLOW_DIRTY=1` and say so wherever the numbers are quoted. `manifest.json` records every app's `sourceTree.dirtyFiles` either way: a baseline is a manifest where all of them are `0`.
 
+**"The background task ended" is not "the run finished."** A corpus run that was killed leaves the previous run's `results.json`/`manifest.json` in place. The run finished only if its output ends with `wrote …/results.json and …/manifest.json` and `$WS/.run-incomplete` is gone.
+
+### Comparing a candidate against a baseline
+Both steps are **mandatory**; the metric rollup alone cannot pass a change.
+1. After each corpus run, freeze it: `tools/survey/snapshot.sh <dir> <sha-under-test>`. Never copy `$WS` by hand: the snapshot refuses a run that is in progress, marked incomplete, or whose `manifest.json` names another `libraryCommit`, which is the only thing standing between a killed candidate run and a baseline compared with itself.
+2. Diff the specs: `php tools/survey/specdiff.php <baseline-dir> <candidate-dir>`. `results.json` counts fields, so a keyword added, changed or removed inside an existing schema moves no metric; the leaf diff is the only instrument that sees it. Do not hand-roll it: the masks for per-boot churn (Livewire hash, `generated_<random>` operationIds) and the empty-container leaves are in the tool and covered by `specdiff.php --self-test`.
+
+Report the differing-leaf count **with its denominator** and the list of pointers, and read the `NOT COMPARED` lines: `0 of 0` is not a pass.
+
 ## Annotation lift (Layer B1)
 Drive one app baseline→annotated and measure the lift:
 `Workflow({ scriptPath: ".claude/skills/survey/lift.js", args: { app: "Vito", repoPath: "<$WS>/apps/Vito/repo", apiPrefix: "/api" } })`

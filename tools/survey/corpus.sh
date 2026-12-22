@@ -5,6 +5,10 @@
 # -> run.sh -> metrics.php. Merges per-app metrics into $WS/results.json (by app name, so
 # --only backfills a single app without clobbering the rest) and emits $WS/manifest.json.
 #
+# Refuses app trees with uncommitted source changes unless SURVEY_ALLOW_DIRTY=1, and keeps
+# $WS/.run-incomplete in place until both files are written. Freeze a finished run with
+# snapshot.sh and compare two of them with specdiff.php.
+#
 # Holds an exclusive lock on $WS for the duration: a second run against the same workspace
 # fails fast rather than corrupting the shared aggregate.
 #
@@ -38,7 +42,7 @@ if ! mkdir "$lockdir" 2>/dev/null; then
 fi
 echo "$$" > "$lockdir/pid"
 fresh_entries="$WS/.run-entries.json"
-trap 'rm -rf "$lockdir"; rm -f "$fresh_entries" "$WS/results.json.tmp"' EXIT
+trap 'rm -rf "$lockdir"; rm -f "$fresh_entries" "$WS/results.json.tmp" "$WS/manifest.json.tmp"' EXIT
 # -----------------------------------------------------------------------------------------
 
 # --- Source-tree guard (#641) ------------------------------------------------------------
@@ -63,6 +67,34 @@ if [[ "$tree_exit" -eq 3 ]]; then
 elif [[ "$tree_exit" -ne 0 ]]; then
   echo "error: could not inspect the app source trees (tree-state.php exit $tree_exit) — aborting" >&2
   exit 1
+fi
+# -----------------------------------------------------------------------------------------
+
+# --- Run-in-progress marker (#639) -------------------------------------------------------
+# results.json and manifest.json are only written after the app loop, so a run killed
+# mid-flight leaves the PREVIOUS run's aggregate in place, looking current. The marker names
+# the commit this run intends to measure and is removed only after both files are written:
+# while it exists, the aggregate does not describe that commit. snapshot.sh refuses on it.
+#
+# A marker left by an earlier killed run is superseded by a run that covers at least the same
+# apps. A narrower `--only` run leaves it alone, since the rest of the aggregate is still stale.
+marker="$WS/.run-incomplete"
+scope="${only:-full}"
+library_commit="$(git -C "$LIB" rev-parse HEAD 2>/dev/null || true)"
+owns_marker=true
+if [[ -f "$marker" ]]; then
+  stale_scope="$(sed -n 's/^scope=//p' "$marker" | head -n 1)"
+  echo "warn: an earlier corpus run never finished; results.json and manifest.json predate it:" >&2
+  sed 's/^/        /' "$marker" >&2
+  if [[ -n "$only" && "$stale_scope" != "$only" ]]; then
+    owns_marker=false
+    echo "warn: this --only run does not cover it (scope ${stale_scope:-unknown}), so the marker stays" >&2
+  fi
+fi
+if $owns_marker; then
+  printf 'libraryCommit=%s\nscope=%s\nstartedAt=%s\npid=%s\n' \
+    "$library_commit" "$scope" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" > "$marker" \
+    || { echo "error: cannot write $marker" >&2; exit 1; }
 fi
 # -----------------------------------------------------------------------------------------
 
@@ -174,6 +206,8 @@ fi
 # self-verifying against the intended libraryCommit (#233). `sourceTree` is each app's
 # generation-relevant dirty-file count and content fingerprint as of this write (null if not
 # cloned), so an annotated run is recognisable even when it was allowed on purpose (#641).
+# `scope` is `full` or the `--only` app: after an `--only` run every other app's artifacts are
+# older than libraryCommit says.
 php -r '
   require $argv[4];
   $c=json_decode(file_get_contents($argv[1]),true);
@@ -193,7 +227,16 @@ php -r '
     if($tree!==null){ unset($tree["paths"]); }
     $apps[]=["name"=>$a["name"],"pinnedSha"=>$a["sha"],"actualSha"=>$head?:null,"installedLibrarySha"=>$installed,"php"=>$a["php"],"sourceTree"=>$tree];
   }
-  echo json_encode(["generatedAt"=>date("c"),"libraryCommit"=>$libCommit,"allowDirty"=>$argv[5]==="true","apps"=>$apps], JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
-' "$corpus" "$WS" "$LIB" "$HARNESS/tree-state.php" "$allow_dirty" > "$WS/manifest.json"
+  echo json_encode(["generatedAt"=>date("c"),"libraryCommit"=>$libCommit,"scope"=>$argv[6],"allowDirty"=>$argv[5]==="true","apps"=>$apps], JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
+' "$corpus" "$WS" "$LIB" "$HARNESS/tree-state.php" "$allow_dirty" "$scope" > "$WS/manifest.json.tmp" \
+  || { echo "error: could not write manifest.json — the run stays marked incomplete" >&2; exit 1; }
+mv "$WS/manifest.json.tmp" "$WS/manifest.json"
 
+if $owns_marker; then
+  rm -f "$marker"
+else
+  echo "warn: $marker is still in place — only a whole-corpus run, or one with the same scope as the unfinished run, clears it" >&2
+fi
+
+# The terminal line: a run that did not print it did not finish, whatever its exit looked like.
 echo "wrote $WS/results.json and $WS/manifest.json"
