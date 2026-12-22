@@ -4,8 +4,6 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-22
-
 ### Added
 - Initial public release: OpenAPI 3.1 generation and documentation linting for Laravel.
 - Bundled Spatie Data plugin and FormRequest request-schema support.
@@ -84,6 +82,7 @@ All notable changes to this project are documented here.
 - Response contracts read from three framework return types (Tier-0): `never` suppresses the synthetic 2xx entirely and documents the catch-all `default` response in its place (so the operation stays a valid OpenAPI 3.1 document, keeps any inferred error responses, and is not flagged by `response.no-success`), `RedirectResponse` documents a `302` with a `Location` header, and `StreamedResponse` / `BinaryFileResponse` document a binary `200` (`application/octet-stream`). The redirect status is explicit, so a resourceful `store()`/`update()`/`destroy()` keeps its `302` and `Location` rather than the conventional `201`/`200`/`204`; the binary `200` stays open to the convention (a `store()` streams a `201`). A union including any of these degrades to prior behaviour; an explicit `#[Response]` still wins. (#550)
 - ApiResources: a `$this->wrapped->field` read — and its `->format(…)` form — now types from Eloquent model metadata when `$wrapped` is declared as a `Model`, not only when it is a plain value object. The constructor-injected-model resource shape documents its fields instead of leaving them unconstrained. A field naming a relation resolves to a `$ref` and registers the related model's component schema, the same as the `@mixin` path already does; the relation *hop* (`$this->wrapped->relation->field`) stays refused. (#610)
 - `schema.keyword-array-empty` lint rule (level 0): reports a component schema or schema property that declares `type`, `oneOf`, `anyOf` or `allOf` as an empty array. JSON Schema 2020-12 requires each to hold at least one member, so a conformant validator rejects the document, and `spec.invalid` cannot see inside Schema Objects. The legal-but-unsatisfiable `enum: []` stays with `schema.enum-empty`. (#637)
+- `SkipFrameworkRoutes` default route filter: the routes Laravel registers on its own (the `/up` health check and the local disk's `storage.*` file routes) no longer appear in the generated document. An application route that points at a framework controller (`Route::view()`, `Route::redirect()`) is unaffected. Remove the filter from `openapi.filters` to document them. (#661)
 
 ### Changed
 - `spatie/laravel-data` is now a soft dependency (moved from `require` to `require-dev`); Fractal and query-builder packages are opt-in.

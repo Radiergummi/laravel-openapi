@@ -11,6 +11,7 @@ use Illuminate\Validation\ValidationException;
 use Radiergummi\OpenApi\Plugins\ApiResources\ApiResourcesPlugin;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipBroadcastingRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipCashierRoutes;
+use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipFrameworkRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipHorizonRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipIgnitionRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipNovaRoutes;
@@ -628,6 +629,8 @@ return [
         // Default-on: the library's own spec/playground routes never appear in
         // a consumer's generated document. Remove this entry to document them.
         SkipSelfRoutes::class,
+        // Laravel's own `/up` health check and local-disk file routes.
+        SkipFrameworkRoutes::class,
         SkipNovaRoutes::class,
         SkipTelescopeRoutes::class,
         SkipIgnitionRoutes::class,
