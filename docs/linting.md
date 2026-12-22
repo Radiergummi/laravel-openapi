@@ -426,8 +426,8 @@ Meta-rules enforce directive hygiene:
 The attribute can target controllers, controller methods, and the payload classes a plugin
 teaches Core about. Class-level placements on a **controller** suppress operation-level findings
 (`operation.*`, `response.*`, etc.) for that controller's routes. Class-level placements on a
-**payload class** (FormRequest, Spatie Data, JsonResource) suppress findings on every property
-of the component schema that class produces.
+**payload class** (FormRequest, Spatie Data, JsonResource) suppress findings on the component
+schema that class produces (`schema.*`, `component.*`) and on every property of it.
 
 | Scope    | Controller | Controller method | FormRequest | Spatie `Data` | `JsonResource` |
 |----------|------------|-------------------|-------------|---------------|----------------|
@@ -594,6 +594,7 @@ is enabled.
 | `response.duplicate-status` | 0 | Two responses on the same operation share the same status code. |
 | `response.ref-unresolvable` | 0 | #[Response(ref:)] points to a class no registered schema resolver can resolve; the response is emitted without a body schema. |
 | `schema.enum-type-mismatch` | 0 | Schema enum contains values that don't match the declared type. |
+| `schema.keyword-array-empty` | 0 | A schema declares type, oneOf, anyOf or allOf as an empty array, which is not valid JSON Schema. |
 | `schema.required-without-property` | 0 | required names a field not in properties. |
 | `security.scheme-undefined` | 0 | Operation references a security scheme not declared at the document level. |
 | `server.invalid-url` | 0 | A servers[].url is malformed. |
