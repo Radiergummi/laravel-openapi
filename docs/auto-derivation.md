@@ -155,10 +155,15 @@ validation rule, and an explicit `nullable: true` on a field attribute:
 
 | The schema being made nullable | Result |
 |---|---|
-| a scalar `type` (`string`, `integer`, `number`, `boolean`), or a type array of nothing but scalars | the type widens to include `'null'` — `type: [string, 'null']` |
+| a scalar `type` (`string`, `integer`, `number`, `boolean`), or a non-empty type array of nothing but scalars | the type widens to include `'null'` — `type: [string, 'null']` |
 | anything else carrying constraints: a structured type (`object` / `array`), a mixed type array, a `$ref`, a composed schema, or constraints with no type at all | it splits — `oneOf: [<the constraints>, {type: 'null'}]` |
-| a schema carrying no constraints at all | unchanged: an empty schema already permits null |
+| a schema carrying no constraints at all, or none but an empty `required` or `properties` | unchanged: a schema that matches everything already permits null |
 | a schema that already permits null | unchanged |
+
+An empty `type`, `allOf`, `anyOf` or `oneOf` array is not valid JSON Schema (each
+needs at least one member), so it is dropped before the rule above is applied
+and never reaches the document. An empty `enum` is valid and matches nothing, so
+it splits like any other constraint: the nullable schema then admits only null.
 
 ### Documentation keywords stay outside the `oneOf`
 
