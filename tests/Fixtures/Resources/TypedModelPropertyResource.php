@@ -40,7 +40,6 @@ class TypedModelPropertyResource extends JsonResource
             'both_sources_typed' => $this->legacy->legacyCode,
             'published_at_formatted' => $this->article->published_at->format(DATE_ATOM),
             'release_day' => $this->article->release_date->format('Y-m-d'),
-            // @phpstan-ignore nullsafe.neverNull (reading nullability off the call is the case under test)
             'nullsafe_published' => $this->article->published_at?->format(DATE_ATOM),
             'dynamic_format' => $this->article->published_at->format($request->dateFormat),
             'formatted_non_date' => $this->article->summary->format(DATE_ATOM),

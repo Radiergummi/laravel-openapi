@@ -112,6 +112,8 @@ final class TypeNodeResolver
      * names (`list<User>`, `array{author: Author}`) resolve; a bare `StringTypeResolver` throws on
      * them. Returns null when the type string is unresolvable, e.g. it names a class the resolver
      * cannot verify, so the caller degrades to its own fallback rather than aborting the run.
+     *
+     * @return null|Type<mixed>
      */
     public function toType(TypeNode $node, Reflector $context): ?Type
     {
@@ -144,6 +146,10 @@ final class TypeNodeResolver
      * {@see ObjectType}, so only that case is unwrapped — a genuine array/collection wraps a
      * {@see GenericType} (`array<K, V>`, `list<T>`, `Collection<T>`) or a bare {@see BuiltinType}
      * (bare `array` / `iterable`), and both must survive as CollectionType for the list/map mapping.
+     *
+     * @param Type<mixed> $type
+     *
+     * @return Type<mixed>
      */
     private function normalizeSameNamespaceClass(Type $type): Type
     {
@@ -261,6 +267,11 @@ final class TypeNodeResolver
         }
 
         if (!$inner instanceof GenericTypeNode) {
+            return null;
+        }
+
+        // A class-like name node is never one of the list or array keywords.
+        if (!$inner->type instanceof IdentifierTypeNode) {
             return null;
         }
 

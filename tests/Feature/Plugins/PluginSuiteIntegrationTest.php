@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Tests\Feature\Plugins;
 
 use Illuminate\Contracts\Pagination\LengthAwarePaginator as LengthAwarePaginatorContract;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Routing\Controller;
@@ -39,7 +40,7 @@ class SuiteWidget
 class SuiteWidgetResource extends JsonResource
 {
     /** @return array<string, mixed> */
-    public function toArray($request): array
+    public function toArray(Request $request): array
     {
         /** @var SuiteWidget $widget */
         $widget = $this->resource;

@@ -70,10 +70,10 @@ final readonly class PublicPropertyTypeReader
      * Returns a named property schema for `$class::$propertyName`, or null when it cannot be typed
      * without guessing.
      *
-     * @param class-string                      $class
-     * @param null|callable(string): ?OA\Schema $leafClassSchema resolves a plain-object property's
-     *                                                           class name to a schema (e.g. a
-     *                                                           `$ref`); null refuses the property
+     * @param class-string                            $class
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema resolves a plain-object property's
+     *                                                                 class name to a schema (e.g. a
+     *                                                                 `$ref`); null refuses the property
      *
      * @throws ReflectionException
      */
@@ -121,8 +121,10 @@ final readonly class PublicPropertyTypeReader
      * caller falls back to the native type). A promoted property carries no docblock (the tag lives on
      * the constructor `@param`), so this yields null there and the native type covers it.
      *
-     * @param ReflectionClass<object>           $reflection
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param ReflectionClass<object>                 $reflection
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
+     *
+     * @return null|Type<mixed>
      */
     private function typeFromVarTag(
         ReflectionProperty $property,
@@ -154,6 +156,8 @@ final readonly class PublicPropertyTypeReader
      * The property's native reflection type, or null when it is untyped or a union/intersection (which
      * only a `@var` refinement could type). Mappability is left to {@see schemaForType}, preserving the
      * existing native refusals.
+     *
+     * @return null|Type<mixed>
      */
     private function typeFromNativeType(ReflectionProperty $property): ?Type
     {
@@ -178,7 +182,8 @@ final readonly class PublicPropertyTypeReader
      * `date-time` format instead of routing through a consumer `$ref` callback. A plain object leaf is
      * refused unless the callback resolves it (nullability then wrapped here).
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param Type<mixed>                             $type
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function schemaForType(Type $type, ?callable $leafClassSchema): ?OA\Schema
     {
@@ -214,7 +219,8 @@ final readonly class PublicPropertyTypeReader
      * elements are; a plain object leaf counts as mappable only when a resolving callback is present
      * (presence, not invocation, so the check stays side-effect-free).
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param Type<mixed>                             $type
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function isMappable(Type $type, ?callable $leafClassSchema): bool
     {
@@ -254,7 +260,8 @@ final readonly class PublicPropertyTypeReader
      * engine emits an unconstrained items/additionalProperties schema for it rather than a placeholder.
      * A top-level `mixed` stays refused, since {@see isMappable} never calls this on the outer type.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param Type<mixed>                             $type
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function isMappableElement(Type $type, ?callable $leafClassSchema): bool
     {
@@ -266,6 +273,8 @@ final readonly class PublicPropertyTypeReader
      * Whether the type is a scalar, backed enum, or format object (DateTime/UUID/UrlRoutable) the
      * engine maps to a concrete schema without a leaf callback. A unit (non-backed) enum arrives as an
      * {@see ObjectType} that matches no format, so it is not a modelled leaf (refused, as before).
+     *
+     * @param Type<mixed> $type
      */
     private function isModelledLeaf(Type $type): bool
     {

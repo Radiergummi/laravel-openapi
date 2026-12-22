@@ -155,7 +155,11 @@ final class ReturnShapeResolver
         return new ReturnShape(ReturnContainer::Single, $itemType, null, $nullable, $members);
     }
 
-    /** The `@return` generic's value class as an object type, or null when absent/unresolvable. */
+    /**
+     * The `@return` generic's value class as an object type, or null when absent/unresolvable.
+     *
+     * @return null|Type<mixed>
+     */
     private function genericItemType(ReflectionFunctionAbstract $reflector): ?Type
     {
         $generic = $this->returnTypeExtractor->genericArgument($reflector);
@@ -167,6 +171,9 @@ final class ReturnShapeResolver
         return Type::object($generic);
     }
 
+    /**
+     * @return null|Type<mixed>
+     */
     private function nativeItemType(?ReflectionType $native): ?Type
     {
         if ($native === null) {

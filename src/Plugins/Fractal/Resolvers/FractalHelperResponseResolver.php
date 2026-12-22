@@ -280,7 +280,7 @@ final readonly class FractalHelperResponseResolver implements PrimaryResponseRes
     /**
      * The serializer from a `->serializeWith(new …Serializer())` call, or null if unrecognised.
      *
-     * @param array<int, Arg|Node\VariadicPlaceholder> $args
+     * @param array<Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder> $args
      */
     private function serializerFrom(array $args): ?Serializer
     {
@@ -336,7 +336,7 @@ final readonly class FractalHelperResponseResolver implements PrimaryResponseRes
      * The class at the given argument index when it is a literal `new T(…)` or `T::class`.
      * Variables, method calls, and properties are not statically knowable.
      *
-     * @param array<int, Arg|Node\VariadicPlaceholder> $args
+     * @param array<Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder> $args
      *
      * @return null|class-string
      */

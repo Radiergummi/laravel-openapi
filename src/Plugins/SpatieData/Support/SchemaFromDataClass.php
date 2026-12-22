@@ -352,6 +352,9 @@ final class SchemaFromDataClass implements FilePropertyChecker
         return new TypeContextFactory()->createFromReflection($property);
     }
 
+    /**
+     * @param Type<mixed> $type
+     */
     private function containsOptional(Type $type): bool
     {
         if (!$type instanceof UnionType) {
@@ -368,6 +371,10 @@ final class SchemaFromDataClass implements FilePropertyChecker
     /**
      * Removes `Optional` from the union; unwraps single-member remainders. `Optional|null`
      * falls back to `string`.
+     *
+     * @param Type<mixed> $type
+     *
+     * @return Type<mixed>
      */
     private function stripOptional(Type $type): Type
     {
@@ -396,6 +403,8 @@ final class SchemaFromDataClass implements FilePropertyChecker
     /**
      * Returns an `array<DataClass>` schema for `DataCollection` properties (via `#[DataCollectionOf]`),
      * or null when the property is not a `DataCollection`.
+     *
+     * @param Type<mixed> $type
      *
      * @throws ReflectionException
      * @throws RuntimeException
@@ -428,6 +437,9 @@ final class SchemaFromDataClass implements FilePropertyChecker
         ]);
     }
 
+    /**
+     * @param Type<mixed> $type
+     */
     private function typeIsDataCollection(Type $type): bool
     {
         if ($type instanceof NullableType) {
@@ -467,6 +479,8 @@ final class SchemaFromDataClass implements FilePropertyChecker
     }
 
     /**
+     * @param Type<mixed> $type
+     *
      * @throws ReflectionException
      * @throws RuntimeException
      * @throws UnsupportedException
@@ -498,7 +512,7 @@ final class SchemaFromDataClass implements FilePropertyChecker
     }
 
     /**
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
      *
      * @throws ReflectionException
      * @throws RuntimeException
@@ -555,6 +569,8 @@ final class SchemaFromDataClass implements FilePropertyChecker
 
     /**
      * True when the collection key is a pure `string` (a map), not int|string (bare `array`).
+     *
+     * @param Type<mixed> $keyType
      */
     private function isStringKey(Type $keyType): bool
     {
@@ -564,6 +580,8 @@ final class SchemaFromDataClass implements FilePropertyChecker
 
     /**
      * Schema for a map's value type; degrades to `additionalProperties: true` for opaque `mixed`.
+     *
+     * @param Type<mixed> $valueType
      *
      * @return OA\Schema|true permissive `additionalProperties` for an opaque `mixed` value
      *
@@ -584,7 +602,7 @@ final class SchemaFromDataClass implements FilePropertyChecker
     }
 
     /**
-     * @param ObjectType<class-string> $type
+     * @param ObjectType<object> $type
      *
      * @throws ReflectionException
      * @throws RuntimeException
@@ -880,6 +898,9 @@ final class SchemaFromDataClass implements FilePropertyChecker
         return false;
     }
 
+    /**
+     * @param Type<mixed> $type
+     */
     private function typeReferencesUploadedFile(Type $type): bool
     {
         if ($type instanceof NullableType) {
@@ -903,6 +924,8 @@ final class SchemaFromDataClass implements FilePropertyChecker
     }
 
     /**
+     * @param Type<mixed> $type
+     *
      * @return list<class-string<Data>>
      */
     private function collectNestedDataClasses(Type $type, ReflectionProperty $prop): array

@@ -125,6 +125,9 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
         return $shape->nullable ? NullableSchema::wrap($inner) : $inner;
     }
 
+    /**
+     * @param Type<mixed> $elementType
+     */
     private function listSchema(Type $elementType): ?OA\Schema
     {
         $element = $this->mappableSchema($elementType);
@@ -144,6 +147,8 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
      * its public properties and degrades to null when none are usable; every other kind goes through
      * the engine, whose plain-object leaves are resolved (or left unconstrained) by the callback so
      * its "unmapped object" stub is never surfaced.
+     *
+     * @param Type<mixed> $type
      */
     private function mappableSchema(Type $type): ?OA\Schema
     {
@@ -175,7 +180,7 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
      * unbuildable nested object unconstrained (never the engine's "unmapped object" stub). Collection
      * and container classes are handled by the engine's own collection path, not routed here.
      *
-     * @return callable(string): ?OA\Schema
+     * @return callable(class-string): ?OA\Schema
      */
     private function leafCallback(): callable
     {

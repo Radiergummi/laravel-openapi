@@ -18,6 +18,9 @@ parameters:
             # A duplicate #[SchemaName] is an unresolvable authoring conflict the user must fix, not
             # a recoverable path — unchecked, so it stays out of every schema-builder throws contract.
             - Radiergummi\OpenApi\Support\Generator\DuplicateSchemaNameException
+            # The DOM API only throws on a malformed element or attribute name; ours are literals,
+            # so reaching this exception is a programming error, not a recoverable path.
+            - DOMException
         check:
             missingCheckedExceptionInThrows: true
 
@@ -58,11 +61,6 @@ parameters:
                 - tests/
         -
             identifier: property.nonObject
-            paths:
-                - tests/
-        -
-            message: '#Call to an undefined method (Mockery\\ExpectationInterface|Mockery\\HigherOrderMessage|Mockery\\MockInterface)(\|(Mockery\\ExpectationInterface|Mockery\\HigherOrderMessage|Mockery\\MockInterface))*::.+#'
-            identifier: method.notFound
             paths:
                 - tests/
         # AnyValue routes any method call through __call to return itself; PHPStan can't see
