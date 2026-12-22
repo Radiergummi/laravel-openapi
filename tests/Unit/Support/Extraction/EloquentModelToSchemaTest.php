@@ -24,6 +24,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\Author;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ClassFormCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ConflictedMetadataArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\CustomTimestampColumnsArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\DateCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\DescribedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\EncryptedCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
@@ -153,6 +154,26 @@ it('maps datetime casts to string/date-time', function (): void {
         ->toBe('object')
         ->and($schema['properties']['published_at']['type'])->toBe('string')
         ->and($schema['properties']['published_at']['format'])->toBe('date-time');
+});
+
+it('documents a bare date cast as the timestamp a stock model serialises', function (): void {
+    $properties = readModelSchema(DateCastArticle::class)['properties'];
+
+    expect($properties['bare_date'])->toBe(['type' => 'string', 'format' => 'date-time'])
+        ->and($properties['immutable_bare_date'])->toBe(['type' => 'string', 'format' => 'date-time']);
+});
+
+it('documents a date cast with an explicit Y-m-d format as a calendar date', function (): void {
+    $properties = readModelSchema(DateCastArticle::class)['properties'];
+
+    expect($properties['calendar_date'])->toBe(['type' => 'string', 'format' => 'date'])
+        ->and($properties['immutable_calendar_date'])->toBe(['type' => 'string', 'format' => 'date']);
+});
+
+it('claims no format for a date cast with any other custom format', function (): void {
+    $properties = readModelSchema(DateCastArticle::class)['properties'];
+
+    expect($properties['custom_date'])->toBe(['type' => 'string']);
 });
 
 it('excludes $hidden fields', function (): void {
@@ -318,7 +339,7 @@ it('lets an explicit @property tag or cast win over the timestamp default', func
     expect(modelProperty($schema, 'created_at')->type)
         ->toBe('string')
         ->and(modelProperty($schema, 'created_at')->format)->toBe('date-time')
-        // The explicit `date` cast beats the date-time default.
+        // The explicit `date:Y-m-d` cast beats the date-time default.
         ->and(modelProperty($schema, 'updated_at')->type)->toBe('string')
         ->and(modelProperty($schema, 'updated_at')->format)->toBe('date');
 

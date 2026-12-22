@@ -43,6 +43,7 @@ use function array_unique;
 use function array_values;
 use function class_exists;
 use function enum_exists;
+use function explode;
 use function in_array;
 use function is_a;
 use function is_array;
@@ -397,6 +398,26 @@ final class EloquentModelToSchema
     }
 
     /**
+     * Documents a `date` / `immutable_date` cast by what a stock model puts on the wire.
+     *
+     * Both serialise through `serializeDate()`, which emits a full timestamp by default, so the
+     * bare cast is a `date-time`. Only an explicit `:Y-m-d` format is a calendar date; any other
+     * format is an authored string shape no standard format describes.
+     *
+     * @return array{type: 'string', format?: 'date'|'date-time'}
+     */
+    private function dateCastDefinition(string $cast): array
+    {
+        $format = explode(':', $cast, limit: 2)[1] ?? null;
+
+        return match ($format) {
+            null => ['type' => 'string', 'format' => 'date-time'],
+            'Y-m-d' => ['type' => 'string', 'format' => 'date'],
+            default => ['type' => 'string'],
+        };
+    }
+
+    /**
      * Converts an OA\Schema into a named OA\Property by copying every defined JSON-Schema field.
      */
     private function propertyFromSchema(string $name, OA\Schema $schema): OA\Property
@@ -441,9 +462,9 @@ final class EloquentModelToSchema
             'decimal',
             'hashed',
             'encrypted' => ['type' => 'string'],
-            'date' => ['type' => 'string', 'format' => 'date'],
+            'date',
+            'immutable_date' => $this->dateCastDefinition($cast),
             'datetime',
-            'immutable_date',
             'immutable_datetime',
             'timestamp',
             'custom_datetime' => ['type' => 'string', 'format' => 'date-time'],
