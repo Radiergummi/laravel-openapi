@@ -2,20 +2,48 @@
 
 declare(strict_types=1);
 
-use Illuminate\Filesystem\FilesystemServiceProvider;
 use Illuminate\Foundation\Http\HealthCheck;
 use Illuminate\Routing\Route;
+use Illuminate\Routing\RouteFileRegistrar;
 use Illuminate\Routing\ViewController;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipFrameworkRoutes;
 
 uses()->group('routing', 'openapi');
 
-it('skips a closure route the framework declares', function (): void {
-    // Scoped the way the local-disk serving routes are: a closure declared inside a framework class.
-    $handler = Closure::bind(static fn() => null, null, FilesystemServiceProvider::class);
+it('skips a closure route written inside the framework', function (): void {
+    // Any closure the framework itself declares stands in for its health and file-serving routes.
+    $handler = app()->wrap(static fn() => null);
     $route = new Route(['GET'], 'storage/{path}', $handler);
 
     expect(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
+});
+
+it('keeps a closure route declared in an application route file', function (): void {
+    $routeFile = tempnam(sys_get_temp_dir(), 'routes') . '.php';
+    file_put_contents(
+        $routeFile,
+        "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\n"
+        . "Route::get('/route-file-closure', static fn() => null);\n",
+    );
+
+    try {
+        new RouteFileRegistrar(app('router'))->register($routeFile);
+    } finally {
+        unlink($routeFile);
+    }
+
+    $route = collect(app('router')->getRoutes()->getRoutes())
+        ->first(static fn(Route $route): bool => $route->uri() === 'route-file-closure');
+
+    assert($route instanceof Route);
+
+    $handler = $route->getAction('uses');
+    assert($handler instanceof Closure);
+
+    // Its scope class is the framework's registrar, which must not make it a framework route.
+    expect(new ReflectionFunction($handler)->getClosureScopeClass()?->getName())
+        ->toBe(RouteFileRegistrar::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
 });
 
 it('skips the health check controller', function (): void {
