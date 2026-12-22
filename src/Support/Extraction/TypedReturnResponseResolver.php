@@ -119,7 +119,9 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             ? $this->listSchema($shape->itemType)
             : $this->mappableSchema($shape->itemType);
 
-        if ($inner === null) {
+        // Nothing is known about the body (a union of framework response classes, say), so
+        // degrade instead of claiming a JSON body. A list of unknown items is still a list.
+        if ($inner === null || is_unconstrained_schema($inner)) {
             return null;
         }
 
@@ -172,11 +174,7 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             }
         }
 
-        $schema = $this->jsonSchemaFromType->fromType($type, $this->leafCallback());
-
-        // Nothing is known about the body (a union of framework response classes, say), so
-        // degrade like the unbuildable plain object above instead of claiming a JSON body.
-        return is_unconstrained_schema($schema) ? null : $schema;
+        return $this->jsonSchemaFromType->fromType($type, $this->leafCallback());
     }
 
     /**
