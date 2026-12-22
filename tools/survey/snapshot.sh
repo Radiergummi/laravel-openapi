@@ -4,7 +4,8 @@
 # Copies $WS/results.json, $WS/manifest.json and each app's generated specs and run records into
 # <destination-dir>, laid out like the workspace so specdiff.php can read it.
 #
-# It first proves the aggregate belongs to the commit under test, and copies nothing otherwise.
+# It holds the workspace lock throughout, so a corpus run cannot start mid-copy, and it first
+# proves the aggregate belongs to the commit under test, copying nothing otherwise.
 # A corpus run that was killed leaves the previous run's results.json and manifest.json in place;
 # snapshotting those as the candidate compares the baseline with itself, which reads as a clean
 # pass. So this refuses while a run holds the lock, while $WS/.run-incomplete exists, and when
@@ -33,14 +34,35 @@ refuse() {
   exit 1
 }
 
+# Hold the workspace lock corpus.sh uses from here to the end, so a run cannot start and rewrite
+# artifacts between the checks below and the copy. corpus.sh fails fast on it. A lock left by a
+# dead snapshot is reclaimed; one left by a dead corpus run means that run was killed.
 lockdir="$WS/.survey.lock"
-if [[ -d "$lockdir" ]]; then
+staging=""
+locked=false
+cleanup() {
+  [[ -n "$staging" ]] && rm -rf "$staging"
+  $locked && rm -rf "$lockdir"
+  return 0
+}
+trap cleanup EXIT
+
+[[ -d "$WS" ]] || refuse "$WS does not exist"
+if ! mkdir "$lockdir" 2>/dev/null; then
   holder="$(cat "$lockdir/pid" 2>/dev/null || true)"
+  owner="$(cat "$lockdir/owner" 2>/dev/null || true)"
   if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-    refuse "a corpus run (pid $holder) is still in progress in $WS"
+    refuse "a ${owner:-corpus} run (pid $holder) is still in progress in $WS"
   fi
-  refuse "a corpus run died holding $lockdir, so the aggregate in $WS is not from a finished run"
+  if [[ "$owner" != "snapshot" ]]; then
+    refuse "a corpus run died holding $lockdir, so the aggregate in $WS is not from a finished run"
+  fi
+  rm -rf "$lockdir"
+  mkdir "$lockdir" 2>/dev/null || refuse "cannot acquire $lockdir"
 fi
+locked=true
+echo "$$" > "$lockdir/pid"
+echo "snapshot" > "$lockdir/owner"
 
 marker="$WS/.run-incomplete"
 if [[ -e "$marker" ]]; then
@@ -86,7 +108,6 @@ fi
 staging="${destination%/}.partial.$$"
 rm -rf "$staging"
 mkdir -p "$staging/apps" || refuse "cannot create $staging"
-trap 'rm -rf "$staging"' EXIT
 
 cp "$WS/results.json" "$WS/manifest.json" "$staging/" || refuse "cannot copy the aggregate"
 

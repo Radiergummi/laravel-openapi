@@ -149,19 +149,24 @@ Whether or not the opt-in was used, each manifest app entry records
 baseline; two runs are a valid candidate-vs-baseline pair only when each app's
 fingerprint is the same in both. The state is read when the manifest is written.
 
-While a run is in flight `$WS/.run-incomplete` names the library commit it intends
-to measure. It is removed only after both files are written, so **while it exists,
-`results.json` and `manifest.json` are the previous run's** — a run that was killed
-changes neither. The run's last line is `wrote …/results.json and …/manifest.json`;
-a background task that ended without printing it did not finish. A leftover marker
-is cleared by the next whole-corpus run, or by an `--only` run of the same app that
-was interrupted; a different `--only` run leaves it in place. The manifest's `scope`
-says whether the last run was `full` or a single app.
+While a run is in flight `$WS/.run-incomplete` holds a line for it: its scope
+(`full`, or the `--only` app) and the library commit it intends to measure. The
+line is removed only after both files are written, so **while the marker exists,
+the aggregate is not from a finished run** — a run that was killed changes neither
+file, and leaves that app's artifacts half-written. The run's last line is
+`wrote …/results.json and …/manifest.json`; a background task that ended without
+printing it did not finish.
+
+The marker tracks every scope that is outstanding. A successful `--only A` removes
+only A's line, so an interrupted `--only B` keeps the marker in place until B (or
+the whole corpus) runs to the end. A whole-corpus run clears everything; an
+`--only` run never clears an interrupted whole-corpus run. The manifest's `scope`
+says whether the last finished run was `full` or a single app.
 
 A run holds an exclusive lock on `$WS` (`$WS/.survey.lock`): a second `corpus.sh`
 against the same workspace fails fast rather than racing on the shared aggregate
-and flipping each app's vendor link mid-generation. A stale lock left by a killed
-run is reclaimed automatically.
+and flipping each app's vendor link mid-generation. `snapshot.sh` takes the same
+lock. A stale lock left by a killed run is reclaimed automatically.
 
 ## Comparing two runs
 
@@ -186,7 +191,9 @@ php tools/survey/specdiff.php "$WS/snapshots/baseline" "$WS/snapshots/candidate"
 Always go through `snapshot.sh` instead of copying `$WS` by hand. It is the step
 that proves the aggregate belongs to the commit under test: it copies nothing
 while a run is in progress, while `.run-incomplete` exists, or when
-`manifest.json` names another `libraryCommit`. Without it, a candidate run that
+`manifest.json` names another `libraryCommit`. It holds the workspace lock from
+its first check to the end of the copy, so a `corpus.sh` started meanwhile fails
+fast instead of rewriting artifacts under it. Without it, a candidate run that
 was killed leaves the baseline's files in place, the "candidate" is the baseline,
 and the comparison is a perfect, meaningless pass.
 

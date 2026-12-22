@@ -33,7 +33,7 @@ lockdir="$WS/.survey.lock"
 if ! mkdir "$lockdir" 2>/dev/null; then
   holder="$(cat "$lockdir/pid" 2>/dev/null || true)"
   if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-    echo "error: another corpus run (pid $holder) holds $lockdir — aborting to avoid corrupting \$WS" >&2
+    echo "error: another corpus run or snapshot (pid $holder) holds $lockdir — aborting to avoid corrupting \$WS" >&2
     exit 1
   fi
   echo "warn: reclaiming stale lock (owner pid ${holder:-unknown} is gone)" >&2
@@ -41,8 +41,9 @@ if ! mkdir "$lockdir" 2>/dev/null; then
   mkdir "$lockdir" || { echo "error: cannot acquire $lockdir" >&2; exit 1; }
 fi
 echo "$$" > "$lockdir/pid"
+echo "corpus" > "$lockdir/owner"
 fresh_entries="$WS/.run-entries.json"
-trap 'rm -rf "$lockdir"; rm -f "$fresh_entries" "$WS/results.json.tmp" "$WS/manifest.json.tmp"' EXIT
+trap 'rm -rf "$lockdir"; rm -f "$fresh_entries" "$WS/results.json.tmp" "$WS/manifest.json.tmp" "$WS/.run-incomplete.tmp"' EXIT
 # -----------------------------------------------------------------------------------------
 
 # --- Source-tree guard (#641) ------------------------------------------------------------
@@ -72,29 +73,41 @@ fi
 
 # --- Run-in-progress marker (#639) -------------------------------------------------------
 # results.json and manifest.json are only written after the app loop, so a run killed
-# mid-flight leaves the PREVIOUS run's aggregate in place, looking current. The marker names
-# the commit this run intends to measure and is removed only after both files are written:
-# while it exists, the aggregate does not describe that commit. snapshot.sh refuses on it.
+# mid-flight leaves the PREVIOUS run's aggregate in place, looking current. The marker holds
+# one line per scope that started and has not finished (`full`, or an `--only` app), each
+# naming the commit that run intended to measure. While it exists, the aggregate does not
+# describe a finished run. snapshot.sh refuses on it.
 #
-# A marker left by an earlier killed run is superseded by a run that covers at least the same
-# apps. A narrower `--only` run leaves it alone, since the rest of the aggregate is still stale.
+# A run adds its own scope on start and removes only that scope on success, so an unfinished
+# `--only A` survives a successful `--only B`. `full` covers everything: a whole-corpus run
+# replaces every line, and an `--only` run cannot clear an unfinished whole-corpus run.
 marker="$WS/.run-incomplete"
 scope="${only:-full}"
 library_commit="$(git -C "$LIB" rev-parse HEAD 2>/dev/null || true)"
-owns_marker=true
+
+# The marker's lines for every scope except the given one. (A line is `scope=<name> …`; the
+# first version wrote `scope=<name>` on a line of its own, which reads the same way.)
+marker_without() {
+  [[ -f "$marker" ]] || return 0
+  grep '^scope=' "$marker" | grep -v -e "^scope=$1 " -e "^scope=$1\$" || true
+}
+
 if [[ -f "$marker" ]]; then
-  stale_scope="$(sed -n 's/^scope=//p' "$marker" | head -n 1)"
   echo "warn: an earlier corpus run never finished; results.json and manifest.json predate it:" >&2
-  sed 's/^/        /' "$marker" >&2
-  if [[ -n "$only" && "$stale_scope" != "$only" ]]; then
-    owns_marker=false
-    echo "warn: this --only run does not cover it (scope ${stale_scope:-unknown}), so the marker stays" >&2
-  fi
+  grep '^scope=' "$marker" | sed 's/^/        /' >&2
 fi
-if $owns_marker; then
-  printf 'libraryCommit=%s\nscope=%s\nstartedAt=%s\npid=%s\n' \
-    "$library_commit" "$scope" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" > "$marker" \
-    || { echo "error: cannot write $marker" >&2; exit 1; }
+if [[ "$scope" != "full" ]] && grep -q -e '^scope=full ' -e '^scope=full$' "$marker" 2>/dev/null; then
+  echo "warn: an unfinished whole-corpus run is outstanding; this --only run cannot clear it" >&2
+else
+  {
+    [[ "$scope" == "full" ]] || marker_without "$scope"
+    printf 'scope=%s libraryCommit=%s startedAt=%s pid=%s\n' \
+      "$scope" "$library_commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$"
+  } > "$marker.tmp"
+  if ! mv "$marker.tmp" "$marker"; then
+    echo "error: cannot write $marker" >&2
+    exit 1
+  fi
 fi
 # -----------------------------------------------------------------------------------------
 
@@ -232,10 +245,20 @@ php -r '
   || { echo "error: could not write manifest.json — the run stays marked incomplete" >&2; exit 1; }
 mv "$WS/manifest.json.tmp" "$WS/manifest.json"
 
-if $owns_marker; then
+# This run's scope is finished. Whatever else is still outstanding keeps the marker in place.
+outstanding=""
+[[ "$scope" == "full" ]] || outstanding="$(marker_without "$scope")"
+if [[ -z "$outstanding" ]]; then
   rm -f "$marker"
 else
-  echo "warn: $marker is still in place — only a whole-corpus run, or one with the same scope as the unfinished run, clears it" >&2
+  printf '%s\n' "$outstanding" > "$marker.tmp"
+  if ! mv "$marker.tmp" "$marker"; then
+    echo "error: cannot update $marker" >&2
+    exit 1
+  fi
+  echo "warn: $marker stays — these runs never finished, so their artifacts are not from a finished run:" >&2
+  printf '%s\n' "$outstanding" | sed 's/^/        /' >&2
+  echo "      re-run each of them (or the whole corpus) to the end to clear it" >&2
 fi
 
 # The terminal line: a run that did not print it did not finish, whatever its exit looked like.
