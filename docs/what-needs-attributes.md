@@ -9,8 +9,9 @@ honest framing is a gradient:
 - **Well-typed, conventional code → almost nothing to author.** A typed
   controller return, a typed request object, a PHPDoc'd model: the operation,
   its parameters, its request and response schemas, and its error responses all
-  fall out of the signature. No attribute required.
-  <!-- coverage figure: pending #460 measurement -->
+  fall out of the signature. No attribute required. In the
+  [field survey](field-report.md), 94% of actions returning a typed resource or
+  data object got a response schema unaided (99% in the well-typed apps).
 - **Dynamic, implicit, or runtime-shaped code → reach for an attribute.** A
   payload assembled at runtime, a response whose shape only exists once the
   request is handled, an array keyed dynamically: there is nothing in the source
