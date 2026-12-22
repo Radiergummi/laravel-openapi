@@ -16,6 +16,8 @@ Drives `radiergummi/laravel-openapi` against real consumer apps. Three flows: ba
 Run the pinned corpus and aggregate metrics:
 `tools/survey/corpus.sh [--only <App>]` → `$WS/results.json` + `$WS/manifest.json`. See `tools/survey/README.md`.
 
+**It refuses modified app trees.** If an app still carries annotation scratch (uncommitted changes under `app/`, `src/`, `routes/`, `config/` or its corpus `sourcePaths`), `corpus.sh` aborts before measuring and names the apps. It never resets them. Either run `bin/survey-reset <App>` (this **deletes** the scratch — capture it with `bin/survey-capture-patch <App>` first if a lift is in progress) or, to measure the annotated corpus on purpose, set `SURVEY_ALLOW_DIRTY=1` and say so wherever the numbers are quoted. `manifest.json` records every app's `sourceTree.dirtyFiles` either way: a baseline is a manifest where all of them are `0`.
+
 ## Annotation lift (Layer B1)
 Drive one app baseline→annotated and measure the lift:
 `Workflow({ scriptPath: ".claude/skills/survey/lift.js", args: { app: "Vito", repoPath: "<$WS>/apps/Vito/repo", apiPrefix: "/api" } })`

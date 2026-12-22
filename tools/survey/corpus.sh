@@ -41,6 +41,31 @@ fresh_entries="$WS/.run-entries.json"
 trap 'rm -rf "$lockdir"; rm -f "$fresh_entries" "$WS/results.json.tmp"' EXIT
 # -----------------------------------------------------------------------------------------
 
+# --- Source-tree guard (#641) ------------------------------------------------------------
+# Layer A measures unmodified source, but annotation scratch from a lift stays in an app tree
+# until someone resets it, and nothing in the results would show it. Refuse rather than reset:
+# the scratch is hours of unreproducible work, so discarding it is the operator's call
+# (`survey-reset <app>`), as is measuring the annotated tree on purpose (SURVEY_ALLOW_DIRTY=1).
+# Either way manifest.json records each app's tree state.
+allow_dirty=false
+[[ "${SURVEY_ALLOW_DIRTY:-}" == "1" ]] && allow_dirty=true
+php "$HARNESS/tree-state.php" "$corpus" "$WS" "$only"
+tree_exit=$?
+if [[ "$tree_exit" -eq 3 ]]; then
+  if $allow_dirty; then
+    echo "warn: SURVEY_ALLOW_DIRTY=1 — measuring the modified app trees listed above; these are NOT baseline numbers" >&2
+  else
+    echo "error: the app trees listed above carry uncommitted source changes (annotation scratch?) — aborting, nothing was measured" >&2
+    echo "       discard them with \`survey-reset <app>\` (tracked files; delete untracked ones by hand)," >&2
+    echo "       or set SURVEY_ALLOW_DIRTY=1 to measure the modified trees deliberately" >&2
+    exit 1
+  fi
+elif [[ "$tree_exit" -ne 0 ]]; then
+  echo "error: could not inspect the app source trees (tree-state.php exit $tree_exit) — aborting" >&2
+  exit 1
+fi
+# -----------------------------------------------------------------------------------------
+
 # Read names into an array and iterate with `for`: a `while … <<< "$names"` loop leaks the
 # corpus list onto the loop body's stdin, where a bootstrap subprocess (artisan upgrades,
 # etc.) can drain it and silently end the loop early (#221). The array is immune. (Filled with
@@ -146,8 +171,11 @@ fi
 # Manifest covers the FULL corpus pin registry (not just --only): records each app's pinned
 # SHA, its actual on-disk SHA (null if not cloned), and the library commit actually installed
 # into each app's vendor (read from the symlink target's git HEAD), so every results file is
-# self-verifying against the intended libraryCommit (#233).
+# self-verifying against the intended libraryCommit (#233). `sourceTree` is each app's
+# generation-relevant dirty-file count and content fingerprint as of this write (null if not
+# cloned), so an annotated run is recognisable even when it was allowed on purpose (#641).
 php -r '
+  require $argv[4];
   $c=json_decode(file_get_contents($argv[1]),true);
   $ws=$argv[2]; $lib=$argv[3];
   $libCommit=trim(shell_exec("git -C ".escapeshellarg($lib)." rev-parse HEAD")?:"");
@@ -160,9 +188,12 @@ php -r '
     if($installed!==null && $installed!==$libCommit){
       fwrite(STDERR, "warn: ".$a["name"]." has library ".$installed." installed, expected ".$libCommit." (stale link?)\n");
     }
-    $apps[]=["name"=>$a["name"],"pinnedSha"=>$a["sha"],"actualSha"=>$head?:null,"installedLibrarySha"=>$installed,"php"=>$a["php"]];
+    $policy=surveyTreePolicy($a);
+    $tree=surveyTreeState($repo,$policy["sourcePaths"],$policy["harnessWrites"]);
+    if($tree!==null){ unset($tree["paths"]); }
+    $apps[]=["name"=>$a["name"],"pinnedSha"=>$a["sha"],"actualSha"=>$head?:null,"installedLibrarySha"=>$installed,"php"=>$a["php"],"sourceTree"=>$tree];
   }
-  echo json_encode(["generatedAt"=>date("c"),"libraryCommit"=>$libCommit,"apps"=>$apps], JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
-' "$corpus" "$WS" "$LIB" > "$WS/manifest.json"
+  echo json_encode(["generatedAt"=>date("c"),"libraryCommit"=>$libCommit,"allowDirty"=>$argv[5]==="true","apps"=>$apps], JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
+' "$corpus" "$WS" "$LIB" "$HARNESS/tree-state.php" "$allow_dirty" > "$WS/manifest.json"
 
 echo "wrote $WS/results.json and $WS/manifest.json"

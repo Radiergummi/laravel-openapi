@@ -25,6 +25,8 @@ the remaining generalization work.
 | `typedness` | Architectural segmentation tier (`well-typed`, `mixed`, `dynamic`, `dynamic-fractal`) used by `typedness.php`. See [`well-typed-bar.md`](well-typed-bar.md) for the criteria. |
 | `publishedSpec` | Repo-relative path to the app's own published spec, or `null` |
 | `bootstrap` | Repo-relative path to the per-app bootstrap script |
+| `sourcePaths` | Optional. Extra repo-relative directories holding generation-relevant code, checked by the source-tree guard on top of `app`, `src`, `routes` and `config` (e.g. `packages` for a modular app) |
+| `bootstrapWrites` | Optional. Tracked files under those directories that the app's own bootstrap script edits, which the source-tree guard therefore ignores |
 
 The SHA pins results to a specific tree state. Re-running any app without
 changing its SHA reproduces the same baseline numbers. Bumping a SHA is
@@ -55,8 +57,9 @@ $WS/
   SCORECARD.md                headline results table (you maintain this)
 ```
 
-Everything under `$WS` is local-only and is never committed anywhere. The app
-code is never modified or committed — this is black-box.
+Everything under `$WS` is local-only and is never committed anywhere. The baseline
+never modifies app code — this is black-box. (The attribute-completion phase adds
+uncommitted scratch to it, which is why `corpus.sh` checks.)
 
 ## Prerequisites
 
@@ -71,6 +74,7 @@ code is never modified or committed — this is black-box.
 | Script | Role |
 |--------|------|
 | `corpus.sh [--only <name>]` | Runner + aggregator: iterates `corpus.json`, running clone → bootstrap → `run.sh` → `metrics.php` for each app. Writes `$WS/results.json` (per-app metrics) and `$WS/manifest.json` (provenance). |
+| `tree-state.php <corpus.json> <ws-dir> [<name>]` | Source-tree guard: lists every cloned app whose generation-relevant paths carry uncommitted changes and exits 3 if any does. `corpus.sh` runs it before measuring and reuses it for the manifest's `sourceTree` record. Read-only; safe to `require`. |
 | `metrics.php <app-dir> [--prefix=/api] [--published=<spec>]` | Deterministic per-app metrics extractor. Reads `generated-spec.json`, `lint.json`, and `run.json` from `<app-dir>` and prints the metrics JSON. Safe to `require` in tests. |
 | `setup.sh <name> <repo-url> <ref>` | Shallow-clone an app at a pinned ref into `$WS/apps/<name>/repo` and stamp a runbook. Does not bootstrap the app (that step is app-specific, manual). |
 | `run.sh <name>` | Run `openapi:generate` + `openapi:lint` in the app; capture spec, logs, exit codes; print a scorecard line. A crash is captured as data, not aborted on. |
@@ -101,9 +105,45 @@ library always relinks to the current `$LIB`), runs the per-app bootstrap, runs
   run rewrites every entry; `--only <name>` **merges** — it replaces just that
   app's entry and preserves the rest, so it is a safe backfill.
 - **`manifest.json`** — provenance record: per-app pinned SHA + actual on-disk
-  HEAD SHA + the library commit actually installed into that app's vendor, the
-  library commit under test, and a run timestamp. The manifest covers the full
-  corpus regardless of `--only`.
+  HEAD SHA + the library commit actually installed into that app's vendor + the
+  app's `sourceTree` state (see below), the library commit under test, whether
+  the run was allowed onto modified trees (`allowDirty`), and a run timestamp.
+  The manifest covers the full corpus regardless of `--only`.
+
+### Modified app trees are refused
+
+The baseline is defined on **unmodified** source, but the annotation scratch a lift
+leaves in an app tree stays there until someone resets it. Before measuring
+anything, `corpus.sh` therefore checks every app it is about to run (just the one
+with `--only`) and **aborts** if any has modified, deleted or untracked files under
+`app/`, `src/`, `routes/`, `config/` or the app's `sourcePaths`, naming each app
+with its file count:
+
+```
+  Vito: 50 modified or untracked file(s) under app, src, routes, config
+error: the app trees listed above carry uncommitted source changes (annotation scratch?) — aborting, nothing was measured
+```
+
+It never resets the tree itself: the scratch is the product of an expensive lift,
+so throwing it away has to be a deliberate act. Pick one:
+
+- `survey-reset <app>` (from the survey skill) to discard the scratch and measure
+  the baseline. It restores tracked files; delete untracked ones by hand.
+- `SURVEY_ALLOW_DIRTY=1 tools/survey/corpus.sh …` to measure the modified trees on
+  purpose. The figures are then **not** baseline figures.
+
+Only those paths are inspected, so `.env`, sqlite files, caches and build output
+never trip the guard, and neither do the files the harness writes itself (the
+published `config/openapi.php`, plus each app's `bootstrapWrites`). If a bootstrap
+script starts editing another tracked source file, declare it in `bootstrapWrites`
+rather than reaching for `SURVEY_ALLOW_DIRTY`.
+
+Whether or not the opt-in was used, each manifest app entry records
+`sourceTree: {dirtyFiles, fingerprint}` (`null` when the app is not cloned).
+`fingerprint` is a SHA-256 over the dirty paths, their status and their content,
+`null` for a clean tree. `dirtyFiles: 0` everywhere is what makes a results file a
+baseline; two runs are a valid candidate-vs-baseline pair only when each app's
+fingerprint is the same in both. The state is read when the manifest is written.
 
 A run holds an exclusive lock on `$WS` (`$WS/.survey.lock`): a second `corpus.sh`
 against the same workspace fails fast rather than racing on the shared aggregate
@@ -129,6 +169,7 @@ explicit permission or anonymization per that issue.
 
 1. **Baseline (these scripts).** Generate + lint on **unmodified** source; record
    robustness and coverage. Deterministic — the numbers come from here.
+   `corpus.sh` enforces "unmodified" (see *Modified app trees are refused*).
 2. **Attribute-completion (judgment).** Add the library's authoring attributes to
    the app's code (kept as uncommitted scratch) to close inference gaps, and
    measure the lift. See [`methodology.md`](methodology.md).
