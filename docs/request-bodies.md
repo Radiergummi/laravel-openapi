@@ -355,9 +355,11 @@ constraints:
 OpenAPI 3.1 dropped the `nullable` keyword, so a `nullable` rule never emits it.
 What it produces depends on what the field's other rules established: a scalar
 type widens (`'name' => ['nullable', 'string']` → `type: [string, 'null']`),
-anything else carrying constraints splits into a `oneOf` (`['nullable',
-'min:1']` → `oneOf: [{minLength: 1}, {type: 'null'}]`), and a bare
-`['nullable']` produces an empty schema, which already accepts null.
+a structured type or a reference splits into a `oneOf` (`['nullable',
+'array']` → `oneOf: [{type: array}, {type: 'null'}]`), and rules that
+establish no type are left as they are when nothing in them could reject null:
+`['nullable', 'min:1']` stays `{minLength: 1}`, and a bare `['nullable']`
+produces an empty schema, both of which already accept null.
 
 The rule is not specific to validation rules; it shapes nullable schemas
 throughout the document. It is stated in full — including where documentation

@@ -29,6 +29,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\DescribedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\EncryptedCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\JsonColumnArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\NullableColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenTimestampsArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ShapedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\SplitPropertyArticle;
@@ -696,6 +697,84 @@ it('still reads a migration comment as the description of a split property', fun
 
     expect($property->description)->toBe('Who wrote it.');
 });
+
+it('admits null for a nullable enum column that nothing else types', function (): void {
+    // The column contributes members but no type, so there is no type to widen, and the bare
+    // enum: ['free', 'paid'] would reject the null the column allows.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'tier');
+
+    expect(is_undefined($property->enum))->toBeTrue()
+        ->and(is_undefined($property->type))->toBeTrue()
+        ->and($property->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->enum)->toBe(['free', 'paid'])
+        ->and(is_undefined($property->oneOf[0]->type))->toBeTrue()
+        ->and($property->oneOf[1]->type)->toBe('null');
+});
+
+it('keeps the column default beside the oneOf of a nullable untyped enum column', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'plan');
+
+    expect($property->default)->toBe('monthly')
+        ->and($property->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->enum)->toBe(['monthly', 'yearly'])
+        ->and(is_undefined($property->oneOf[0]->default))->toBeTrue();
+});
+
+it('leaves a non-nullable untyped enum column as a bare enum', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'size');
+
+    expect($property->enum)->toBe(['small', 'large'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('resolves a nullable untyped enum column identically through propertyFor()', function (): void {
+    $reader = modelSchemaReader(new ComponentSchemaRegistry());
+    $property = $reader->propertyFor(NullableColumnArticle::class, 'tier');
+
+    expect($property?->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->enum)->toBe(['free', 'paid'])
+        ->and($property->oneOf[1]->type)->toBe('null');
+});
+
+it('leaves a nullable untyped column carrying only a length bound unwrapped', function (): void {
+    // maxLength ignores a null instance, so the property already admits null as it stands.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'name');
+
+    expect($property->maxLength)->toBe(120)
+        ->and(is_undefined($property->type))->toBeTrue()
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('widens a nullable uncast json column in place', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'payload');
+
+    expect($property->type)->toBe(['object', 'null'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('leaves no inapplicable keyword anywhere in a nullable array-cast property', function (
+    string $name,
+): void {
+    // string($n) contributes a maxLength no array or object can carry. A check of the outer node
+    // alone cannot fail: it also holds when a oneOf split has merely moved the keyword into a
+    // branch, so every branch is read as well.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), $name);
+    $nodes = [$property, ...(is_undefined($property->oneOf) ? [] : $property->oneOf)];
+
+    foreach ($nodes as $node) {
+        expect(is_undefined($node->maxLength))->toBeTrue();
+    }
+})->with(['labels', 'tags']);
+
+it('widens a nullable array-cast property in place', function (string $name, string $type): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), $name);
+
+    expect($property->type)->toBe([$type, 'null'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+})->with([
+    'a list the tag declares' => ['labels', 'array'],
+    'a map with no tag' => ['tags', 'object'],
+]);
 
 it('fills the property default from the model $attributes array', function (): void {
     $schema = buildModelSchema(AttributesDefaultArticle::class);

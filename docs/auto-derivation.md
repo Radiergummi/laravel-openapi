@@ -151,13 +151,14 @@ OpenAPI 3.1 removed the `nullable` keyword: nullability is part of a schema's
 type, not a flag beside it. One rule shapes the nullable schemas that come from
 a `?Dto` return type, a nullable Spatie `Data` property, an Eloquent `?T`
 `@property` tag, an API-resource field, a path or query parameter, a `nullable`
-validation rule, and an explicit `nullable: true` on a field attribute:
+validation rule, an explicit `nullable: true` on a field attribute, and a
+nullable migration column that no cast or tag types:
 
 | The schema being made nullable | Result |
 |---|---|
 | a scalar `type` (`string`, `integer`, `number`, `boolean`), or a non-empty type array of nothing but scalars | the type widens to include `'null'` — `type: [string, 'null']` |
-| anything else carrying constraints: a structured type (`object` / `array`), a mixed type array, a `$ref`, a composed schema, or constraints with no type at all | it splits — `oneOf: [<the constraints>, {type: 'null'}]` |
-| a schema carrying no constraints at all, or none but an empty `required` or `properties` | unchanged: a schema that matches everything already permits null |
+| anything else carrying constraints: a structured type (`object` / `array`), a mixed type array, a `$ref`, a composed schema, or a schema with no type that carries an `enum`, `const` or `not` | it splits — `oneOf: [<the constraints>, {type: 'null'}]` |
+| a schema with no `type` whose constraints all apply to one instance type only (`maxLength`, `pattern`, `format`, `minimum`, `minItems`, `required`, `properties`, …), or one carrying no constraints at all | unchanged: none of those keywords looks at a null value, so the schema already permits null |
 | a schema that already permits null | unchanged |
 
 An empty `type`, `allOf`, `anyOf` or `oneOf` array is not valid JSON Schema (each
@@ -194,20 +195,39 @@ where it would apply to the null alternative too.
 ### Nullable without a type
 
 A field can be nullable with nothing establishing its type — `['nullable',
-'min:1']` in a `FormRequest`, or a `#[ResponseField(nullable: true)]` carrying
-only a length bound. The constraints split the same way, and the result stays
-honest about the type it does not know:
+'min:1']` in a `FormRequest`, a `#[ResponseField(nullable: true)]` carrying
+only a length bound, or a nullable migration column no cast or `@property` tag
+types. What happens depends on whether anything in the schema could reject
+null.
+
+Most keywords constrain one instance type and ignore every other: `minLength`
+says nothing about a value that is not a string, null included. A schema made
+only of such keywords already accepts null, so it is left exactly as it is:
 
 ```yaml
 bio:
+  minLength: 1
+```
+
+Wrapping it would be worse than nothing: null would match the `{minLength: 1}`
+branch as well as the `{type: 'null'}` branch, and `oneOf` demands exactly one.
+The same goes for no constraints at all (`'bio' => ['nullable']`), which
+produces an empty schema.
+
+Only a keyword that judges every value can reject null without a `type`:
+`enum`, `const`, `not`, a `$ref`, and the composition keywords. One of those
+does split, and any type-scoped keyword beside it moves into the branch with
+it:
+
+```yaml
+tier:
   oneOf:
-    - { minLength: 1 }
+    - { enum: [free, paid] }
     - { type: 'null' }
 ```
 
-Nullable with no constraints at all (`'bio' => ['nullable']`) produces an empty
-schema, which already accepts null. Wrapping it would be worse than nothing:
-both branches would match null, and `oneOf` demands exactly one.
+An `enum` that already lists `null` is left alone for the same reason as the
+length bound: it accepts null as it stands.
 
 ### Applying nullability twice
 
@@ -317,8 +337,8 @@ For each property, the type is resolved in this order:
 2. **`@property` / `@property-read` docblock** — scalar types (`int`, `bool`, `float`, `string`) are mapped directly; `?T` marks the property as nullable. A class type that is itself a `Model` subclass becomes a `$ref` to that model's component schema (built recursively; cycles are guarded). An **array-shape** type — `array{lat: float, lng: float}`, a nested `array{meta: array{…}}`, an optional key (`array{unit?: string}`, omitted from `required`), the list forms `list<array{…}>` / `array{…}[]`, or a string-keyed map `array<string, T>` (→ `additionalProperties`) — is resolved into the corresponding object/array schema rather than dropped to a bare `array`. Collection generics (`Collection<string, T>`, and likewise `EloquentCollection` / `LazyCollection` / `Enumerable`) are treated identically to `array<…>`: a string key yields a map (`additionalProperties`), an int key (or a single type argument) yields a list. A `mixed` map value yields a permissive `additionalProperties: true`. The tag's **trailing text** (any prose after the property name) becomes the property `description`; it is skipped when empty or when a description is already present (so an authored attribute or a documented backed-enum case list wins). OpenAPI 3.1 permits a `description` sibling to `$ref`, so a relation property (`@property-read Author $author The post's author.`) keeps its prose.
 3. **`$appends` accessor return type** — a legacy-style accessor (`getReadingTimeAttribute(): int`) contributes its return type for an appended attribute.
 4. **Timestamp default** — a framework-managed timestamp column with no explicit cast or tag is typed `string` / format `date-time`, nullable (matching runtime: unsaved models and `NULL` columns carry no value).
-5. **Migration columns** — the model's `database/migrations/*.php` are read statically (Tier-1 bounded AST over `Schema::create()` / `Schema::table()` `Blueprint` chains, keyed by `getTable()`) to enrich the property with signals the cast/tag did not supply: a column `format` (`uuid`/`foreignUuid` → `uuid`, `ipAddress` → `ip`, `date` → `date`, `dateTime`/`dateTimeTz`/`timestamp`/`timestampTz` → `date-time`; a `ulid` column stays a bare string, matching the `HasUlids` convention — there is no standard OpenAPI ULID format), `macAddress` → a `pattern`, `string($n)`/`char($n)` → `maxLength`, the `unsigned*`/`increments` families → `minimum: 0`, `decimal($p,$s)` → `type: number` + `multipleOf` from the scale, `json`/`jsonb` → object, `year` → integer, `enum`/`set` → `enum` members, `->nullable()` widens the type to include `null`, `->default(<literal>)` → `default`, and `->comment('…')` → `description`. Every field is filled **only when the cast / `@property` / attribute left it undefined**, so those richer sources always win. A property that is a `$ref`, or that is already composed of `oneOf` / `anyOf` / `allOf` branches (a nullable relation or structured `@property` tag arrives [split](#nullable-schemas)), takes only the `description`: its constraints live in the referenced schema or the branches, and a keyword beside them would have to hold in addition to a branch. The reader degrades silently (a debug log) on a dynamic table or column name, a `->change()` alter chain (Tier-2), an off-whitelist macro, a non-literal `enum` member, a `DB::raw(...)` default, or an unparseable file, and contributes nothing when no migration declares the table. Disable it with `openapi.read_migration_columns`.
-6. **`$attributes` default** — the model's static `$attributes` array (read via `getAttributes()` on a fresh instance — Tier-0 reflection, no body parsing) supplies a property `default`. It is the **lowest-precedence** default source: it fills `default` only when the cast / `@property` / attribute **and** a migration `->default()` all left it undefined, so a migration default always wins. An explicit `'column' => null` entry is honoured as `default: null` (distinct from an absent entry), and a `$ref` or composed property (relation, enum cast, or a nullable structured tag split into a `oneOf`) never takes a `default` sibling.
+5. **Migration columns** — the model's `database/migrations/*.php` are read statically (Tier-1 bounded AST over `Schema::create()` / `Schema::table()` `Blueprint` chains, keyed by `getTable()`) to enrich the property with signals the cast/tag did not supply: a column `format` (`uuid`/`foreignUuid` → `uuid`, `ipAddress` → `ip`, `date` → `date`, `dateTime`/`dateTimeTz`/`timestamp`/`timestampTz` → `date-time`; a `ulid` column stays a bare string, matching the `HasUlids` convention — there is no standard OpenAPI ULID format), `macAddress` → a `pattern`, `string($n)`/`char($n)` → `maxLength`, the `unsigned*`/`increments` families → `minimum: 0`, `decimal($p,$s)` → `type: number` + `multipleOf` from the scale, `json`/`jsonb` → object, `year` → integer, `enum`/`set` → `enum` members, `->nullable()` widens the type to include `null` (a nullable column that nothing types is left as it is, since its length or numeric bound already admits null, except an `enum`/`set` column, whose members would reject null and are [split](#nullable-schemas) into `oneOf: [{enum: […]}, {type: 'null'}]`), `->default(<literal>)` → `default`, and `->comment('…')` → `description`. Every field is filled **only when the cast / `@property` / attribute left it undefined**, so those richer sources always win. A property that is a `$ref`, or that is already composed of `oneOf` / `anyOf` / `allOf` branches (a nullable relation or structured `@property` tag arrives [split](#nullable-schemas)), takes only the `description`: its constraints live in the referenced schema or the branches, and a keyword beside them would have to hold in addition to a branch. The reader degrades silently (a debug log) on a dynamic table or column name, a `->change()` alter chain (Tier-2), an off-whitelist macro, a non-literal `enum` member, a `DB::raw(...)` default, or an unparseable file, and contributes nothing when no migration declares the table. Disable it with `openapi.read_migration_columns`.
+6. **`$attributes` default** — the model's static `$attributes` array (read via `getAttributes()` on a fresh instance — Tier-0 reflection, no body parsing) supplies a property `default`. It is the **lowest-precedence** default source: it fills `default` only when the cast / `@property` / attribute **and** a migration `->default()` all left it undefined, so a migration default always wins. An explicit `'column' => null` entry is honoured as `default: null` (distinct from an absent entry), and a `$ref` or composed property (relation, enum cast, or a nullable structured tag split into a `oneOf`) never takes a `default` sibling. A nullable untyped `enum` column is the exception: it is split only once its own keywords are written, so its `default` stays beside the `oneOf`, where it describes the property as a whole.
 7. **Unknown** — if none of the above supply a type, an unconstrained schema with no `type` is emitted.
 8. **Keyword applicability** — once every source above has contributed, a keyword that constrains only one JSON Schema type class is dropped when the resolved type retains no member of that class: numeric bounds (`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`) off a non-numeric type, string bounds (`minLength`, `maxLength`, `pattern`) off a non-string type, and array bounds (`minItems`, `maxItems`, `uniqueItems`) off a non-array type. A union keeps a keyword as long as one member of its class remains (`['string', 'null']` keeps `maxLength`; `['integer', 'string']` keeps both families), and an untyped property (step 7) keeps all of them, since it constrains whatever instance arrives. Each discarded keyword is reported in the generation log as a warning, because it means the model and its migration disagree about that column: a model that migrated its key to a ULID (`@property string $id`) over an old `increments('id')` migration would otherwise document `{"type": "string", "minimum": 0}`.
 

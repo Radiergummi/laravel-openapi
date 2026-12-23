@@ -338,6 +338,73 @@ it('wraps a typeless schema that does carry a constraint', function (): void {
 
 // endregion
 
+// region Typeless schemas: only a keyword that can reject null justifies a wrapper
+
+dataset('type-scoped constraints', [
+    'string length' => [['maxLength' => 120], '{"maxLength":120}'],
+    'string pattern' => [['pattern' => '^a'], '{"pattern":"^a"}'],
+    'string format' => [['format' => 'date-time'], '{"format":"date-time"}'],
+    'numeric bounds' => [['minimum' => 0, 'multipleOf' => 0.01], '{"multipleOf":0.01,"minimum":0}'],
+    'array bounds' => [['minItems' => 1, 'uniqueItems' => true], '{"minItems":1,"uniqueItems":true}'],
+    'object members' => [['required' => ['id'], 'minProperties' => 1], '{"minProperties":1,"required":["id"]}'],
+    'bounds of several type classes' => [['maxLength' => 5, 'maximum' => 9], '{"maximum":9,"maxLength":5}'],
+]);
+
+it('leaves a typeless schema whose constraints are all type-scoped unwrapped', function (
+    array $keywords,
+    string $rendered,
+): void {
+    $target = new OA\Schema([...$keywords, '_context' => new Context(['version' => '3.1.0'])]);
+    NullableSchema::applyTo($target);
+
+    // Every keyword here ignores a null instance, so the schema already admits null. Inside a
+    // wrapper null would match that branch and the null branch, and exactly-one would reject it.
+    // Compared as decoded values: the order swagger-php serialises keywords in differs by version.
+    expect(json_decode((string) json_encode($target), associative: true))
+        ->toEqualCanonicalizing(json_decode($rendered, associative: true));
+})->with('type-scoped constraints');
+
+it('wraps a typeless schema mixing a type-scoped constraint with one that rejects null', function (): void {
+    $target = new OA\Schema([
+        'maxLength' => 5,
+        'enum' => ['a', 'b'],
+        '_context' => new Context(['version' => '3.1.0']),
+    ]);
+    NullableSchema::applyTo($target);
+
+    // The enum rejects null, so the wrapper is needed, and the length bound travels with it.
+    expect(json_encode($target))
+        ->toBe('{"oneOf":[{"maxLength":5,"enum":["a","b"]},{"type":"null"}]}');
+});
+
+it('wraps a typeless schema for each keyword that can reject null', function (array $keywords): void {
+    $target = new OA\Schema($keywords);
+    NullableSchema::applyTo($target);
+
+    expect($target->oneOf)->toHaveCount(2)
+        ->and($target->oneOf[1]->type)->toBe('null');
+})->with([
+    'enum' => [['enum' => ['a']]],
+    'const' => [['const' => 'a']],
+    'not' => [['not' => new OA\Schema(['type' => 'null'])]],
+    '$ref' => [['ref' => '#/components/schemas/MyModel']],
+    'allOf' => [['allOf' => [new OA\Schema(['type' => 'string'])]]],
+    'anyOf' => [['anyOf' => [new OA\Schema(['type' => 'string'])]]],
+    'oneOf' => [['oneOf' => [new OA\Schema(['type' => 'string'])]]],
+]);
+
+it('leaves a typeless enum that already lists null unwrapped', function (): void {
+    $target = new OA\Schema(['enum' => ['a', null], 'maxLength' => 5]);
+    NullableSchema::applyTo($target);
+
+    expect($target->enum)
+        ->toBe(['a', null])
+        ->and($target->maxLength)->toBe(5)
+        ->and($target->oneOf)->toBe(Generator::UNDEFINED);
+});
+
+// endregion
+
 // region Empty keyword arrays: illegal ones are dropped, vacuous ones justify no wrapper
 
 it('drops an empty type array rather than widening or wrapping it', function (): void {
@@ -373,17 +440,28 @@ it('keeps documentation on a schema whose type is an empty array', function (): 
 });
 
 it('still splits when an empty type array accompanies a real constraint', function (): void {
-    $target = new OA\Schema(['type' => [], 'minLength' => 3]);
+    $target = new OA\Schema(['type' => [], 'enum' => ['a', 'b']]);
     NullableSchema::applyTo($target);
 
     // The empty type array justifies no wrapper of its own, but it must not suppress one either.
-    expect($target->minLength)
+    expect($target->enum)
         ->toBe(Generator::UNDEFINED)
         ->and($target->type)->toBe(Generator::UNDEFINED)
         ->and($target->oneOf)->toHaveCount(2)
-        ->and($target->oneOf[0]->minLength)->toBe(3)
+        ->and($target->oneOf[0]->enum)->toBe(['a', 'b'])
         ->and($target->oneOf[0]->type)->toBe(Generator::UNDEFINED)
         ->and($target->oneOf[1]->type)->toBe('null');
+});
+
+it('leaves a type-scoped constraint beside an empty type array unwrapped', function (): void {
+    $target = new OA\Schema(['type' => [], 'minLength' => 3]);
+    NullableSchema::applyTo($target);
+
+    // Once the illegal type array is gone the schema is typeless, and minLength ignores null.
+    expect($target->minLength)
+        ->toBe(3)
+        ->and($target->type)->toBe(Generator::UNDEFINED)
+        ->and($target->oneOf)->toBe(Generator::UNDEFINED);
 });
 
 it('still widens a scalar type that an empty composition array accompanies', function (): void {

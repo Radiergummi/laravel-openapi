@@ -32,9 +32,9 @@ use const ARRAY_FILTER_USE_BOTH;
  *   check requires.
  * - A schema carrying no constraints at all is left untouched: it already permits null, and a
  *   `oneOf` would in fact forbid it, since null matches both branches and exactly-one then fails.
- *   The same holds for a schema whose only constraints are empty and match everything
- *   (`required: []`, `properties: {}`): they move into a wrapper another keyword justifies, but
- *   never justify one themselves.
+ *   The same holds for a schema with no `type` whose only constraints are scoped to one instance
+ *   type (`maxLength`, `minimum`, `minItems`, `required`): each ignores a null instance, so they
+ *   move into a wrapper another keyword justifies, but never justify one themselves.
  * - An empty `type`, `allOf`, `anyOf` or `oneOf` array is illegal JSON Schema (each requires at
  *   least one member), so it is dropped before anything else is decided. It can then neither be
  *   widened into `type: ['null']`, which admits only null, nor carried into a wrapper, nor emitted.
@@ -45,9 +45,6 @@ use const ARRAY_FILTER_USE_BOTH;
  */
 final class NullableSchema
 {
-    /** Scalar OAS types that can be safely widened to a type array. */
-    private const array SCALAR_TYPES = ['string', 'integer', 'number', 'boolean'];
-
     /**
      * Keywords that document the field as a whole rather than constrain its value. They stay on
      * the outer node when a schema is split: nested inside the `oneOf`, each would describe only
@@ -78,10 +75,55 @@ final class NullableSchema
     private const array NON_EMPTY_ARRAY_KEYWORDS = ['allOf', 'anyOf', 'oneOf', 'type'];
 
     /**
-     * Keywords that are legal when empty and then match every instance, null included. An empty
-     * `enum` is deliberately absent: it matches nothing, so a nullable one really is null-only.
+     * Keywords that constrain instances of one type only and ignore every other instance, null
+     * included. A schema built from nothing else already admits null.
+     *
+     * Everything absent from this list is taken to be able to reject null: `type`, `enum`, `const`,
+     * `not`, `$ref`, the composition keywords and the conditionals.
      */
-    private const array VACUOUS_WHEN_EMPTY = ['properties', 'required'];
+    private const array NULL_BLIND_KEYWORDS = [
+        // Numbers.
+        'exclusiveMaximum',
+        'exclusiveMinimum',
+        'maximum',
+        'minimum',
+        'multipleOf',
+
+        // Strings. Every format is defined for strings or numbers, never for null.
+        'contentEncoding',
+        'contentMediaType',
+        'contentSchema',
+        'format',
+        'maxLength',
+        'minLength',
+        'pattern',
+
+        // Arrays.
+        'additionalItems',
+        'contains',
+        'items',
+        'maxContains',
+        'maxItems',
+        'minContains',
+        'minItems',
+        'prefixItems',
+        'unevaluatedItems',
+        'uniqueItems',
+
+        // Objects.
+        'additionalProperties',
+        'dependencies',
+        'dependentRequired',
+        'dependentSchemas',
+        'discriminator',
+        'maxProperties',
+        'minProperties',
+        'patternProperties',
+        'properties',
+        'propertyNames',
+        'required',
+        'unevaluatedProperties',
+    ];
 
     /** @codeCoverageIgnore */
     private function __construct() {}
@@ -188,7 +230,7 @@ final class NullableSchema
         $type = $target->type;
 
         if (is_defined($type) && is_string($type)) {
-            if (!in_array($type, self::SCALAR_TYPES, strict: true)) {
+            if (!in_array($type, ScalarSchemaTypes::NAMES, strict: true)) {
                 return false;
             }
 
@@ -202,7 +244,7 @@ final class NullableSchema
         }
 
         foreach ($type as $member) {
-            if (!in_array($member, self::SCALAR_TYPES, strict: true)) {
+            if (!in_array($member, ScalarSchemaTypes::NAMES, strict: true)) {
                 return false;
             }
         }
@@ -213,15 +255,26 @@ final class NullableSchema
     }
 
     /**
-     * Reports whether a constraint keyword is one that cannot justify a wrapper on its own.
+     * Reports whether a constraint keyword could reject a null instance, which is the only thing
+     * that justifies a wrapper.
      *
      * Placement and justification are separate decisions: every constraint moves into the inner
-     * branch, but a branch built from nothing except these would match null as well, and null
-     * matching both branches is exactly what `oneOf` rejects.
+     * branch, but a branch built from nothing except keywords that let null through would match
+     * null as well, and null matching both branches is exactly what `oneOf` rejects.
      */
-    private static function isVacuous(string $field, mixed $value): bool
+    private static function canRejectNull(string $field, mixed $value): bool
     {
-        return $value === [] && in_array($field, self::VACUOUS_WHEN_EMPTY, strict: true);
+        if (in_array($field, self::NULL_BLIND_KEYWORDS, strict: true)) {
+            return false;
+        }
+
+        return match ($field) {
+            'const' => $value !== null,
+
+            // An empty enum matches nothing, so it rejects null like any other instance.
+            'enum' => !is_array($value) || !in_array(null, $value, strict: true),
+            default => true,
+        };
     }
 
     /**
@@ -243,10 +296,11 @@ final class NullableSchema
 
         $justified = array_any(
             $constraints,
-            static fn(mixed $value, string $field): bool => !self::isVacuous($field, $value),
+            static fn(mixed $value, string $field): bool => self::canRejectNull($field, $value),
         );
 
-        // An unconstrained schema already permits null; wrapping it would reject null instead.
+        // A schema nothing in which can reject null already permits it; wrapping it would reject
+        // null instead.
         if (!$justified) {
             return;
         }
