@@ -713,6 +713,7 @@ is enabled.
 | `response.success-empty-body` | 2 | A 2xx response (other than 204/205/304) declares no body schema. Likely a void-return controller. |
 | `response.redirect-without-location` | 2 | 3xx response has no Location header. |
 | `rule.invalid-enum-value` | 2 | A SelfDocumentingRule returned a non-scalar enum value; the entry was dropped. (Core plugin.) |
+| `rule.invalid-property-name` | 2 | A SelfDocumentingRule returned a non-string property name; the entry was dropped. (Core plugin.) |
 | `rule.unknown` | 2 | A Laravel validation Rule object cannot be mapped to a JSON Schema constraint and was dropped. |
 | `schema.description-missing` | 2 | Named component schema has no description. |
 | `summary.missing` | 2 | Operation has no summary. |

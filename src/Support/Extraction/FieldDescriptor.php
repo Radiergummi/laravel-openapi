@@ -9,6 +9,7 @@ use OpenApi\Generator;
 use Radiergummi\OpenApi\Support\Generator\NullableSchema;
 
 use function Radiergummi\OpenApi\is_defined;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 use function Radiergummi\OpenApi\is_undefined;
 
 /**
@@ -67,6 +68,12 @@ final class FieldDescriptor
     /** Maximum items (array type). */
     public ?int $maxItems = null;
 
+    /** Minimum key count of an object carrying a key allowlist. */
+    public ?int $minProperties = null;
+
+    /** Maximum key count of an object carrying a key allowlist. */
+    public ?int $maxProperties = null;
+
     /** ECMA regex pattern from the `regex:` rule (delimiters stripped). */
     public ?string $pattern = null;
 
@@ -89,9 +96,20 @@ final class FieldDescriptor
 
     /**
      * Nested array element descriptor from wildcard validation keys (`items.*`).
-     * Non-null marks this descriptor as `array`.
+     * Non-null marks this descriptor as `array`, or, beside {@see $propertyNames}, describes the
+     * values of an `object`.
      */
     public ?FieldDescriptor $items = null;
+
+    /** Whether keys beyond the declared `properties` are allowed, from a self-documenting rule. */
+    public ?bool $additionalProperties = null;
+
+    /**
+     * Key allowlist of an object, from a self-documenting rule.
+     *
+     * @var null|list<string>
+     */
+    public ?array $propertyNames = null;
 
     /**
      * Copies set descriptor fields onto `$target`.
@@ -123,6 +141,18 @@ final class FieldDescriptor
             && (is_defined($target->oneOf)
                 || is_defined($target->allOf)
                 || is_defined($target->anyOf));
+
+        // A bare PHP `array` is typed as a list only for want of evidence, and a key allowlist is
+        // evidence that it is keyed. A declared element type is left to stand.
+        if (
+            $this->propertyNames !== null
+            && $target->type === 'array'
+            && (is_undefined($target->items) || is_unconstrained_schema($target->items))
+        ) {
+            $target->type = 'object';
+            // @phpstan-ignore assign.propertyType (upstream types the field without its unset sentinel)
+            $target->items = Generator::UNDEFINED;
+        }
 
         if (!$alreadyComposed && $this->type !== null && ($overwrite || is_undefined($target->type))) {
             $target->type = $this->type;
@@ -182,6 +212,17 @@ final class FieldDescriptor
             $target->maxItems = $this->maxItems;
         }
 
+        if ($this->minProperties !== null) {
+            $target->minProperties = $this->minProperties;
+        }
+
+        if ($this->maxProperties !== null) {
+            $target->maxProperties = $this->maxProperties;
+        }
+
+        // A wildcard under a key allowlist describes the values of a keyed array, not elements.
+        $itemsAreValues = $this->propertyNames !== null && $target->type === 'object';
+
         // Nested object properties. Emitted before the nullable block so they migrate into the
         // oneOf inner schema. In merge mode, only fill a bare placeholder.
         $canFillProperties = $overwrite
@@ -193,6 +234,15 @@ final class FieldDescriptor
 
             foreach ($this->properties as $name => $childDescriptor) {
                 $childProperty = new OA\Property(['property' => $name]);
+
+                // Own rules only: whether Laravel also holds a named key to the wildcard's rules
+                // depends on the order the two were declared in, which is not known here. Its
+                // `nullable` is the one rule that widens, so it is granted in either order.
+                if ($itemsAreValues && $this->items?->nullable === true) {
+                    $childDescriptor = clone $childDescriptor;
+                    $childDescriptor->nullable = true;
+                }
+
                 $childDescriptor->applyTo($childProperty);
                 $childProperties[] = $childProperty;
 
@@ -210,7 +260,7 @@ final class FieldDescriptor
 
         $targetIsMap = $target->type === 'object' && is_defined($target->additionalProperties);
 
-        if ($this->items !== null && !$targetIsMap) {
+        if ($this->items !== null && !$targetIsMap && !$itemsAreValues) {
             if ($overwrite || is_undefined($target->items)) {
                 $childItems = new OA\Items([]);
                 $this->items->applyTo($childItems);
@@ -221,9 +271,65 @@ final class FieldDescriptor
             }
         }
 
+        // Written after the map check above, which reads `additionalProperties` as the mark of a
+        // typed map and must not mistake a closed object for one.
+        $this->applyKeyConstraints(
+            $target,
+            $overwrite,
+            $alreadyComposed,
+            $itemsAreValues ? $this->items : null,
+        );
+
         // Skip when already composed: nullable wrapping was applied upstream.
         if ($this->nullable && !$alreadyComposed) {
             NullableSchema::applyTo($target);
+        }
+    }
+
+    /**
+     * Writes the object key constraints, onto an object schema only: no other type has keys. In
+     * merge mode a `$ref` or a composition is left alone as well, since beside either they would
+     * apply to members declared elsewhere.
+     */
+    private function applyKeyConstraints(
+        OA\Schema $target,
+        bool $overwrite,
+        bool $alreadyComposed,
+        ?FieldDescriptor $values,
+    ): void {
+        if (!$overwrite && ($alreadyComposed || is_defined($target->ref))) {
+            return;
+        }
+
+        if (is_defined($target->type) && $target->type !== 'object') {
+            return;
+        }
+
+        $hasAllowlist = is_defined($target->propertyNames);
+
+        if ($this->propertyNames !== null && ($overwrite || !$hasAllowlist)) {
+            // An annotation object and not a nested array, which swagger-php 5.8 rejects.
+            $target->propertyNames = new OA\Schema(['enum' => $this->propertyNames]);
+            $hasAllowlist = true;
+        }
+
+        // Every key `properties` does not name is an additional one, so this types their values.
+        if ($values !== null && ($overwrite || is_undefined($target->additionalProperties))) {
+            $valueSchema = new OA\AdditionalProperties([]);
+            $values->applyTo($valueSchema);
+            $target->additionalProperties = $valueSchema;
+
+            return;
+        }
+
+        // `additionalProperties` exempts only keys named by `properties`, never those admitted by
+        // `propertyNames`: `false` beside an allowlist would reject the allowlisted keys too.
+        if (
+            $this->additionalProperties !== null
+            && !($hasAllowlist && $this->additionalProperties === false)
+            && ($overwrite || is_undefined($target->additionalProperties))
+        ) {
+            $target->additionalProperties = $this->additionalProperties;
         }
     }
 }
