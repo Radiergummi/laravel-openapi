@@ -17,6 +17,7 @@ use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Types\TypeNodeResolver;
+use Radiergummi\OpenApi\Tests\Fixtures\Enums\ArticleStatus;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\AbstractModel;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\Article;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\AttributesDefaultArticle;
@@ -37,6 +38,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\NullableColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenAsDecimalArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenCastAttributeArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenTimestampsArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\RawValueArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ShapedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\SplitPropertyArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\TraitAsDecimalArticle;
@@ -46,6 +48,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\Widget;
 use ReflectionMethod;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 
+use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
 
 uses()->group('openapi');
@@ -1271,6 +1274,377 @@ it('leaves an uncast decimal column a number with multipleOf and no pattern', fu
             ->and($property->multipleOf)->toBe(0.001)
             ->and(is_undefined($property->pattern))->toBeTrue();
     }
+});
+
+// endregion
+
+// region An example or default the property's own schema rejects
+
+/**
+ * Runs the example-and-default check over a hand-built property, in place.
+ *
+ * Reaches past the public surface for the inputs no producer feeding this class emits today: a
+ * pattern beside no type, a pattern PHP cannot compile, a numeric enum.
+ */
+function dropRejectedAnnotationsOn(OA\Property $property, ?LoggerInterface $logger = null): void
+{
+    $reader = modelSchemaReader(new ComponentSchemaRegistry(), logger: $logger);
+
+    (new ReflectionMethod($reader, 'dropRejectedAnnotations'))
+        ->invoke($reader, RawValueArticle::class, $property);
+}
+
+/**
+ * The debug records of dropped examples and defaults a recording logger captured.
+ *
+ * @param AbstractLogger&object{records: list<array{
+ *     level: mixed, message: string, context: array<string, mixed>
+ * }>} $logger
+ *
+ * @return array<int, array{level: mixed, message: string, context: array<string, mixed>}>
+ */
+function rejectedAnnotationRecords(AbstractLogger $logger): array
+{
+    return collect($logger->records)
+        ->filter(static fn(array $record): bool => str_contains($record['message'], 'rejects'))
+        ->values()
+        ->all();
+}
+
+it('drops a factory example the property schema rejects, leaving the schema as it was', function (
+    string $name,
+    string $type,
+    ?string $format = null,
+    ?string $pattern = null,
+): void {
+    $property = modelProperty(buildModelSchema(RawValueArticle::class), $name);
+
+    expect(is_undefined($property->example))->toBeTrue()
+        ->and($property->type)->toBe($type)
+        ->and($property->format)->toBe($format ?? Generator::UNDEFINED)
+        ->and($property->pattern)->toBe($pattern ?? Generator::UNDEFINED);
+})->with([
+    'float under a decimal cast' => ['price', 'string', null, '^-?\d+\.\d{2}$'],
+    'string short of the decimal scale' => ['fee', 'string', null, '^-?\d+\.\d{2}$'],
+    'non-numeric string under a decimal cast' => ['tax', 'string', null, '^-?\d+\.\d{2}$'],
+    'decimal string with a trailing line break' => ['surcharge', 'string', null, '^-?\d+\.\d{2}$'],
+    'integer under a boolean cast' => ['active', 'boolean'],
+    'numeric string under an integer cast' => ['count', 'integer'],
+    'fractional float under an integer cast' => ['half', 'integer'],
+    'numeric string under a float cast' => ['ratio', 'number'],
+    'integer under a string cast' => ['label', 'string'],
+    'database timestamp under a datetime cast' => ['published_at', 'string', 'date-time'],
+    'database timestamp under a date cast' => ['released_on', 'string', 'date'],
+    'JSON text under an array cast' => ['options', 'object'],
+    'null under a cast that does not admit it' => ['rank', 'integer'],
+]);
+
+it('keeps a factory example the property schema accepts', function (
+    string $name,
+    mixed $example,
+): void {
+    expect(modelProperty(buildModelSchema(RawValueArticle::class), $name)->example)->toBe($example);
+})->with([
+    'padded string under a decimal cast' => ['exact_price', '12.30'],
+    'boolean' => ['enabled', true],
+    'integer' => ['total', 42],
+    'float without a fraction under an integer cast' => ['round', 2.0],
+    'float' => ['score', 0.5],
+    'integer under a float cast' => ['whole_score', 1],
+    'string' => ['title', 'Hello'],
+    'timestamp in UTC' => ['created_on', '2024-01-02T03:04:05Z'],
+    'timestamp with an offset' => ['offset_at', '2024-01-02T03:04:05+02:00'],
+    // The shape Eloquent serialises a date cast in by default.
+    'timestamp with fractional seconds' => ['served_at', '2024-01-02T03:04:05.000000Z'],
+    'calendar date' => ['day', '2024-01-02'],
+    'null on a nullable column' => ['retired_at', null],
+    'member of an untyped enum column' => ['tier', 'paid'],
+    // Nothing describes the property, so there is nothing for the value to contradict.
+    'any value on an undescribed property' => ['note', 7],
+    // A value beside a $ref would have to be judged against the referenced schema.
+    'any value beside an enum cast reference' => ['status', 'draft'],
+]);
+
+it('drops a default the property schema rejects', function (string $name): void {
+    $single = modelSchemaReader(new ComponentSchemaRegistry())
+        ->propertyFor(RawValueArticle::class, $name);
+
+    expect(is_undefined(modelProperty(buildModelSchema(RawValueArticle::class), $name)->default))
+        ->toBeTrue()
+        ->and(is_undefined($single?->default))->toBeTrue();
+})->with([
+    'integer under a decimal cast' => ['price'],
+    'integer under a boolean cast' => ['active'],
+    'numeric string under an integer cast' => ['count'],
+    'JSON text under an array cast' => ['options'],
+    'null under a cast that does not admit it' => ['rank'],
+    'list under an array cast documented as an object' => ['entries'],
+    // An empty PHP array encodes as a JSON array, never as an object.
+    'empty array under an array cast documented as an object' => ['blank'],
+    'non-member of a string-typed enum column' => ['level'],
+    'non-member of an untyped enum column' => ['plan'],
+]);
+
+it('keeps a default the property schema accepts', function (string $name, mixed $default): void {
+    $single = modelSchemaReader(new ComponentSchemaRegistry())
+        ->propertyFor(RawValueArticle::class, $name);
+
+    expect(modelProperty(buildModelSchema(RawValueArticle::class), $name)->default)->toBe($default)
+        ->and($single?->default)->toBe($default);
+})->with([
+    'padded string under a decimal cast' => ['exact_price', '0.00'],
+    'boolean' => ['enabled', false],
+    'integer' => ['total', 3],
+    'null on a nullable column' => ['retired_at', null],
+    'map under an array cast documented as an object' => ['settings', ['a' => 1]],
+    'empty array under an array cast documented as a list' => ['labels', []],
+    'member of a string-typed enum column' => ['mode', 'auto'],
+    'member of an untyped enum column' => ['tier', 'paid'],
+    // No JSON type can be named for an object, so it cannot be judged.
+    'object' => ['kind', ArticleStatus::Draft],
+    // Nothing describes the property, so there is nothing for the value to contradict.
+    'any value on an undescribed property' => ['note', 'n/a'],
+]);
+
+it('drops the example of an untyped enum column when it is no member', function (): void {
+    $property = modelProperty(buildModelSchema(RawValueArticle::class), 'plan');
+
+    expect(is_undefined($property->example))->toBeTrue()
+        ->and(is_undefined($property->type))->toBeTrue()
+        ->and($property->enum)->toBe(['free', 'paid']);
+});
+
+it('lets no lower-ranked default replace a rejected migration default', function (): void {
+    // quota has a migration default the integer cast rejects and an $attributes entry it accepts.
+    // The check runs once every source has written, so the outranked entry stays outranked.
+    foreach (decimalCastProperties(RawValueArticle::class, 'quota') as $property) {
+        expect($property->type)->toBe('integer')
+            ->and(is_undefined($property->default))->toBeTrue();
+    }
+});
+
+it('keeps the fitting default of an uncast, untagged column', function (): void {
+    expect(modelProperty(buildModelSchema(Widget::class), 'label')->default)->toBe('unlabelled');
+});
+
+it('leaves the default beside the oneOf of a composed property alone', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'plan');
+
+    expect($property->oneOf)->toHaveCount(2)
+        ->and($property->default)->toBe('monthly');
+});
+
+it('keeps the examples a factory generates for matching casts', function (): void {
+    $schema = buildModelSchema(FactoryArticle::class);
+
+    expect(modelProperty($schema, 'title')->example)->toBeString()
+        ->and(modelProperty($schema, 'views')->example)->toBeInt()
+        ->and(modelProperty($schema, 'published')->example)->toBeBool();
+});
+
+it('reports each dropped example and default once, at debug level', function (): void {
+    $logger = recordingLogger();
+    $reader = modelSchemaReader(new ComponentSchemaRegistry(), logger: $logger);
+
+    $reader->propertyFor(RawValueArticle::class, 'price');
+    $reader->propertyFor(RawValueArticle::class, 'price');
+    $reader->propertyFor(RawValueArticle::class, 'level');
+    $reader->build(RawValueArticle::class);
+
+    $records = collect(rejectedAnnotationRecords($logger));
+    $contexts = $records->pluck('context');
+
+    expect($records->pluck('level')->unique()->all())->toBe(['debug'])
+        ->and($contexts->where('property', 'price')->values()->all())->toBe([
+            [
+                'model' => RawValueArticle::class,
+                'property' => 'price',
+                'keyword' => 'default',
+                'reason' => 'type',
+                'value' => 0,
+                'format' => null,
+            ],
+            [
+                'model' => RawValueArticle::class,
+                'property' => 'price',
+                'keyword' => 'example',
+                'reason' => 'type',
+                'value' => 12.3,
+                'format' => null,
+            ],
+        ])
+        ->and($contexts->where('property', 'level')->values()->all())->toBe([
+            [
+                'model' => RawValueArticle::class,
+                'property' => 'level',
+                'keyword' => 'default',
+                'reason' => 'enum',
+                'value' => 'extreme',
+                'format' => null,
+            ],
+        ])
+        ->and($contexts->firstWhere('property', 'fee')['reason'] ?? null)->toBe('pattern')
+        ->and($contexts->firstWhere('property', 'published_at'))->toBe([
+            'model' => RawValueArticle::class,
+            'property' => 'published_at',
+            'keyword' => 'example',
+            'reason' => 'format',
+            'value' => '2024-01-02 03:04:05',
+            'format' => 'date-time',
+        ]);
+});
+
+it('raises no warning for a dropped example or default', function (): void {
+    $logger = recordingLogger();
+
+    buildModelSchema(RawValueArticle::class, logger: $logger);
+
+    expect(rejectedAnnotationRecords($logger))->not->toBeEmpty()
+        ->and(collect($logger->records)->where('level', 'warning')->where('context.keyword', 'example'))
+        ->toBeEmpty()
+        ->and(collect($logger->records)->where('level', 'warning')->where('context.keyword', 'default'))
+        ->toBeEmpty();
+});
+
+it('judges a hand-built property by each rule on its own', function (
+    array $definition,
+    bool $kept,
+): void {
+    $property = new OA\Property(['property' => 'subject', ...$definition]);
+    $keyword = array_key_exists('default', $definition) ? 'default' : 'example';
+
+    dropRejectedAnnotationsOn($property);
+
+    expect(is_defined($property->{$keyword}))->toBe($kept);
+})->with([
+    // The pattern and enum rules hold without a resolved type; only the type rule needs one.
+    'untyped, pattern fails' => [['pattern' => '^[a-z]+$', 'example' => 'ABC'], false],
+    'untyped, pattern matches' => [['pattern' => '^[a-z]+$', 'example' => 'abc'], true],
+    'untyped, pattern beside a non-string' => [['pattern' => '^[a-z]+$', 'example' => 5], true],
+    'untyped, enum fails' => [['enum' => ['a', 'b'], 'default' => 'c'], false],
+    'untyped, enum matches' => [['enum' => ['a', 'b'], 'default' => 'a'], true],
+    'untyped, date format fails' => [['format' => 'date', 'example' => '02.01.2024'], false],
+    'untyped, nothing to judge by' => [['example' => 'anything'], true],
+
+    // JSON Schema anchors `$` at the very end, where PCRE would also match ahead of a line break.
+    'pattern, trailing line break' => [
+        ['type' => 'string', 'pattern' => '^[a-z]+$', 'example' => "abc\n"],
+        false,
+    ],
+    'pattern containing the usual delimiter' => [
+        ['type' => 'string', 'pattern' => '^a/b$', 'example' => 'a/b'],
+        true,
+    ],
+    'pattern containing the usual delimiter, value fails' => [
+        ['type' => 'string', 'pattern' => '^a/b$', 'example' => 'a-b'],
+        false,
+    ],
+    'pattern containing an escaped delimiter' => [
+        ['type' => 'string', 'pattern' => '^a\/b$', 'example' => 'a-b'],
+        false,
+    ],
+    // A pattern counts characters, not bytes.
+    'pattern over a non-ASCII value' => [
+        ['type' => 'string', 'pattern' => '^.$', 'example' => 'ü'],
+        true,
+    ],
+    'pattern that does not compile' => [
+        ['type' => 'string', 'pattern' => '^(unclosed', 'example' => 'anything'],
+        true,
+    ],
+
+    'enum, integer member as a float' => [['type' => 'number', 'enum' => [1, 2], 'default' => 1.0], true],
+    'enum, numeric string is no number' => [['type' => 'string', 'enum' => ['1'], 'default' => '2'], false],
+    'enum, loose match is no match' => [['enum' => [0, 1], 'default' => false], false],
+    'enum, empty list' => [['type' => 'string', 'enum' => [], 'default' => 'a'], true],
+    'enum, null named among the members' => [
+        ['type' => ['string', 'null'], 'enum' => ['a', null], 'default' => null],
+        true,
+    ],
+
+    'type, union member' => [['type' => ['integer', 'string'], 'example' => 'a'], true],
+    'type, outside the union' => [['type' => ['integer', 'string'], 'example' => true], false],
+    'type, not-a-number float under an integer' => [['type' => 'integer', 'example' => NAN], false],
+
+    'date-time, lowercase separators' => [
+        ['type' => 'string', 'format' => 'date-time', 'example' => '2024-01-02t03:04:05z'],
+        true,
+    ],
+    'date-time, no offset' => [
+        ['type' => 'string', 'format' => 'date-time', 'example' => '2024-01-02T03:04:05'],
+        false,
+    ],
+    'date-time, calendar date only' => [
+        ['type' => 'string', 'format' => 'date-time', 'example' => '2024-01-02'],
+        false,
+    ],
+    'date-time, trailing line break' => [
+        ['type' => 'string', 'format' => 'date-time', 'example' => "2024-01-02T03:04:05Z\n"],
+        false,
+    ],
+    'date, full timestamp' => [
+        ['type' => 'string', 'format' => 'date', 'example' => '2024-01-02T03:04:05Z'],
+        false,
+    ],
+    'date, trailing line break' => [
+        ['type' => 'string', 'format' => 'date', 'example' => "2024-01-02\n"],
+        false,
+    ],
+    'a format that is not judged' => [
+        ['type' => 'string', 'format' => 'uuid', 'example' => 'not-a-uuid'],
+        true,
+    ],
+    'a date format beside a nullable type and null' => [
+        ['type' => ['string', 'null'], 'format' => 'date-time', 'default' => null],
+        true,
+    ],
+
+    // Both carry a type the value fails, so only the exemption can be what keeps it.
+    'reference' => [
+        ['ref' => '#/components/schemas/Status', 'type' => 'string', 'example' => 5],
+        true,
+    ],
+    'composed' => [
+        ['oneOf' => [new OA\Schema(['type' => 'integer'])], 'type' => 'string', 'default' => 5],
+        true,
+    ],
+]);
+
+it('raises no PHP warning for a pattern that does not compile, and leaves no handler behind', function (): void {
+    $property = new OA\Property([
+        'property' => 'subject',
+        'type' => 'string',
+        'pattern' => '^(unclosed',
+        'example' => 'anything',
+    ]);
+    $raised = [];
+
+    // A warning that bypasses the handler below still lands here.
+    error_clear_last();
+
+    $handler = static function (int $severity, string $message) use (&$raised): bool {
+        $raised[] = $message;
+
+        return true;
+    };
+
+    set_error_handler($handler);
+
+    try {
+        dropRejectedAnnotationsOn($property);
+
+        // Reading the handler in place means installing another for a moment.
+        $handlerAfterwards = set_error_handler(null);
+        restore_error_handler();
+    } finally {
+        restore_error_handler();
+    }
+
+    expect($raised)->toBe([])
+        ->and(error_get_last())->toBeNull()
+        // A handler left behind would go on swallowing every later warning of the run.
+        ->and($handlerAfterwards)->toBe($handler)
+        ->and($property->example)->toBe('anything');
 });
 
 // endregion
