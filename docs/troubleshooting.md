@@ -179,8 +179,8 @@ operation fields listed above, the finest answer is the stage and the action:
 a single request-body property or parameter is not yet traced to the
 validation rule or type that produced it.
 
-Attribution is recorded only when asked for. `openapi:generate`, the served
-spec, and an ordinary `openapi:lint` run do not pay for it.
+Attribution is recorded only when asked for. An ordinary `openapi:generate`,
+the served spec, and an ordinary `openapi:lint` run do not pay for it.
 
 To get the same answer for every lint finding at once, run
 `php artisan openapi:lint --explain`: each finding then cites the action, the
@@ -189,6 +189,115 @@ taken from the same source map. The limits above apply there too: a finding on
 a request-body property, a response-body field or a parameter cites the
 operation only, and a finding about a field that is missing has no value to
 trace. See [Finding origins](linting.md#finding-origins---explain).
+
+### The source map as a file
+
+For a tool that has only files (an editor plugin, a review bot, a script), write
+the whole map next to the document:
+
+```bash
+php artisan openapi:generate --source-map
+```
+
+Every document written by the run gets a map at `<document path>.map.json`:
+`openapi.yaml` gets `openapi.yaml.map.json`, a document written with
+`--format=json --output=build/api.json` gets `build/api.json.map.json`. In a
+multi-spec run each spec gets its own. The document itself is the same, byte
+for byte, with and without the flag.
+
+```json
+{
+    "version": 1,
+    "spec": "default",
+    "document": "openapi.yaml",
+    "stages": [
+        "Radiergummi\\OpenApi\\Support\\Generator\\Stages\\RootStage",
+        "Radiergummi\\OpenApi\\Support\\Generator\\Stages\\PathsStage"
+    ],
+    "values": {
+        "/info/title": 0,
+        "/paths/~1api~1flights/get/summary": 1
+    },
+    "operations": {
+        "/paths/~1api~1flights/get": {
+            "action": "App\\Http\\Controllers\\FlightController::index",
+            "file": "app/Http/Controllers/FlightController.php",
+            "line": 21,
+            "route": "flights.index",
+            "fields": [
+                {
+                    "field": "summary",
+                    "value": "List Flights",
+                    "source": "convention",
+                    "reason": "index",
+                    "supersededBy": [],
+                    "changedBy": null
+                }
+            ]
+        }
+    },
+    "components": {
+        "FlightData": {
+            "key": "FlightData",
+            "class": "App\\Data\\FlightData",
+            "producer": "Radiergummi\\OpenApi\\Plugins\\SpatieData\\Support\\SchemaFromDataClass",
+            "degraded": false,
+            "reason": null,
+            "supersededBy": []
+        }
+    }
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `version` | Format version, `1`. |
+| `spec` | Name of the spec the document was generated for. |
+| `document` | File name of the document the map describes. The two sit in the same directory. |
+| `stages` | The pipeline stages that wrote at least one value of the document. |
+| `values` | Every value of the document, keyed by its JSON Pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)) in document order, mapped to an index into `stages`: the stage that *last* wrote it. A value is a scalar or an empty object or list. |
+| `operations` | Keyed by the operation's pointer. `action` is `Controller::method`, or `null` for a closure route. `file` and `line` are where the action is declared. `route` is the route's name, or `null` when it has none. `fields` holds one record per derived operation field (`summary`, `description`, `tags`, `operationId`, `deprecated`, `externalDocs`, `security`, and `status` for the primary response): the source that won, the candidates it superseded, and in `changedBy` what rewrote or removed the field after it was built, if anything did. A record with a `changedBy` describes the value as built, not the one in the document. |
+| `components` | Keyed by schema name, one entry per schema under `components.schemas`: the class it was built from, the builder that produced it, and whether the build was degraded. Members are `null` for a schema nothing was recorded about. |
+
+The member names inside `operations` and `components` are the ones
+`openapi:explain --json` and `openapi:lint --explain --format=json` print.
+
+**What is stable.** `version` changes only when an existing member changes
+meaning or is removed. New top-level members and new members inside a record
+can appear without a change of version, so ignore what you do not know. The
+contract is the structure: the member names, the pointer keys, `values` as an
+index into `stages`, `file` and `line`. The strings that name parts of this
+package are *diagnostic text*: the stage and producer class names, `source`,
+`changedBy` (a class name or a phrase such as `an operation transformer`) and
+`reason`. Show them, and compare them for equality within one file, but do not
+match them against fixed names: they can change in any release without a
+change of `version`.
+
+**Paths.** `file` is relative to the project root (`base_path()`) and always
+uses forward slashes. A file outside the project root keeps its absolute path,
+because it has no relative form that is the same on every machine. The file
+holds no timestamp and no name Laravel generated for an unnamed route, so two
+runs on the same code write the same bytes.
+
+**Limits.**
+
+- `--source-map` needs a file to write beside. If any document of the run goes
+  to standard output (`--output=-`, or a spec whose `output_path` is `-`), the
+  command fails before generating anything.
+- A run *without* `--source-map` leaves an existing map file alone. After such
+  a run the map describes an older document, and nothing in it says so.
+  Regenerate with the flag whenever you rely on the map, or delete the map.
+- A map of a JSON document ends in `.json` as well (`openapi.json.map.json`),
+  so a `*.json` glob over the output directory picks it up.
+- It costs time: the generator serialises the whole document after every
+  pipeline stage to see what each one wrote. For the same reason a run with
+  the flag fails where an ordinary one does not if the document cannot be
+  serialised after a stage.
+- Like `openapi:explain`, the map goes no finer than the stage and the action
+  below the derived operation fields: a single request-body property or
+  parameter is not traced to the rule or type behind it. The earlier stages a
+  value passed through and the values a stage removed are not in the file;
+  `openapi:explain` answers those.
 
 ## I changed a Data/FormRequest and the spec still shows the old shape
 

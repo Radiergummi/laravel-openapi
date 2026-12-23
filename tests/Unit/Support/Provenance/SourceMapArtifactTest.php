@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+use Radiergummi\OpenApi\Support\Generator\Stages\ComponentsStage;
+use Radiergummi\OpenApi\Support\Generator\Stages\OverridesStage;
+use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
+use Radiergummi\OpenApi\Support\Generator\Stages\RootStage;
+use Radiergummi\OpenApi\Support\Provenance\FieldProvenance;
+use Radiergummi\OpenApi\Support\Provenance\OperationOrigin;
+use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
+use Radiergummi\OpenApi\Support\Provenance\SourceMap;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapArtifact;
+
+uses()->group('openapi');
+
+/**
+ * A map of a document with one operation whose summary an override rewrote and whose description
+ * was built and then removed, one recorded component and one nothing is known about.
+ */
+function artifactSourceMap(?string $file = '/srv/app/app/Http/UserController.php', ?string $route = 'users.index'): SourceMap
+{
+    $operation = '/paths/~1users/get';
+
+    return new SourceMap(
+        document: [
+            'openapi' => '3.1.0',
+            'info' => ['title' => 'Fixture'],
+            'paths' => ['/users' => ['get' => [
+                'summary' => 'From config',
+                'responses' => ['200' => ['description' => 'OK']],
+            ]]],
+            'components' => ['schemas' => [
+                'User' => ['type' => 'object'],
+                'Harvested' => ['type' => 'string'],
+            ]],
+        ],
+        leaves: [
+            '/openapi' => '3.1.0',
+            '/info/title' => 'Fixture',
+            "{$operation}/summary" => 'From config',
+            "{$operation}/responses/200/description" => 'OK',
+            '/components/schemas/User/type' => 'object',
+            '/components/schemas/Harvested/type' => 'string',
+        ],
+        writers: [
+            '/openapi' => [RootStage::class],
+            '/info/title' => [RootStage::class],
+            "{$operation}/summary" => [PathsStage::class, OverridesStage::class],
+            "{$operation}/responses/200/description" => [PathsStage::class],
+            '/components/schemas/User/type' => [ComponentsStage::class],
+            '/components/schemas/Harvested/type' => [ComponentsStage::class],
+        ],
+        removals: ["{$operation}/description" => OverridesStage::class],
+        operations: [
+            $operation => new OperationOrigin(
+                action: 'App\\Http\\UserController::index',
+                file: $file,
+                line: 12,
+                routeName: $route,
+                fields: [
+                    new FieldProvenance('summary', 'List users', 'convention', 'index'),
+                    new FieldProvenance('description', 'All of them.', 'docblock', 'long description'),
+                    new FieldProvenance('status', '200', 'convention', 'index → 200'),
+                ],
+            ),
+            // Recorded while it was built, removed from the document since.
+            '/paths/~1gone/get' => new OperationOrigin('App\\Gone::index', '/srv/app/Gone.php', 1, null, []),
+        ],
+        componentProvenance: ['User' => new SchemaProvenance(RootStage::class)],
+        componentClasses: ['User' => FieldProvenance::class],
+    );
+}
+
+function artifact(SourceMap $map, string $root = '/srv/app'): SourceMapArtifact
+{
+    return new SourceMapArtifact($map, 'public', 'openapi.yaml', $root);
+}
+
+it('lists each writing stage once and points every value at its last writer', function (): void {
+    $map = artifact(artifactSourceMap())->toArray();
+
+    expect($map['version'])->toBe(1)
+        ->and($map['spec'])->toBe('public')
+        ->and($map['document'])->toBe('openapi.yaml')
+        ->and($map['stages'])->toBe([RootStage::class, OverridesStage::class, PathsStage::class, ComponentsStage::class])
+        ->and($map['values'])->toBe([
+            '/openapi' => 0,
+            '/info/title' => 0,
+            '/paths/~1users/get/summary' => 1,
+            '/paths/~1users/get/responses/200/description' => 2,
+            '/components/schemas/User/type' => 3,
+            '/components/schemas/Harvested/type' => 3,
+        ]);
+});
+
+it('describes the operations the document has, with every derived-field record', function (): void {
+    $map = artifact(artifactSourceMap())->toArray();
+
+    expect($map['operations'])->toBe([
+        '/paths/~1users/get' => [
+            'action' => 'App\\Http\\UserController::index',
+            'file' => 'app/Http/UserController.php',
+            'line' => 12,
+            'route' => 'users.index',
+            'fields' => [
+                [
+                    'field' => 'summary',
+                    'value' => 'List users',
+                    'source' => 'convention',
+                    'reason' => 'index',
+                    'supersededBy' => [],
+                    'changedBy' => OverridesStage::class,
+                ],
+                [
+                    'field' => 'description',
+                    'value' => 'All of them.',
+                    'source' => 'docblock',
+                    'reason' => 'long description',
+                    'supersededBy' => [],
+                    'changedBy' => OverridesStage::class,
+                ],
+                [
+                    'field' => 'status',
+                    'value' => '200',
+                    'source' => 'convention',
+                    'reason' => 'index → 200',
+                    'supersededBy' => [],
+                    'changedBy' => null,
+                ],
+            ],
+        ],
+    ]);
+});
+
+it('describes every component schema of the document, with nulls where nothing was recorded', function (): void {
+    expect(artifact(artifactSourceMap())->toArray()['components'])->toBe([
+        'User' => [
+            'key' => 'User',
+            'class' => FieldProvenance::class,
+            'producer' => RootStage::class,
+            'degraded' => false,
+            'reason' => null,
+            'supersededBy' => [],
+        ],
+        'Harvested' => [
+            'key' => 'Harvested',
+            'class' => null,
+            'producer' => null,
+            'degraded' => null,
+            'reason' => null,
+            'supersededBy' => [],
+        ],
+    ]);
+});
+
+it('writes a file path relative to the project root, with forward slashes', function (
+    ?string $file,
+    string $root,
+    ?string $written,
+): void {
+    $operations = artifact(artifactSourceMap(file: $file), $root)->toArray()['operations'];
+
+    expect($operations['/paths/~1users/get']['file'] ?? null)->toBe($written);
+})->with([
+    'below the root' => ['/srv/app/app/Http/A.php', '/srv/app', 'app/Http/A.php'],
+    'root given with a trailing slash' => ['/srv/app/app/Http/A.php', '/srv/app/', 'app/Http/A.php'],
+    'outside the root stays absolute' => ['/opt/package/src/A.php', '/srv/app', '/opt/package/src/A.php'],
+    'a sibling directory sharing the prefix is outside' => ['/srv/app-old/A.php', '/srv/app', '/srv/app-old/A.php'],
+    'Windows separators' => ['C:\\srv\\app\\app\\Http\\A.php', 'C:\\srv\\app', 'app/Http/A.php'],
+    'Windows, outside the root' => ['D:\\vendor\\A.php', 'C:\\srv\\app', 'D:/vendor/A.php'],
+    'no file' => [null, '/srv/app', null],
+]);
+
+it('writes null for a route name Laravel generated', function (?string $name, ?string $written): void {
+    $operations = artifact(artifactSourceMap(route: $name))->toArray()['operations'];
+
+    expect($operations['/paths/~1users/get']['route'] ?? null)->toBe($written);
+})->with([
+    'generated' => ['generated::Wq3mPz81XkLt0aYb', null],
+    'named' => ['users.index', 'users.index'],
+    'named like the prefix but not with it' => ['api.generated::x', 'api.generated::x'],
+    'unnamed' => [null, null],
+]);
+
+it('writes empty maps as JSON objects and ends the file with one newline', function (): void {
+    $json = artifact(new SourceMap([], [], [], [], [], [], []))->toJson();
+
+    expect($json)->toBe(<<<'JSON'
+        {
+            "version": 1,
+            "spec": "public",
+            "document": "openapi.yaml",
+            "stages": [],
+            "values": {},
+            "operations": {},
+            "components": {}
+        }
+
+        JSON);
+});
+
+it('leaves slashes and non-ASCII text unescaped', function (): void {
+    expect(artifact(artifactSourceMap())->toJson())
+        ->toContain('"/paths/~1users/get/summary": 1')
+        ->toContain('"reason": "index → 200"')
+        ->toContain('"file": "app/Http/UserController.php"');
+});
