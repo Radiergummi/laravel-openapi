@@ -93,6 +93,16 @@ final class FieldDescriptor
      */
     public ?FieldDescriptor $items = null;
 
+    /** Whether keys beyond the declared `properties` are allowed, from a self-documenting rule. */
+    public ?bool $additionalProperties = null;
+
+    /**
+     * Key allowlist of an object, from a self-documenting rule.
+     *
+     * @var null|list<string>
+     */
+    public ?array $propertyNames = null;
+
     /**
      * Copies set descriptor fields onto `$target`.
      *
@@ -221,9 +231,45 @@ final class FieldDescriptor
             }
         }
 
+        // Written after the map check above, which reads `additionalProperties` as the mark of a
+        // typed map and must not mistake a closed object for one.
+        $this->applyKeyConstraints($target, $overwrite, $alreadyComposed);
+
         // Skip when already composed: nullable wrapping was applied upstream.
         if ($this->nullable && !$alreadyComposed) {
             NullableSchema::applyTo($target);
+        }
+    }
+
+    /**
+     * Writes the object key constraints. In merge mode, only onto a plain schema: beside a `$ref`
+     * or a composition they would apply to members declared elsewhere.
+     */
+    private function applyKeyConstraints(
+        OA\Schema $target,
+        bool $overwrite,
+        bool $alreadyComposed,
+    ): void {
+        if (!$overwrite && ($alreadyComposed || is_defined($target->ref))) {
+            return;
+        }
+
+        $hasAllowlist = is_defined($target->propertyNames);
+
+        if ($this->propertyNames !== null && ($overwrite || !$hasAllowlist)) {
+            // An annotation object and not a nested array, which swagger-php 5.8 rejects.
+            $target->propertyNames = new OA\Schema(['enum' => $this->propertyNames]);
+            $hasAllowlist = true;
+        }
+
+        // `additionalProperties` exempts only keys named by `properties`, never those admitted by
+        // `propertyNames`: `false` beside an allowlist would reject the allowlisted keys too.
+        if (
+            $this->additionalProperties !== null
+            && !($hasAllowlist && $this->additionalProperties === false)
+            && ($overwrite || is_undefined($target->additionalProperties))
+        ) {
+            $target->additionalProperties = $this->additionalProperties;
         }
     }
 }

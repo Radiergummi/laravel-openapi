@@ -39,7 +39,8 @@ Rule self-documentation **fills gaps** — it does not overwrite a constraint al
 another rule on the same field. If a sibling rule (e.g., `'string'`) has already established
 `type: string`, `SelfDocumentingRule::documentation()` returning `type: 'string'` is a no-op for
 that field. The same applies to every other field (`format`, `pattern`, `enum`,
-`minLength`/`maxLength`, `minimum`/`maximum`, `example`).
+`minLength`/`maxLength`, `minimum`/`maximum`, `example`, `additionalProperties`,
+`propertyNames`).
 
 `description`, however, is always appended rather than replaced, so a rule can add extra
 human-readable context alongside an already-derived description.
@@ -58,5 +59,57 @@ human-readable context alongside an already-derived description.
 | `minimum` | `int\|float\|null` | Numeric minimum. |
 | `maximum` | `int\|float\|null` | Numeric maximum. |
 | `example` | `mixed` | A concrete example value (e.g., `'978-3-16-148410-0'`). Written only when no example is set yet. |
+| `additionalProperties` | `bool\|null` | `false` closes an object against keys its `properties` do not name. See [Object key constraints](#object-key-constraints). |
+| `propertyNames` | `list<string>\|null` | The allowed keys of an object, emitted as `propertyNames: { enum: […] }`. |
 
 `minItems` and `maxItems` are intentionally absent: array-typed custom rules are best served by combining the built-in `array` rule with `min`/`max`/`size` rules on the array field itself, rather than embedding array-length constraints inside a custom rule object.
+
+## Object key constraints
+
+A rule that restricts which keys an array may carry documents them with `propertyNames`:
+
+```php
+final readonly class KeysIn implements ValidationRule, SelfDocumentingRule
+{
+    /** @param list<string> $keys */
+    public function __construct(private array $keys) {}
+
+    public function validate(string $attribute, mixed $value, Closure $fail): void
+    {
+        if (array_diff_key($value, array_flip($this->keys)) !== []) {
+            $fail('The :attribute field contains keys that are not allowed.');
+        }
+    }
+
+    public function documentation(): RuleDocumentation
+    {
+        return new RuleDocumentation(type: 'object', propertyNames: $this->keys);
+    }
+}
+```
+
+`'dimensions' => ['array', new KeysIn(['width', 'height'])]` then generates:
+
+```yaml
+dimensions:
+  type: object
+  propertyNames:
+    enum: [width, height]
+```
+
+- **`propertyNames` closes the object by itself.** Every key has to be one of the listed names, so
+  nothing else is needed to express "these keys, nothing else".
+- **The field becomes an `object` even beside Laravel's `array` rule**, which accepts a keyed array
+  as readily as a list: only a keyed one can satisfy a key allowlist. A sibling scalar type
+  (`string`, `integer`, …) is left alone.
+- **Non-string names are dropped** and reported as `rule.invalid-property-name`; an allowlist left
+  with no names is not emitted.
+
+`additionalProperties: false` is for a different case: an object whose keys are declared by dotted
+sibling rules (`dimensions.width`, `dimensions.height`), which become its `properties`. There it
+rejects every key those rules do not name.
+
+Do not combine the two to "close" an allowlist. In JSON Schema, `additionalProperties` exempts only
+the keys named under `properties`; the names admitted by `propertyNames` do not count. An object
+schema carrying both, and no `properties`, accepts nothing but `{}`. The generator therefore leaves
+`additionalProperties: false` out of any schema that carries a `propertyNames` allowlist.

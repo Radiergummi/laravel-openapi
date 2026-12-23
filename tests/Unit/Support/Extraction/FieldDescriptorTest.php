@@ -445,3 +445,255 @@ it('wraps a nullable $ref in oneOf: [{$ref}, {null}] per OAS 3.1', function (): 
 });
 
 // endregion
+
+// region object key constraints
+
+it('emits a key allowlist as a propertyNames schema annotation', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a', 'b'];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    // An annotation object: swagger-php 5.8 refuses a nested array in this position.
+    expect($target->propertyNames)
+        ->toBeInstanceOf(OA\Schema::class)
+        ->and($target->propertyNames->enum)->toBe(['a', 'b'])
+        ->and($target->type)->toBe('object');
+});
+
+it('emits additionalProperties as declared', function (bool $flag): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->additionalProperties = $flag;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->additionalProperties)
+        ->toBe($flag)
+        ->and(isUndefined($target->propertyNames))->toBeTrue();
+})->with([false, true]);
+
+it('emits neither key constraint when the descriptor sets none', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(isUndefined($target->propertyNames))
+        ->toBeTrue()
+        ->and(isUndefined($target->additionalProperties))->toBeTrue();
+});
+
+// `additionalProperties: false` exempts only the keys `properties` names, so beside an allowlist
+// it would reject every allowlisted key: the pair accepts nothing but the empty object.
+it('leaves additionalProperties false out beside a key allowlist', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a', 'b'];
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(isUndefined($target->additionalProperties))
+        ->toBeTrue()
+        ->and($target->propertyNames->enum)->toBe(['a', 'b']);
+});
+
+it('leaves additionalProperties false out beside an allowlist the target already carries', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $target->type = 'object';
+    $target->propertyNames = new OA\Schema(['enum' => ['kept']]);
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect(isUndefined($target->additionalProperties))->toBeTrue();
+});
+
+it('keeps additionalProperties true beside a key allowlist', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->additionalProperties = true;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->additionalProperties)->toBeTrue();
+});
+
+it('closes an object whose keys come from nested properties', function (): void {
+    $child = new FieldDescriptor();
+    $child->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->properties = ['width' => $child];
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(json_decode($target->toJson(), associative: true))->toEqual([
+        'properties' => ['width' => ['type' => 'integer']],
+        'type' => 'object',
+        'additionalProperties' => false,
+    ]);
+});
+
+// The map check reads a defined `additionalProperties` on an object as "typed map" and then
+// withholds `items`. A closed object written by the same call must not trip it.
+it('does not treat a closed object as a map', function (): void {
+    $element = new FieldDescriptor();
+    $element->type = 'string';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->items = $element;
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->items)
+        ->toBeInstanceOf(OA\Items::class)
+        ->and($target->items->type)->toBe('string')
+        ->and($target->type)->toBe('object')
+        ->and($target->additionalProperties)->toBeFalse();
+});
+
+it('emits a closed allowlist object without items or a coerced type', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->type)
+        ->toBe('object')
+        ->and(isUndefined($target->items))->toBeTrue()
+        ->and(isUndefined($target->properties))->toBeTrue();
+});
+
+it('does not overwrite key constraints already on the target in merge mode', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['ignored'];
+    $descriptor->additionalProperties = false;
+
+    $existingNames = new OA\Schema(['enum' => ['kept']]);
+    $target = new OA\Schema([]);
+    $target->type = 'object';
+    $target->propertyNames = $existingNames;
+    $target->additionalProperties = true;
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect($target->propertyNames)
+        ->toBe($existingNames)
+        ->and($target->additionalProperties)->toBeTrue();
+});
+
+it('fills key constraints the target lacks in merge mode', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['a'];
+
+    $target = new OA\Schema([]);
+    $target->type = 'object';
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect($target->propertyNames->enum)->toBe(['a']);
+});
+
+it('overwrites key constraints on the target in overwrite mode', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['new'];
+
+    $target = new OA\Schema([]);
+    $target->type = 'object';
+    $target->propertyNames = new OA\Schema(['enum' => ['old']]);
+
+    $descriptor->applyTo($target);
+
+    expect($target->propertyNames->enum)->toBe(['new']);
+});
+
+it('writes no key constraints beside a composition or a ref in merge mode', function (
+    OA\Schema $target,
+): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['a'];
+    $descriptor->additionalProperties = false;
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect(isUndefined($target->propertyNames))
+        ->toBeTrue()
+        ->and(isUndefined($target->additionalProperties))->toBeTrue();
+})->with([
+    'oneOf' => [fn() => new OA\Schema(['oneOf' => [new OA\Schema(['type' => 'object'])]])],
+    'allOf' => [fn() => new OA\Schema(['allOf' => [new OA\Schema(['type' => 'object'])]])],
+    'anyOf' => [fn() => new OA\Schema(['anyOf' => [new OA\Schema(['type' => 'object'])]])],
+    'ref' => [fn() => new OA\Schema(['ref' => '#/components/schemas/Thing'])],
+]);
+
+it('moves a key allowlist into the non-null branch of a nullable object', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->nullable = true;
+    $descriptor->propertyNames = ['a', 'b'];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(isUndefined($target->propertyNames))
+        ->toBeTrue()
+        ->and(isUndefined($target->type))->toBeTrue()
+        ->and($target->oneOf)->toHaveCount(2);
+
+    $inner = nonNullBranch($target->oneOf);
+
+    expect($inner->type)
+        ->toBe('object')
+        ->and($inner->propertyNames->enum)->toBe(['a', 'b']);
+});
+
+it('moves a closed object\'s additionalProperties into the non-null branch', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->nullable = true;
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(isUndefined($target->additionalProperties))
+        ->toBeTrue()
+        ->and(nonNullBranch($target->oneOf)->additionalProperties)->toBeFalse();
+});
+
+// Every keyword of a typeless allowlist ignores null, so a wrapper would make null match both
+// branches and be rejected.
+it('leaves a typeless nullable key allowlist unwrapped', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->nullable = true;
+    $descriptor->propertyNames = ['a'];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(isUndefined($target->oneOf))
+        ->toBeTrue()
+        ->and($target->propertyNames->enum)->toBe(['a']);
+});
+
+// endregion
