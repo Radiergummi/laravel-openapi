@@ -321,6 +321,51 @@ it('places a finding without a spec in none of no maps', function (): void {
     expect(new FindingOriginResolver()->resolveWithoutSpec($finding, []))->toBeNull();
 });
 
+it('places a finding without a spec nowhere when it names no route and the maps name two', function (): void {
+    // One action behind two routes of one path, each in a spec of its own: the maps name
+    // different routes for the operation, and the finding does not say which one it is about.
+    RouteFacade::domain('one.example.test')
+        ->get('/resolver/shared', [ResolverFixtureController::class, 'nested'])
+        ->middleware('resolver.one')
+        ->name('resolver.one');
+    RouteFacade::domain('two.example.test')
+        ->get('/resolver/shared', [ResolverFixtureController::class, 'nested'])
+        ->middleware('resolver.two')
+        ->name('resolver.two');
+    config()->set('openapi.specs', [
+        'one' => ['match' => ['middleware' => 'resolver.one']],
+        'two' => ['match' => ['middleware' => 'resolver.two']],
+    ]);
+    app()->forgetScopedInstances();
+
+    $orchestrator = app(OpenApiGenerationOrchestrator::class);
+    $maps = ['one' => $orchestrator->explainOne('one'), 'two' => $orchestrator->explainOne('two')];
+    $method = new ReflectionMethod(ResolverFixtureController::class, 'nested');
+    $finding = static fn(?string $routeName): Finding => new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: __FILE__,
+            line: (int) $method->getStartLine(),
+            routeName: $routeName,
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/shared',
+        ),
+    );
+    $resolver = new FindingOriginResolver();
+    $route = static fn(?string $routeName, array $maps): ?string => data_get(
+        $resolver->resolveWithoutSpec($finding($routeName), $maps)?->toArray(),
+        'operation.route',
+    );
+
+    expect($route(null, ['one' => $maps['one']]))->toBe('resolver.one')
+        ->and($route(null, ['two' => $maps['two']]))->toBe('resolver.two')
+        ->and($route(null, $maps))->toBeNull()
+        ->and($route('resolver.two', $maps))->toBe('resolver.two')
+        ->and($route('resolver.elsewhere', $maps))->toBeNull();
+});
+
 it('looks a listed rule up under the member it reports on', function (string $ruleId, string $member): void {
     expect(data_get(resolveOrigin($ruleId, uri: '/resolver/complete'), 'pointer'))
         ->toBe("/paths/~1resolver~1complete/get/{$member}");

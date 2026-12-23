@@ -152,9 +152,9 @@ What is cited depends on what the finding points at, and never goes beyond what 
 - **A finding raised before any spec is built** (`response.contentless-status-has-body`,
   `response.ref-unresolvable`, `spec.unknown-reference`) names a route but no spec, so its
   `spec` stays `null`. It cites the controller action when a spec built in this run holds the
-  route's operation and built it from the action the finding names, by file and line. Where
-  several specs hold it, they must all cite the same thing. If the route is in no spec, or only
-  in one that `--spec` left out of the run, the finding gets no origin.
+  route's operation and built it from the route and the action the finding names, by route name,
+  file and line. Where several specs hold it, they must all cite the same thing. If the route is
+  in no spec, or only in one that `--spec` left out of the run, the finding gets no origin.
 - A finding the source map cannot place is printed as usual, with no origin. That includes
   configuration findings, which are not about a value in the document.
 
@@ -163,7 +163,8 @@ field or a parameter cites the operation only. A rule that reports a *missing* f
 to trace and cites the action only. A rule that checks more than the winning source of a field
 (`externaldocs.invalid-url`, `deprecated.attribute`) cites the action only as well. And where
 two routes share one operation in the document (the same path and method on two domains), a
-finding raised for the route the operation was *not* built from gets no origin.
+finding raised for the route the operation was *not* built from gets no origin, even when both
+routes run the same action: `operation.route` is always the finding's own route.
 
 | Format | With `--explain` |
 |---|---|

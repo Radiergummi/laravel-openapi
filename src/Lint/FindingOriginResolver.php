@@ -122,14 +122,19 @@ final readonly class FindingOriginResolver
     }
 
     /**
-     * Whether the finding names a source location other than the action the operation was built
-     * from.
+     * Whether the finding names a route or a source location other than the one the operation was
+     * built from.
      *
      * Routes that differ only in what the document does not key on (their domain) share one
-     * operation, built from one of them. A finding raised for the other is not about that action.
+     * operation, built from one of them. A finding raised for the other is not about that route,
+     * even where both run the same action, and the origin would name a route that is not its own.
      */
     private static function declaredElsewhere(FindingLocation $location, OperationOrigin $operation): bool
     {
+        if ($location->routeName !== null && $location->routeName !== $operation->routeName) {
+            return true;
+        }
+
         if ($location->file === null || $location->line === null) {
             return false;
         }

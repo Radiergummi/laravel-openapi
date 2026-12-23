@@ -386,6 +386,35 @@ it('cites nothing for a route whose operation was built from another route', fun
         ->toBe(OriginAddressController::class . '::untypedOnAnotherDomain');
 });
 
+it('cites nothing for a route that shares its action with the route the operation was built from', function (): void {
+    // Two domains, one path, method and action: one operation, which names one of the two routes.
+    RouteFacade::domain('one.example.test')
+        ->get('/api/origin/domain', [OriginAddressController::class, 'untyped'])
+        ->name('origin.same.one');
+    RouteFacade::domain('two.example.test')
+        ->get('/api/origin/domain', [OriginAddressController::class, 'untyped'])
+        ->name('origin.same.two');
+
+    $routes = [];
+
+    foreach (lintFindingsAsJson(['--explain' => true]) as $finding) {
+        if (
+            $finding['rule_id'] === 'operation.return-type-missing'
+            && $finding['location']['routeUri'] === 'api/origin/domain'
+        ) {
+            $routes[$finding['location']['routeName']] = $finding['origin']['operation']['route'] ?? null;
+        }
+    }
+
+    ksort($routes);
+
+    // An origin never names a route other than the finding's own.
+    expect(array_keys($routes))->toBe(['origin.same.one', 'origin.same.two'])
+        ->and(array_values(array_filter($routes)))->toHaveCount(1)
+        ->and($routes['origin.same.one'] ?? 'origin.same.one')->toBe('origin.same.one')
+        ->and($routes['origin.same.two'] ?? 'origin.same.two')->toBe('origin.same.two');
+});
+
 it('reports the same findings with and without origins', function (): void {
     $withOrigins = array_map(
         static function (array $finding): array {
@@ -579,9 +608,35 @@ it('cites nothing for a spec-less finding on a route another route\'s action was
         )->toBe(OriginPreBuildController::class . '::contentlessOnAnotherDomain');
 });
 
-it('cites nothing for a spec-less finding the specs place differently', function (): void {
-    // One action behind two routes of one path, each in a spec of its own: the maps name
-    // different routes for the operation, and the finding does not say which document it is about.
+it('cites nothing for a spec-less finding on a route that shares its action with the operation\'s', function (): void {
+    // Two domains, one path, method and action: one operation, which names one of the two routes.
+    RouteFacade::domain('one.example.test')
+        ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless'])
+        ->name('origin.same.one');
+    RouteFacade::domain('two.example.test')
+        ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless'])
+        ->name('origin.same.two');
+
+    $routes = [];
+
+    foreach (lintFindingsAsJson(['--explain' => true]) as $finding) {
+        if ($finding['rule_id'] === 'response.contentless-status-has-body') {
+            $routes[$finding['location']['routeName']] = $finding['origin']['operation']['route'] ?? null;
+        }
+    }
+
+    ksort($routes);
+
+    // An origin never names a route other than the finding's own.
+    expect(array_keys($routes))->toBe(['origin.same.one', 'origin.same.two'])
+        ->and(array_values(array_filter($routes)))->toHaveCount(1)
+        ->and($routes['origin.same.one'] ?? 'origin.same.one')->toBe('origin.same.one')
+        ->and($routes['origin.same.two'] ?? 'origin.same.two')->toBe('origin.same.two');
+});
+
+it('places a spec-less finding in the spec that built the operation from its route', function (): void {
+    // One action behind two routes of one path, each in a spec of its own: each map names a
+    // different route for the operation, and each finding names the route it was raised for.
     RouteFacade::domain('one.example.test')
         ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless'])
         ->middleware('origin.one')
@@ -596,27 +651,18 @@ it('cites nothing for a spec-less finding the specs place differently', function
     ]);
     app()->forgetScopedInstances();
 
-    $findings = lintFindingsAsJson(['--explain' => true]);
-    $specLess = array_values(array_filter(
-        $findings,
-        static fn(array $finding): bool => $finding['rule_id'] === 'response.contentless-status-has-body',
-    ));
     $routes = [];
 
-    foreach ($findings as $finding) {
-        if (isset($finding['origin']['operation']['route'], $finding['spec'])) {
-            $routes[$finding['spec']] = $finding['origin']['operation']['route'];
+    foreach (lintFindingsAsJson(['--explain' => true]) as $finding) {
+        if ($finding['rule_id'] === 'response.contentless-status-has-body') {
+            expect($finding['spec'])->toBeNull();
+            $routes[$finding['location']['routeName']] = $finding['origin']['operation']['route'] ?? null;
         }
     }
 
-    // The scoped findings prove the maps disagree; without that the assertion below is vacuous.
-    expect($routes['one'] ?? null)->toBe('origin.one')
-        ->and($routes['two'] ?? null)->toBe('origin.two')
-        ->and($specLess)->not->toBeEmpty();
+    ksort($routes);
 
-    foreach ($specLess as $finding) {
-        expect($finding)->not->toHaveKey('origin');
-    }
+    expect($routes)->toBe(['origin.one' => 'origin.one', 'origin.two' => 'origin.two']);
 });
 
 it('reports spec-less findings identically with and without origins', function (): void {
