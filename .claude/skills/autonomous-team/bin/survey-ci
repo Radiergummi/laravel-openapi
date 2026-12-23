@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Run the real-app corpus for one ref on GitHub Actions and fetch its results.
+# For machines without a local corpus workspace (no $WS, no PHP 8.4).
+#
+# Usage: survey-ci <ref> <output-dir>
+#   <ref>         a pushed branch name (`main`, or the PR's branch)
+#   <output-dir>  created; receives results.json, manifest.json, typedness.json and apps/
+#
+# Reuses the newest successful run of the `survey` workflow on the ref's current head when there
+# is one, so a baseline for an unmoved `main` costs nothing. Otherwise dispatches a run and waits
+# for it (about 12 minutes). Exits non-zero unless the artifact was downloaded and its manifest
+# names the ref's head commit.
+set -euo pipefail
+
+ref="${1:?usage: survey-ci <ref> <output-dir>}"
+out="${2:?usage: survey-ci <ref> <output-dir>}"
+
+git fetch --quiet origin "$ref"
+sha=$(git rev-parse "origin/${ref}")
+
+find_run() {
+  gh run list --workflow survey.yml --branch "$ref" --limit 20 \
+    --json databaseId,headSha,status,conclusion \
+    --jq "[ .[] | select(.headSha == \"${sha}\") | select(${1}) ][0].databaseId // empty"
+}
+
+run=$(find_run '.conclusion == "success"')
+
+if [ -z "$run" ]; then
+  run=$(find_run '.status != "completed"')
+fi
+
+if [ -z "$run" ]; then
+  gh workflow run survey.yml --ref "$ref"
+  for _ in $(seq 1 30); do
+    sleep 10
+    run=$(find_run '.status != "completed" or .conclusion == "success"')
+    [ -n "$run" ] && break
+  done
+fi
+
+[ -n "$run" ] || { echo "survey-ci: no run appeared for ${ref} at ${sha}" >&2; exit 1; }
+
+gh run watch "$run" --exit-status --interval 30 >/dev/null
+
+mkdir -p "$out"
+gh run download "$run" --name survey-results --dir "$out"
+
+recorded=$(jq -r '.libraryCommit // empty' "$out/manifest.json")
+if [ "$recorded" != "$sha" ]; then
+  echo "survey-ci: manifest names ${recorded:-nothing}, expected ${sha}" >&2
+  exit 1
+fi
+
+echo "survey-ci: run ${run} for ${ref} at ${sha} → ${out}"

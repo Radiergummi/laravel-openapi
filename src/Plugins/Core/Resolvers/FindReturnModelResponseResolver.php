@@ -15,6 +15,7 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\Return_;
 use Psr\Log\LoggerInterface;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
@@ -22,13 +23,17 @@ use Radiergummi\OpenApi\Support\Extraction\EloquentModelToSchema;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\MethodBody\ConditionalContextPolicy;
 use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
+use Radiergummi\OpenApi\Support\MethodBody\ReturnExpressionResolver;
+use Radiergummi\OpenApi\Support\MethodBody\ReturnScan;
 use Radiergummi\OpenApi\Support\MethodBody\StatementNodeFinder;
 use ReflectionMethod;
 use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response as HttpFoundationResponse;
 use Throwable;
 
+use function array_filter;
 use function class_exists;
+use function count;
 use function in_array;
 use function is_a;
 use function sprintf;
@@ -37,18 +42,19 @@ use function sprintf;
  * Infers the success-response schema from a directly-returned `Model::find()` /
  * `findOrFail()` / `firstOrFail()` static call. Only a literal-FQCN, unconditional,
  * direct-return call is matched; dynamic classes, wrappers, and conditional returns degrade
- * gracefully. All three methods produce the same model `$ref`; nullability is not modeled.
+ * gracefully. A method with more than one directly-returned lookup is refused as ambiguous. All
+ * three methods produce the same model `$ref`; nullability is not modeled.
  *
  * @internal
  */
 #[Scoped]
 final readonly class FindReturnModelResponseResolver implements PrimaryResponseResolver
 {
-    private const int STATEMENT_LIMIT = 10;
-
     private const array LOOKUP_METHODS = ['find', 'findorfail', 'firstorfail'];
 
     private StatementNodeFinder $statementNodeFinder;
+
+    private ReturnExpressionResolver $returnExpressionResolver;
 
     public function __construct(
         private MethodBodyScanner $scanner,
@@ -57,10 +63,11 @@ final readonly class FindReturnModelResponseResolver implements PrimaryResponseR
         private LoggerInterface $logger,
     ) {
         $this->statementNodeFinder = new StatementNodeFinder();
+        $this->returnExpressionResolver = new ReturnExpressionResolver();
     }
 
     #[Override]
-    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?OA\Response
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $method = $descriptor->method;
 
@@ -68,9 +75,15 @@ final readonly class FindReturnModelResponseResolver implements PrimaryResponseR
             return null;
         }
 
-        $statements = $this->scanner->firstStatements($method, self::STATEMENT_LIMIT);
+        $statements = $this->scanner->firstStatements($method, ReturnScan::STATEMENT_LIMIT);
 
         if ($statements === []) {
+            return null;
+        }
+
+        if ($this->countDirectlyReturnedLookupCalls($statements) > 1) {
+            $this->noteAmbiguousLookup($method);
+
             return null;
         }
 
@@ -154,6 +167,24 @@ final readonly class FindReturnModelResponseResolver implements PrimaryResponseR
         return null;
     }
 
+    /**
+     * Counts the method's own returns whose direct expression is a whitelisted lookup call, across
+     * every conditional branch but excluding nested closures (which open their own scope). More than
+     * one leaves the primary response ambiguous.
+     *
+     * @param list<Stmt> $statements
+     */
+    private function countDirectlyReturnedLookupCalls(array $statements): int
+    {
+        $lookupReturns = array_filter(
+            $this->returnExpressionResolver->methodLevelReturns($statements),
+            fn(Return_ $return): bool => $return->expr instanceof StaticCall
+                && $this->isLookupStaticCall($return->expr),
+        );
+
+        return count($lookupReturns);
+    }
+
     /** Whether the node is a whitelisted lookup static call. Class resolution is left to {@see resolveModelClass}. */
     private function isLookupStaticCall(Node $node): bool
     {
@@ -191,6 +222,20 @@ final readonly class FindReturnModelResponseResolver implements PrimaryResponseR
         );
     }
 
+    /** Logs a notice when a method has more than one directly-returned model lookup, leaving the primary response ambiguous. */
+    private function noteAmbiguousLookup(ReflectionMethod $method): void
+    {
+        $this->logger->notice(
+            sprintf(
+                'Multiple directly-returned model lookups (find()/findOrFail()/firstOrFail()) in %s::%s '
+                . 'make the primary response ambiguous; no response inferred. Annotate the action with '
+                . '#[Response] to document it.',
+                $method->getDeclaringClass()->getName(),
+                $method->getName(),
+            ),
+        );
+    }
+
     /**
      * The Model subclass named by the static call, or null when the class is dynamic, unknown, or not a Model.
      *
@@ -213,12 +258,12 @@ final readonly class FindReturnModelResponseResolver implements PrimaryResponseR
     }
 
     /** Wraps a schema in a `200 OK application/json` response. */
-    private function jsonResponse(OA\Schema $schema): OA\Response
+    private function jsonResponse(OA\Schema $schema): PrimaryResponse
     {
-        return new OA\Response([
+        return PrimaryResponse::of(new OA\Response([
             'response' => '200',
             'description' => 'OK',
             'content' => [MediaType::Json->schema($schema)],
-        ]);
+        ]));
     }
 }

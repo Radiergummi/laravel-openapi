@@ -86,8 +86,25 @@ function survey_substantive(mixed $schema, array $components, array $seen = []):
 }
 
 /**
+ * Label prefix for an action returning a same-class response helper that the library's reader
+ * resolved to a body-less status. The one home of the label, shared by classify.php (which writes
+ * it) and the scorers (which accept it), so the two cannot drift.
+ */
+const SURVEY_SAME_CLASS_HELPER_SHAPE_PREFIX = 'same-class helper (no content';
+
+/** The source-shape label for a same-class response helper resolved to a body-less status. */
+function survey_sameClassHelperShape(int $status): string
+{
+    return sprintf('%s, %d)', SURVEY_SAME_CLASS_HELPER_SHAPE_PREFIX, $status);
+}
+
+/**
  * Whether an action's source shape means a 2xx is *correctly* empty (no body is the right answer),
  * as opposed to a give-up empty (the action returns a body the generator could not resolve).
+ *
+ * A same-class helper shape is affirmative whatever its status, a 202 included: the label is only
+ * written when the helper's own body was read as a body-less construction, which is the evidence a
+ * bare contentless 202 in the document lacks.
  */
 function survey_isNoContentShape(string $shape, string $returnType): bool
 {
@@ -104,7 +121,9 @@ function survey_isNoContentShape(string $shape, string $returnType): bool
         'void/no-body',
     ];
 
-    return in_array($shape, $noContent, true) || str_starts_with($shape, 'scalar literal (null)');
+    return in_array($shape, $noContent, true)
+        || str_starts_with($shape, 'scalar literal (null)')
+        || str_starts_with($shape, SURVEY_SAME_CLASS_HELPER_SHAPE_PREFIX);
 }
 
 /**

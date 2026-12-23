@@ -2,20 +2,47 @@
 # Add (or reuse) a worktree for an existing branch under .claude/worktrees/.
 # The branch must already exist (start-issue created + pushed it). Echoes the path.
 #
-# Usage: worktree-add <branch>
+# Usage: worktree-add <branch> [agent]
+#
+# Without an agent name this is the branch's one writable worktree, for the agent that
+# commits to it. With one (e.g. `reviewer-2`) it is a private, detached copy of the pushed
+# head at <branch-slug>--<agent>: git allows a branch only one checkout, and a second agent
+# sharing the first's tree would see its uncommitted experiments as real state. A detached
+# copy is for reading and mutation experiments, never for commits.
 set -euo pipefail
 
-branch="${1:?usage: worktree-add <branch>}"
+branch="${1:?usage: worktree-add <branch> [agent]}"
+agent="${2:-}"
 root=$(git rev-parse --show-toplevel)
 slug=$(printf '%s' "$branch" | tr '/' '-')
-path="${root}/.claude/worktrees/${slug}"
+
+if [ -n "$agent" ]; then
+  agent_slug=$(printf '%s' "$agent" | tr -c 'A-Za-z0-9_.-' '-')
+  path="${root}/.claude/worktrees/${slug}--${agent_slug}"
+else
+  path="${root}/.claude/worktrees/${slug}"
+fi
+
+git fetch origin "$branch" >/dev/null 2>&1 || true
 
 # Reuse an existing worktree for this path rather than erroring.
 if git worktree list --porcelain | grep -qx "worktree ${path}"; then
+  # A private copy follows the pushed head, so a re-review reads the new commits. It is
+  # moved only when clean: an experiment left behind is the owner's to resolve.
+  if [ -n "$agent" ]; then
+    if [ -z "$(git -C "$path" status --porcelain)" ]; then
+      git -C "$path" checkout --quiet --detach "origin/${branch}"
+    else
+      echo "warning: ${path} has uncommitted changes; left at $(git -C "$path" rev-parse --short HEAD)" >&2
+    fi
+  fi
   echo "$path"
   exit 0
 fi
 
-git fetch origin "$branch" >/dev/null 2>&1 || true
-git worktree add "$path" "$branch" >/dev/null
+if [ -n "$agent" ]; then
+  git worktree add --detach "$path" "origin/${branch}" >/dev/null
+else
+  git worktree add "$path" "$branch" >/dev/null
+fi
 echo "$path"

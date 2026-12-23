@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Attributes\UseResource;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Http\Resources\Json\ResourceCollection;
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\ConstFetch;
@@ -31,10 +32,18 @@ use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Radiergummi\OpenApi\Enums\PaginatorKind;
+use Radiergummi\OpenApi\Plugins\ApiResources\Resolvers\ResourceResponseResolver;
 use Radiergummi\OpenApi\Routing\ResourceTarget;
+use Radiergummi\OpenApi\Support\MethodBody\AstLiteralEvaluator;
+use Radiergummi\OpenApi\Support\MethodBody\ConditionalContextPolicy;
 use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
+use Radiergummi\OpenApi\Support\MethodBody\NonLiteralValueException;
+use Radiergummi\OpenApi\Support\MethodBody\ResponseJsonCall;
 use Radiergummi\OpenApi\Support\MethodBody\ReturnExpressionResolver;
+use Radiergummi\OpenApi\Support\MethodBody\ReturnScan;
 use Radiergummi\OpenApi\Support\MethodBody\ReturnVariableRefusal;
+use Radiergummi\OpenApi\Support\MethodBody\StatementNodeFinder;
+use Radiergummi\OpenApi\Support\MethodBody\VariableRebinding;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\PhpDoc\ParsedDocBlock;
 use Radiergummi\OpenApi\Support\Types\TypeNodeResolver;
@@ -45,7 +54,10 @@ use ReflectionNamedType;
 use ReflectionProperty;
 use Reflector;
 
+use function array_all;
 use function array_key_exists;
+use function array_key_first;
+use function array_slice;
 use function array_values;
 use function class_exists;
 use function class_parents;
@@ -53,6 +65,7 @@ use function count;
 use function in_array;
 use function interface_exists;
 use function is_a;
+use function is_int;
 use function is_string;
 use function ltrim;
 use function method_exists;
@@ -63,30 +76,46 @@ use function sprintf;
  * Resolves the concrete API Resource an action returns when its signature names only a base type.
  * Consulted by {@see ResourceClassLocator} when the return type alone is insufficient.
  *
- * The `@return` generic wins over the body scan. The scan then matches a narrow whitelist in the
- * first {@see self::STATEMENT_LIMIT} statements: one unconditional return (or the variable it
- * names, assigned exactly once on the unconditional path), or several top-level returns that all
- * resolve to the same resource (bare `return;` / `return null;` ignored), unwrapped through
- * resource-preserving chains (`->additional(...)`). Recognised shapes: `X::collection(...)`, `X::collect(...)`,
- * `X::make(...)`, `new X(...)`, `->toResource(X::class)`, `->toResourceCollection(X::class)`, bare
- * `$model->toResource()` on a Model-typed parameter, and `new JsonResource($model)` wrapping one.
+ * The `@return` generic wins over the body scan. The scan then matches a narrow whitelist over the
+ * method's statements (bounded by {@see ReturnScan::STATEMENT_LIMIT}): one unconditional
+ * return (or the variable it names, assigned exactly once on the unconditional path), or several
+ * top-level returns that all resolve to the same resource (bare `return;` / `return null;`
+ * ignored), unwrapped through resource-preserving chains (`->additional(...)`) and out of a
+ * `response()->json(<resource>, …)` wrapper, whose statically-readable status rides along on the
+ * target whatever it is. Recognised shapes: `X::collection(...)`,
+ * `X::collect(...)`, `X::make(...)`, `new X(...)`, `->toResource(X::class)`,
+ * `->toResourceCollection(X::class)`, bare `$model->toResource()` on a Model-typed parameter, and
+ * `new JsonResource($model)` wrapping one.
  *
  * Pagination evidence is derived from the argument/receiver ending in a `paginate()`-family call.
  * Anything else refuses with one NOTICE per action and run; `#[ResponseResource]` is the escape
- * hatch. Results are memoised per method.
+ * hatch. Results are memoised per method. The wrapper's status can also be read on its own
+ * ({@see readAuthoredStatus()}), for a caller whose resource is already named by that attribute.
  *
  * @internal
  */
 #[Scoped]
 final class ReturnExpressionResourceReader
 {
-    public const int STATEMENT_LIMIT = 10;
-
     /**
      * Chain methods that change neither the resource class nor the response cardinality.
      * Any other link may transform the response, so the scan refuses it.
      */
     private const array RESOURCE_PRESERVING_CHAIN_METHODS = ['additional'];
+
+    /**
+     * Chain methods that cannot change the status of the response they are called on. Independent
+     * of the list above, and neither contains the other: `->header()` keeps the status and says
+     * nothing about the resource, while `->setStatusCode()` keeps the resource and rewrites the
+     * status. Each entry is a claim about the framework method of that name.
+     */
+    private const array STATUS_PRESERVING_CHAIN_METHODS = [
+        'header',
+        'withheaders',
+        'cookie',
+        'withcookie',
+        'additional',
+    ];
 
     /**
      * Eloquent static methods that return a model instance (not a query builder), so a
@@ -145,6 +174,14 @@ final class ReturnExpressionResourceReader
     private array $cache = [];
 
     /**
+     * Memoised per `Class::method` for the status-only read, which never notes and so needs no
+     * once-per-run guard of its own.
+     *
+     * @var array<string, ?int>
+     */
+    private array $authoredStatusCache = [];
+
+    /**
      * The method statements of the resolution in flight, so a receiver that is a local variable can
      * be traced to its assignment. Set per `resolve()` call; only ever read synchronously within it.
      *
@@ -152,12 +189,20 @@ final class ReturnExpressionResourceReader
      */
     private array $resolutionStatements = [];
 
+    /**
+     * The index, within {@see self::$resolutionStatements}, of the top-level statement containing
+     * the return being resolved. Bounds the region an `assert()` narrowing may dominate. Null when
+     * no such index is known, which leaves that region empty: nothing may be trusted.
+     */
+    private ?int $resolutionReturnIndex = null;
+
     public function __construct(
         private readonly MethodBodyScanner $scanner,
         private readonly DocBlockParser $docBlockParser,
         private readonly TypeNodeResolver $typeNodeResolver,
         private readonly LoggerInterface $logger,
         private readonly ReturnExpressionResolver $returnExpressionResolver = new ReturnExpressionResolver(),
+        private readonly StatementNodeFinder $statementNodeFinder = new StatementNodeFinder(),
     ) {}
 
     public static function create(?LoggerInterface $logger = null): self
@@ -188,18 +233,111 @@ final class ReturnExpressionResourceReader
     }
 
     /**
+     * The status the method's `response()->json(<data>, <status>)` wrapper authors, for callers that
+     * already know which resource is returned and need only the status it rides on.
+     *
+     * The data argument is never consulted, which is the whole point: an action carrying
+     * `#[ResponseResource]` has named its resource, and the wrapper's status stays readable even
+     * where the wrapped value is not. Null means no status was authored, none was statically
+     * readable, the return expression could not be reached, or several returns disagreed, so the
+     * conventional status applies. Never notes: the reader's refusal wording advises annotating the
+     * action with `#[ResponseResource]`, which is nonsense advice on an action that already carries
+     * it.
+     *
+     * Trailing links that cannot change a status ({@see self::STATUS_PRESERVING_CHAIN_METHODS}) are
+     * looked through to reach the call. Any other link (`->setStatusCode(...)`, an unrecognised
+     * method) hides it and the status reads back null. Unlike {@see targetFromExpression()}, which
+     * must refuse a link that may transform the body, nothing here depends on the body at all.
+     *
+     * @throws ReflectionException
+     */
+    public function readAuthoredStatus(ReflectionMethod $method): ?int
+    {
+        $key = $method->getDeclaringClass()->getName() . '::' . $method->getName();
+
+        if (array_key_exists($key, $this->authoredStatusCache)) {
+            return $this->authoredStatusCache[$key];
+        }
+
+        return $this->authoredStatusCache[$key] = $this->resolveAuthoredStatus($method);
+    }
+
+    /**
+     * @throws ReflectionException
+     */
+    private function resolveAuthoredStatus(ReflectionMethod $method): ?int
+    {
+        $statements = $this->scanner->firstStatements($method, ReturnScan::STATEMENT_LIMIT);
+        $agreed = null;
+        $seen = false;
+
+        foreach ($this->methodLevelReturns($statements) as $return) {
+            $expression = $return->expr;
+
+            // Bare `return;` / `return null;` guard clauses author nothing either way.
+            if ($expression === null || $this->isNullLiteral($expression)) {
+                continue;
+            }
+
+            $expression = $this->withoutStatusPreservingLinks($expression);
+
+            if ($expression instanceof Variable) {
+                $expression = $this->expressionAssignedTo($expression, $statements, $method, log: false);
+            }
+
+            $status = $expression === null
+                ? null
+                : $this->authoredStatus($this->withoutStatusPreservingLinks($expression));
+
+            // Two branches that author different statuses say nothing certain, so the claim is
+            // dropped rather than guessed. A branch authoring *no* status counts as a disagreement:
+            // it returns something other than a json wrapper, e.g. a bare resource. Not to be
+            // confused with a bare `return;`, skipped above, which is no branch at all.
+            if ($seen && $status !== $agreed) {
+                return null;
+            }
+
+            [$seen, $agreed] = [true, $status];
+        }
+
+        return $agreed;
+    }
+
+    /** The expression under any trailing links that cannot change a response status. */
+    private function withoutStatusPreservingLinks(Expr $expression): Expr
+    {
+        while (
+            $expression instanceof MethodCall
+            && $expression->name instanceof Identifier
+            && in_array($expression->name->toLowerString(), self::STATUS_PRESERVING_CHAIN_METHODS, true)
+        ) {
+            $expression = $expression->var;
+        }
+
+        return $expression;
+    }
+
+    /**
      * @throws ReflectionException
      */
     private function resolve(ReflectionMethod $method, bool $silent): ?ResourceTarget
     {
+        // Cleared before the docblock path runs: the two fields are read as a pair, and a stale
+        // pair from the previous method would answer for this one.
+        [$this->resolutionStatements, $this->resolutionReturnIndex] = [[], null];
+
         $documented = $this->targetFromReturnTag($method);
 
         if ($documented !== null) {
             return $documented;
         }
 
-        $statements = $this->scanner->firstStatements($method, self::STATEMENT_LIMIT);
-        $this->resolutionStatements = $statements;
+        $statements = $this->scanner->firstStatements($method, ReturnScan::STATEMENT_LIMIT);
+
+        [$this->resolutionStatements, $this->resolutionReturnIndex] = [
+            $statements,
+            $this->firstTopLevelReturnIndex($statements),
+        ];
 
         if (count($this->methodLevelReturns($statements)) > 1) {
             return $this->reconcileMultipleReturns($statements, $method, $silent);
@@ -237,10 +375,15 @@ final class ReturnExpressionResourceReader
         ReflectionMethod $method,
         bool $silent,
     ): ?ResourceTarget {
-        $this->resolutionStatements = $statements;
         $resolved = [];
 
         foreach ($this->methodLevelReturns($statements) as $return) {
+            // Each branch is resolved against the region its own return dominates.
+            [$this->resolutionStatements, $this->resolutionReturnIndex] = [
+                $statements,
+                $this->containingStatementIndex($return, $statements),
+            ];
+
             $expression = $return->expr;
 
             if ($expression === null || $this->isNullLiteral($expression)) {
@@ -286,7 +429,14 @@ final class ReturnExpressionResourceReader
             }
         }
 
-        return $first;
+        // Branches that agree on the resource but author different statuses say nothing certain
+        // about the status, so the resource survives and the convention supplies the status.
+        $agreed = array_all(
+            $resolved,
+            static fn(ResourceTarget $target): bool => $target->authoredStatus === $first->authoredStatus,
+        );
+
+        return $agreed ? $first : $this->withAuthoredStatus($first, null);
     }
 
     /**
@@ -374,7 +524,7 @@ final class ReturnExpressionResourceReader
      */
     private function paginatedFromBody(ReflectionMethod $method): bool
     {
-        $statements = $this->scanner->firstStatements($method, self::STATEMENT_LIMIT);
+        $statements = $this->scanner->firstStatements($method, ReturnScan::STATEMENT_LIMIT);
         $returnExpression = $this->canonicalReturnExpression($statements, $method, log: false);
 
         if ($returnExpression === null) {
@@ -495,6 +645,44 @@ final class ReturnExpressionResourceReader
         return $this->returnExpressionResolver->methodLevelReturns($statements);
     }
 
+    /**
+     * The index of the first top-level return, or null when there is none.
+     *
+     * @param list<Stmt> $statements
+     */
+    private function firstTopLevelReturnIndex(array $statements): ?int
+    {
+        foreach ($statements as $index => $statement) {
+            if ($statement instanceof Return_) {
+                return $index;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The index of the top-level statement containing the given return, or null when the return is
+     * not among the scanned statements.
+     *
+     * A branch return lives inside its enclosing `if`/`foreach`/`try`, so it has no index of its
+     * own; the containing statement's index is what positional comparisons can use.
+     *
+     * @param list<Stmt> $statements
+     */
+    private function containingStatementIndex(Return_ $return, array $statements): ?int
+    {
+        foreach ($statements as $index => $statement) {
+            foreach ($this->methodLevelReturns([$statement]) as $candidate) {
+                if ($candidate === $return) {
+                    return $index;
+                }
+            }
+        }
+
+        return null;
+    }
+
     // endregion
 
     // region Call-shape matching
@@ -534,6 +722,12 @@ final class ReturnExpressionResourceReader
             ReturnVariableRefusal::DynamicallyNamedVariable => 'returns a dynamically-named variable',
             ReturnVariableRefusal::MutatedAfterAssignment => sprintf(
                 'returns $%s, which is mutated after its single unconditional assignment',
+                is_string($variable->name) ? $variable->name : '{dynamic}',
+            ),
+            ReturnVariableRefusal::ReboundAfterAssignment => sprintf(
+                'returns $%s, which is rebound after its assignment (a foreach target, '
+                . 'destructuring, reference alias, increment/decrement, catch, or '
+                . 'static/global/unset)',
                 is_string($variable->name) ? $variable->name : '{dynamic}',
             ),
             default => sprintf(
@@ -581,14 +775,32 @@ final class ReturnExpressionResourceReader
         bool $silent,
     ): ?ResourceTarget {
         $current = $expression;
+        $authoredStatus = null;
 
         while (true) {
+            // `response()->json(<resource>, <status>)`: unwrap to the data argument and resolve it
+            // as any other resource shape, carrying the authored status onto the target.
+            $jsonData = ResponseJsonCall::dataArgument($current);
+
+            if ($jsonData !== null) {
+                $authoredStatus ??= $this->authoredStatus($current);
+                $current = $jsonData->value;
+
+                continue;
+            }
+
             if ($current instanceof StaticCall) {
-                return $this->targetFromStaticCall($current, $method, $silent);
+                return $this->withAuthoredStatus(
+                    $this->targetFromStaticCall($current, $method, $silent),
+                    $authoredStatus,
+                );
             }
 
             if ($current instanceof NewExpression) {
-                return $this->targetFromNewExpression($current, $method, $silent);
+                return $this->withAuthoredStatus(
+                    $this->targetFromNewExpression($current, $method, $silent),
+                    $authoredStatus,
+                );
             }
 
             if ($current instanceof MethodCall && $current->name instanceof Identifier) {
@@ -605,11 +817,14 @@ final class ReturnExpressionResourceReader
                 }
 
                 if ($methodName === 'toresource' || $methodName === 'toresourcecollection') {
-                    return $this->targetFromTransformCall(
-                        $current,
-                        $methodName,
-                        $method,
-                        $silent,
+                    return $this->withAuthoredStatus(
+                        $this->targetFromTransformCall(
+                            $current,
+                            $methodName,
+                            $method,
+                            $silent,
+                        ),
+                        $authoredStatus,
                     );
                 }
 
@@ -635,6 +850,51 @@ final class ReturnExpressionResourceReader
 
             return null;
         }
+    }
+
+    /**
+     * The status a `response()->json(<resource>, <status>)` wrapper authors, or null when the
+     * argument is absent or not statically readable.
+     *
+     * Whether the status can carry a resource body is not decided here: the reader reports what
+     * the source says, and {@see ResourceResponseResolver} owns that policy.
+     */
+    private function authoredStatus(Node $node): ?int
+    {
+        $argument = ResponseJsonCall::statusArgument($node);
+
+        if ($argument === null) {
+            return null;
+        }
+
+        try {
+            // `self::`/`static::` deliberately go unresolved, matching the literal-body reader:
+            // the same expression must not resolve for a resource body but not a literal one.
+            $status = AstLiteralEvaluator::evaluate($argument->value);
+        } catch (NonLiteralValueException) {
+            return null;
+        }
+
+        return is_int($status) ? $status : null;
+    }
+
+    /**
+     * The target carrying the given authored status, or the target itself when it already carries
+     * it. Passing null clears a status a reconciliation could not agree on.
+     */
+    private function withAuthoredStatus(?ResourceTarget $target, ?int $status): ?ResourceTarget
+    {
+        if ($target === null || $target->authoredStatus === $status) {
+            return $target;
+        }
+
+        return new ResourceTarget(
+            $target->resourceClass,
+            $target->isCollection,
+            $target->modelClass,
+            $target->paginated,
+            $status,
+        );
     }
 
     // endregion
@@ -848,40 +1108,99 @@ final class ReturnExpressionResourceReader
      * assert($x instanceof Customer);`); the assertion states the concrete type the assignment
      * expression alone does not carry.
      *
+     * Three conditions make the narrowing sound, all evaluated against the return being resolved:
+     * the assert must precede it, the name must not be rebound between them, and there must be
+     * exactly one such assert. Refusals here are silent: this path is reached from probes that
+     * must not log, and an unresolved action still gets the outer notice.
+     *
      * @return null|class-string<Model>
      */
     private function assertedModelClass(string $variableName): ?string
     {
-        foreach ($this->resolutionStatements as $statement) {
-            if (!$statement instanceof Stmt\Expression || !$statement->expr instanceof FuncCall) {
-                continue;
+        $returnIndex = $this->resolutionReturnIndex;
+
+        // Fail closed: with no located return there is no region an assert could dominate.
+        if ($returnIndex === null) {
+            return null;
+        }
+
+        $asserted = [];
+
+        foreach ($this->resolutionStatements as $index => $statement) {
+            if ($index >= $returnIndex) {
+                break;
             }
 
-            $call = $statement->expr;
+            $class = $this->assertedModelClassIn($statement, $variableName);
 
-            if (!$call->name instanceof Name || $call->name->toLowerString() !== 'assert') {
-                continue;
-            }
-
-            $argument = $call->getArgs()[0]->value ?? null;
-
-            if (
-                !$argument instanceof Instanceof_
-                || !($argument->expr instanceof Variable && $argument->expr->name === $variableName)
-                || !$argument->class instanceof Name
-            ) {
-                continue;
-            }
-
-            $class = $argument->class->toString();
-
-            if (is_a($class, Model::class, allow_string: true)) {
-                /** @var class-string<Model> $class */
-                return $class;
+            if ($class !== null) {
+                $asserted[$index] = $class;
             }
         }
 
-        return null;
+        // Zero narrowings say nothing; two make the type a guess.
+        if (count($asserted) !== 1) {
+            return null;
+        }
+
+        $assertIndex = array_key_first($asserted);
+
+        // The region runs up to and including the containing statement, because a branch return is
+        // measured by that statement: an exclusive bound would admit a rebinding sitting inside it,
+        // alongside the return itself.
+        return $this->rebindsBetween($variableName, $assertIndex + 1, $returnIndex)
+            ? null
+            : $asserted[$assertIndex];
+    }
+
+    /**
+     * The Model class a single top-level `assert($var instanceof Model)` statement narrows the name
+     * to, or null when the statement is not such an assertion.
+     *
+     * @return null|class-string<Model>
+     */
+    private function assertedModelClassIn(Stmt $statement, string $variableName): ?string
+    {
+        if (!$statement instanceof Stmt\Expression || !$statement->expr instanceof FuncCall) {
+            return null;
+        }
+
+        $call = $statement->expr;
+
+        if (!$call->name instanceof Name || $call->name->toLowerString() !== 'assert') {
+            return null;
+        }
+
+        $argument = $call->getArgs()[0]->value ?? null;
+
+        if (
+            !$argument instanceof Instanceof_
+            || !($argument->expr instanceof Variable && $argument->expr->name === $variableName)
+            || !$argument->class instanceof Name
+        ) {
+            return null;
+        }
+
+        $class = $argument->class->toString();
+
+        if (!is_a($class, Model::class, allow_string: true)) {
+            return null;
+        }
+
+        /** @var class-string<Model> $class */
+        return $class;
+    }
+
+    /**
+     * Whether any statement in the inclusive index range rebinds the name, at any nesting depth.
+     */
+    private function rebindsBetween(string $variableName, int $from, int $through): bool
+    {
+        return $this->statementNodeFinder->findAll(
+            array_values(array_slice($this->resolutionStatements, $from, $through - $from + 1)),
+            ConditionalContextPolicy::IncludeConditionalContexts,
+            static fn(Node $node): bool => VariableRebinding::matches($node, $variableName),
+        ) !== [];
     }
 
     /**
@@ -959,7 +1278,7 @@ final class ReturnExpressionResourceReader
             return null;
         }
 
-        $statements = $this->scanner->firstStatements($callee, self::STATEMENT_LIMIT);
+        $statements = $this->scanner->firstStatements($callee, ReturnScan::STATEMENT_LIMIT);
         $returns = $this->methodLevelReturns($statements);
 
         if (count($returns) !== 1 || $returns[0]->expr === null) {

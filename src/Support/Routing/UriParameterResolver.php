@@ -117,6 +117,7 @@ final readonly class UriParameterResolver
     }
 
     /**
+     * @param Type<mixed>       $type
      * @param null|list<string> $enumCases Case values from a backed-enum signature type, or null.
      */
     private function buildDescriptor(
@@ -157,6 +158,8 @@ final readonly class UriParameterResolver
     /**
      * Falls back to `string` when the parameter is untyped, as URI parameters are always read from
      * the URL as strings.
+     *
+     * @return Type<mixed>
      *
      * @throws UnsupportedException When the reflection type cannot be resolved.
      */
@@ -229,6 +232,8 @@ final readonly class UriParameterResolver
      * Resolves a route-model-bound parameter into a {@see RouteModelBinding}.
      * Key type/format is resolved only when binding by the model's own primary key.
      * `BackedEnumType` is checked first because it extends `ObjectType` in symfony/type-info.
+     *
+     * @param Type<mixed> $innerType
      */
     private function resolveModelBinding(Type $innerType, ?string $bindingField): ?RouteModelBinding
     {
@@ -291,6 +296,8 @@ final readonly class UriParameterResolver
     }
 
     /**
+     * @param Type<mixed> $innerType
+     *
      * @return null|list<string>
      */
     private function resolveEnumCases(Type $innerType): ?array

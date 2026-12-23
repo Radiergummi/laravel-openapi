@@ -7,6 +7,8 @@ namespace Radiergummi\OpenApi\Tests\Unit\Support\Extraction;
 use Illuminate\Database\Eloquent\Model;
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Radiergummi\OpenApi\Support\Extraction\EloquentModelToSchema;
 use Radiergummi\OpenApi\Support\Extraction\MigrationColumnReader;
@@ -20,16 +22,21 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\Article;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\AttributesDefaultArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\Author;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ClassFormCastArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\ConflictedMetadataArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\CustomTimestampColumnsArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\DateCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\DescribedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\EncryptedCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\JsonColumnArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\NullableColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenTimestampsArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ShapedArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\SplitPropertyArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\UntimestampedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\VisibleArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\Widget;
+use ReflectionMethod;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 
 use function Radiergummi\OpenApi\is_undefined;
@@ -37,19 +44,17 @@ use function Radiergummi\OpenApi\is_undefined;
 uses()->group('openapi');
 
 /**
- * Builds the model's schema and returns the live OA\Schema object. Assert on the object's
- * properties to see the OAS 3.1 type unions (`type: ['…', 'null']`) — swagger-php's raw
- * json_encode down-converts those to the 3.0 `nullable: true` form, so {@see readModelSchema()}
- * (the array view) is only suitable for version-agnostic assertions.
- *
- * @param class-string<Model> $modelClass
+ * Builds a reader wired to the fixture migrations directory, for tests that need the reader itself
+ * (repeated lookups, log assertions) rather than a finished schema.
  */
-function buildModelSchema(string $modelClass, bool $readMigrationColumns = true): OA\Schema
-{
-    $registry = new ComponentSchemaRegistry();
-    $logger = new NullLogger();
+function modelSchemaReader(
+    ComponentSchemaRegistry $registry,
+    bool $readMigrationColumns = true,
+    ?LoggerInterface $logger = null,
+): EloquentModelToSchema {
+    $logger ??= new NullLogger();
 
-    $reader = new EloquentModelToSchema(
+    return new EloquentModelToSchema(
         registry: $registry,
         jsonSchemaFromType: new JsonSchemaFromType($logger, $registry),
         typeResolver: TypeResolver::create(),
@@ -63,6 +68,23 @@ function buildModelSchema(string $modelClass, bool $readMigrationColumns = true)
         ),
         readMigrationColumns: $readMigrationColumns,
     );
+}
+
+/**
+ * Builds the model's schema and returns the live OA\Schema object. Assert on the object's
+ * properties to see the OAS 3.1 type unions (`type: ['…', 'null']`) — swagger-php's raw
+ * json_encode down-converts those to the 3.0 `nullable: true` form, so {@see readModelSchema()}
+ * (the array view) is only suitable for version-agnostic assertions.
+ *
+ * @param class-string<Model> $modelClass
+ */
+function buildModelSchema(
+    string $modelClass,
+    bool $readMigrationColumns = true,
+    ?LoggerInterface $logger = null,
+): OA\Schema {
+    $registry = new ComponentSchemaRegistry();
+    $reader = modelSchemaReader($registry, $readMigrationColumns, $logger);
 
     $key = $reader->build($modelClass);
 
@@ -83,6 +105,40 @@ function readModelSchema(string $modelClass): array
 }
 
 /**
+ * The context of each discarded-keyword warning a recording logger captured, ignoring anything the
+ * migration reader logged along the way.
+ *
+ * @param AbstractLogger&object{records: list<array{
+ *     level: mixed, message: string, context: array<string, mixed>
+ * }>} $logger
+ *
+ * @return array<int, array<string, mixed>>
+ */
+function discardedKeywordWarnings(AbstractLogger $logger): array
+{
+    return collect($logger->records)
+        ->filter(static fn(array $record): bool => str_contains($record['message'], 'inapplicable'))
+        ->map(static fn(array $record): array => $record['context'])
+        ->values()
+        ->all();
+}
+
+/**
+ * Runs the keyword-applicability pass over a hand-built property, in place.
+ *
+ * Reaches past the public surface deliberately: the pass must refuse to prune a format it does not
+ * recognise, and no producer feeding this class emits one, so the guarantee has no reachable input
+ * to assert it through.
+ */
+function dropInapplicableKeywordsOn(OA\Property $property): void
+{
+    $reader = modelSchemaReader(new ComponentSchemaRegistry());
+
+    (new ReflectionMethod($reader, 'dropInapplicableKeywords'))
+        ->invoke($reader, ConflictedMetadataArticle::class, $property);
+}
+
+/**
  * Returns the named property object from a built model schema.
  */
 function modelProperty(OA\Schema $schema, string $name): OA\Property
@@ -100,6 +156,26 @@ it('maps datetime casts to string/date-time', function (): void {
         ->toBe('object')
         ->and($schema['properties']['published_at']['type'])->toBe('string')
         ->and($schema['properties']['published_at']['format'])->toBe('date-time');
+});
+
+it('documents a bare date cast as the timestamp a stock model serialises', function (): void {
+    $properties = readModelSchema(DateCastArticle::class)['properties'];
+
+    expect($properties['bare_date'])->toBe(['type' => 'string', 'format' => 'date-time'])
+        ->and($properties['immutable_bare_date'])->toBe(['type' => 'string', 'format' => 'date-time']);
+});
+
+it('documents a date cast with an explicit Y-m-d format as a calendar date', function (): void {
+    $properties = readModelSchema(DateCastArticle::class)['properties'];
+
+    expect($properties['calendar_date'])->toBe(['type' => 'string', 'format' => 'date'])
+        ->and($properties['immutable_calendar_date'])->toBe(['type' => 'string', 'format' => 'date']);
+});
+
+it('claims no format for a date cast with any other custom format', function (): void {
+    $properties = readModelSchema(DateCastArticle::class)['properties'];
+
+    expect($properties['custom_date'])->toBe(['type' => 'string']);
 });
 
 it('excludes $hidden fields', function (): void {
@@ -265,7 +341,7 @@ it('lets an explicit @property tag or cast win over the timestamp default', func
     expect(modelProperty($schema, 'created_at')->type)
         ->toBe('string')
         ->and(modelProperty($schema, 'created_at')->format)->toBe('date-time')
-        // The explicit `date` cast beats the date-time default.
+        // The explicit `date:Y-m-d` cast beats the date-time default.
         ->and(modelProperty($schema, 'updated_at')->type)->toBe('string')
         ->and(modelProperty($schema, 'updated_at')->format)->toBe('date');
 
@@ -514,12 +590,20 @@ it('reads maxLength from the migration for an uncast column', function (): void 
 });
 
 it('lets a cast win over the migration type, enriching only undefined fields', function (): void {
-    // decimal:2 cast yields type: string; the decimal(8,2) migration would say number.
-    // The cast type survives, but the migration fills the otherwise-undefined multipleOf.
-    $property = modelProperty(buildModelSchema(Widget::class), 'price');
+    // decimal:2 cast yields type: string; the decimal(8,2) migration would say number. The cast type
+    // survives, and the migration's numeric multipleOf is discarded as inapplicable to a string.
+    // The warning is asserted too: absent multipleOf alone would also hold if none were ever written.
+    $logger = recordingLogger();
+    $property = modelProperty(buildModelSchema(Widget::class, logger: $logger), 'price');
 
     expect($property->type)->toBe('string')
-        ->and($property->multipleOf)->toBe(0.01);
+        ->and(is_undefined($property->multipleOf))->toBeTrue()
+        ->and(discardedKeywordWarnings($logger))->toContain([
+            'model' => Widget::class,
+            'property' => 'price',
+            'keyword' => 'multipleOf',
+            'type' => ['string'],
+        ]);
 });
 
 it('relaxes an uncast unsigned column to minimum 0', function (): void {
@@ -572,6 +656,126 @@ it('leaves an enum-cast $ref property untouched by a migration enum column', fun
         ->and(is_undefined($property->type))->toBeTrue();
 });
 
+it('writes no migration keyword beside the oneOf of a nullable relation tag', function (): void {
+    // The tag resolved to oneOf: [{$ref}, {type: 'null'}], so the outer node carries no $ref for
+    // the reference guard to see, and string('author', 255) would land beside the oneOf.
+    $property = modelProperty(buildModelSchema(SplitPropertyArticle::class), 'author');
+
+    expect($property->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->ref)->toBe('#/components/schemas/Author')
+        ->and(is_undefined($property->maxLength))->toBeTrue()
+        ->and(is_undefined($property->oneOf[0]->maxLength))->toBeTrue()
+        ->and(is_undefined($property->type))->toBeTrue();
+});
+
+it('writes no migration type beside the oneOf of a nullable structured tag', function (): void {
+    // A json() column says `object`. Beside oneOf: [{type: 'array'}, {type: 'null'}] that outer
+    // type must hold as well as one branch, so the list the tag documents would match nothing.
+    $schema = buildModelSchema(SplitPropertyArticle::class);
+    $labels = modelProperty($schema, 'labels');
+    $settings = modelProperty($schema, 'settings');
+
+    expect(is_undefined($labels->type))->toBeTrue()
+        ->and($labels->oneOf)->toHaveCount(2)
+        ->and($labels->oneOf[0]->type)->toBe('array')
+        ->and($labels->oneOf[1]->type)->toBe('null')
+        ->and(is_undefined($settings->type))->toBeTrue()
+        ->and($settings->oneOf)->toHaveCount(2)
+        ->and($settings->oneOf[0]->type)->toBe('object');
+});
+
+it('writes no raw column default onto a split property', function (): void {
+    // Both sources hold the stored JSON text, not the decoded value either oneOf branch describes.
+    $schema = buildModelSchema(SplitPropertyArticle::class);
+
+    expect(is_undefined(modelProperty($schema, 'labels')->default))->toBeTrue()
+        ->and(is_undefined(modelProperty($schema, 'settings')->default))->toBeTrue();
+});
+
+it('still reads a migration comment as the description of a split property', function (): void {
+    $property = modelProperty(buildModelSchema(SplitPropertyArticle::class), 'author');
+
+    expect($property->description)->toBe('Who wrote it.');
+});
+
+it('admits null for a nullable enum column that nothing else types', function (): void {
+    // The column contributes members but no type, so there is no type to widen, and the bare
+    // enum: ['free', 'paid'] would reject the null the column allows.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'tier');
+
+    expect(is_undefined($property->enum))->toBeTrue()
+        ->and(is_undefined($property->type))->toBeTrue()
+        ->and($property->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->enum)->toBe(['free', 'paid'])
+        ->and(is_undefined($property->oneOf[0]->type))->toBeTrue()
+        ->and($property->oneOf[1]->type)->toBe('null');
+});
+
+it('keeps the column default beside the oneOf of a nullable untyped enum column', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'plan');
+
+    expect($property->default)->toBe('monthly')
+        ->and($property->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->enum)->toBe(['monthly', 'yearly'])
+        ->and(is_undefined($property->oneOf[0]->default))->toBeTrue();
+});
+
+it('leaves a non-nullable untyped enum column as a bare enum', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'size');
+
+    expect($property->enum)->toBe(['small', 'large'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('resolves a nullable untyped enum column identically through propertyFor()', function (): void {
+    $reader = modelSchemaReader(new ComponentSchemaRegistry());
+    $property = $reader->propertyFor(NullableColumnArticle::class, 'tier');
+
+    expect($property?->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->enum)->toBe(['free', 'paid'])
+        ->and($property->oneOf[1]->type)->toBe('null');
+});
+
+it('leaves a nullable untyped column carrying only a length bound unwrapped', function (): void {
+    // maxLength ignores a null instance, so the property already admits null as it stands.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'name');
+
+    expect($property->maxLength)->toBe(120)
+        ->and(is_undefined($property->type))->toBeTrue()
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('widens a nullable uncast json column in place', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'payload');
+
+    expect($property->type)->toBe(['object', 'null'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('leaves no inapplicable keyword anywhere in a nullable array-cast property', function (
+    string $name,
+): void {
+    // string($n) contributes a maxLength no array or object can carry. A check of the outer node
+    // alone cannot fail: it also holds when a oneOf split has merely moved the keyword into a
+    // branch, so every branch is read as well.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), $name);
+    $nodes = [$property, ...(is_undefined($property->oneOf) ? [] : $property->oneOf)];
+
+    foreach ($nodes as $node) {
+        expect(is_undefined($node->maxLength))->toBeTrue();
+    }
+})->with(['labels', 'tags']);
+
+it('widens a nullable array-cast property in place', function (string $name, string $type): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), $name);
+
+    expect($property->type)->toBe([$type, 'null'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+})->with([
+    'a list the tag declares' => ['labels', 'array'],
+    'a map with no tag' => ['tags', 'object'],
+]);
+
 it('fills the property default from the model $attributes array', function (): void {
     $schema = buildModelSchema(AttributesDefaultArticle::class);
 
@@ -623,3 +827,197 @@ it('fills the $attributes default with no migration column present', function ()
         ->and(modelProperty($schema, 'state')->default)->toBe('draft')
         ->and(is_undefined(modelProperty($schema, 'name')->default))->toBeTrue();
 });
+
+it('drops a numeric keyword when the resolved type has no numeric member', function (): void {
+    // The long-lived-app shape: the key migrated to a ULID (@property string) over an old
+    // increments('id') column, whose minimum: 0 is inert on a string.
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'id');
+
+    expect($property->type)->toBe('string')
+        ->and(is_undefined($property->minimum))->toBeTrue();
+});
+
+it('drops a string length keyword when the resolved type has no string member', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'code');
+
+    expect($property->type)->toBe('integer')
+        ->and(is_undefined($property->maxLength))->toBeTrue();
+});
+
+it('drops a string pattern keyword when the resolved type has no string member', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'device');
+
+    expect($property->type)->toBe('integer')
+        ->and(is_undefined($property->pattern))->toBeTrue();
+});
+
+it('drops a string keyword from an array-typed property', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'tags');
+
+    expect($property->type)->toBe('array')
+        ->and(is_undefined($property->maxLength))->toBeTrue();
+});
+
+it('keeps a keyword the resolved type does apply to', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'score');
+
+    expect($property->type)->toBe('integer')
+        ->and($property->minimum)->toBe(0);
+});
+
+it('drops every inapplicable keyword on a property, not just the first', function (): void {
+    // An unsignedDecimal head contributes minimum alongside the scale-derived multipleOf, so the
+    // decimal:2 cast's string type leaves both inert; a prune that stopped at the first would keep
+    // multipleOf.
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'rate');
+
+    expect($property->type)->toBe('string')
+        ->and(is_undefined($property->minimum))->toBeTrue()
+        ->and(is_undefined($property->multipleOf))->toBeTrue();
+});
+
+it('keeps a keyword while one union member belongs to its type class', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'slug');
+
+    expect($property->type)->toBe(['string', 'null'])
+        ->and($property->maxLength)->toBe(20);
+});
+
+it('warns for every discarded keyword, naming the model, property and keyword', function (): void {
+    $logger = recordingLogger();
+
+    buildModelSchema(ConflictedMetadataArticle::class, logger: $logger);
+
+    $model = ConflictedMetadataArticle::class;
+
+    expect(discardedKeywordWarnings($logger))->toEqualCanonicalizing([
+        ['model' => $model, 'property' => 'id', 'keyword' => 'minimum', 'type' => ['string']],
+        ['model' => $model, 'property' => 'code', 'keyword' => 'maxLength', 'type' => ['integer']],
+        ['model' => $model, 'property' => 'device', 'keyword' => 'pattern', 'type' => ['integer']],
+        ['model' => $model, 'property' => 'tags', 'keyword' => 'maxLength', 'type' => ['array']],
+        ['model' => $model, 'property' => 'rate', 'keyword' => 'minimum', 'type' => ['string']],
+        ['model' => $model, 'property' => 'rate', 'keyword' => 'multipleOf', 'type' => ['string']],
+        ['model' => $model, 'property' => 'status', 'keyword' => 'enum', 'type' => ['integer']],
+        ['model' => $model, 'property' => 'published_on', 'keyword' => 'format', 'type' => ['integer']],
+        ['model' => $model, 'property' => 'flags', 'keyword' => 'enum', 'type' => ['array']],
+        ['model' => $model, 'property' => 'reference', 'keyword' => 'format', 'type' => ['integer']],
+    ]);
+});
+
+it('reports a repeated discarded keyword only once per run', function (): void {
+    // propertyFor() is not memoized, so a model reached from fifty routes would otherwise repeat
+    // the same warning fifty times.
+    $logger = recordingLogger();
+    $reader = modelSchemaReader(new ComponentSchemaRegistry(), logger: $logger);
+
+    $reader->propertyFor(ConflictedMetadataArticle::class, 'id');
+    $second = $reader->propertyFor(ConflictedMetadataArticle::class, 'id');
+
+    // The second lookup must still be pruned: quieting the log must not quieten the fix with it.
+    expect(discardedKeywordWarnings($logger))->toHaveCount(1)
+        ->and(is_undefined($second?->minimum))->toBeTrue();
+});
+
+// region Value-level keywords: enum and format against the resolved type
+
+it('drops an enum whose members cannot match the resolved type', function (): void {
+    // A migration enum() column contributes members but no type of its own, so a contradicting tag
+    // leaves string members beside an integer type: an unsatisfiable schema, not merely an inert one.
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'status');
+
+    expect($property->type)->toBe('integer')
+        ->and(is_undefined($property->enum))->toBeTrue();
+});
+
+it('drops an enum whose string members cannot match an array-typed property', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'flags');
+
+    expect($property->type)->toBe('array')
+        ->and(is_undefined($property->enum))->toBeTrue();
+});
+
+it('drops a date format the resolved type cannot carry', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'published_on');
+
+    expect($property->type)->toBe('integer')
+        ->and(is_undefined($property->format))->toBeTrue();
+});
+
+it('drops a uuid format the resolved type cannot carry', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'reference');
+
+    expect($property->type)->toBe('integer')
+        ->and(is_undefined($property->format))->toBeTrue();
+});
+
+it('keeps an enum whose members match the resolved type', function (): void {
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'state');
+
+    expect($property->type)->toBe('string')
+        ->and($property->enum)->toBe(['on', 'off']);
+});
+
+it('keeps an enum while one union member matches its members', function (): void {
+    // A nullable column reaches the pass already widened to ['string', 'null'], so an every-member
+    // rule would strip the enum from every nullable enum column in an app.
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'tier');
+
+    // The kept list also names null: the type admits it, and a closed list would reject it again.
+    expect($property->type)->toBe(['string', 'null'])
+        ->and($property->enum)->toBe(['free', 'paid', null]);
+});
+
+it('keeps a uuid format the resolved type does carry', function (): void {
+    // The one format in the table with no other positive assertion in this suite: a typo in its row
+    // would prune silently everywhere else.
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'token');
+
+    expect($property->type)->toBe('string')
+        ->and($property->format)->toBe('uuid');
+});
+
+it('keeps an enum on a property with no resolved type', function (): void {
+    // An untyped property short-circuits the whole pass before either value-level check runs, so
+    // this covers that early return rather than the enum rule itself.
+    $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'mode');
+
+    expect(is_undefined($property->type))->toBeTrue()
+        ->and($property->enum)->toBe(['auto', 'manual']);
+});
+
+it('keeps an enum when only some of its members match the resolved type', function (): void {
+    // A migration enum() column contributes string members only, so a mixed set is built directly.
+    // It still narrows the instance, so one matching member keeps the whole enum: members are never
+    // filtered individually.
+    $property = new OA\Property(['property' => 'label', 'type' => 'string', 'enum' => ['a', 5]]);
+
+    dropInapplicableKeywordsOn($property);
+
+    expect($property->enum)->toBe(['a', 5]);
+});
+
+it('matches an integer enum member against an integer-typed property', function (): void {
+    // The numeric member row names both `integer` and `number`, because JSON Schema's `integer` is a
+    // subset of `number`. Naming only `number` would read this legitimate pairing as a conflict.
+    $property = new OA\Property(['property' => 'weight', 'type' => 'integer', 'enum' => [1, 2]]);
+
+    dropInapplicableKeywordsOn($property);
+
+    expect($property->enum)->toBe([1, 2]);
+});
+
+it('keeps a format the applicability table does not list', function (): void {
+    // No migration head emits a format outside the table, so this shape is only reachable by
+    // building the property directly. An unlisted format is custom or newly registered and its
+    // applicable types are unknown here, so it must never be pruned. This is also the guard for a
+    // future numeric row: `int64` applies to `integer` even though the OpenAPI format registry
+    // spells its JSON data type `number`, so whoever adds the row must list both names.
+    $property = new OA\Property(['property' => 'size', 'type' => 'integer', 'format' => 'int64']);
+
+    dropInapplicableKeywordsOn($property);
+
+    expect($property->type)->toBe('integer')
+        ->and($property->format)->toBe('int64');
+});
+
+// endregion

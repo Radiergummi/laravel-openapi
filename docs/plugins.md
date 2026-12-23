@@ -45,7 +45,8 @@ class) degrades silently to no schema.
 A return typed as several Data classes (`FooData|BarData`) yields a `oneOf` of
 their `$ref`s (a single member collapses to a bare `$ref`). A nullable Data
 return (`?FooData`, or a union with a `null` member) is modelled nullable via the
-OAS 3.1 `oneOf … {type: null}` idiom.
+OAS 3.1 `oneOf … {type: null}` idiom — the same rule used throughout, see
+[Auto-derivation → Nullable schemas](auto-derivation.md#nullable-schemas).
 
 `spatie/laravel-data` is an optional runtime dependency. The plugin entry
 stays in `config/openapi.plugins` either way; without the package installed
@@ -110,9 +111,36 @@ class BookingResource extends JsonResource
   declared `public` typed properties), `$this->field` types from that
   property's type instead. A `$this->wrapped->field` read — where `$wrapped` is
   a typed property on the resource — likewise types from the value object
-  declared as `$wrapped`'s type. Properties with no declared type, a
+  declared as `$wrapped`'s type. When `$wrapped` is declared as an Eloquent
+  **Model**, the field types from that model's metadata (`$casts`,
+  `@property` / `@property-read` tags, typed `$appends` accessors) exactly as a
+  `@mixin` model read does, with the statically-typed public property as the
+  fallback; a field naming a relation resolves to a `$ref` to the related
+  model's schema, while the relation *hop*
+  (`$this->wrapped->relation->field`) stays **unconstrained**. An `array` /
+  `list<T>` / `array<string, T>` /
+  `array{…}` property, or one refined by a `@var` tag, types as the matching
+  array / map / object schema. Properties with no declared type, a
   union/intersection type, or a type that would only map to a placeholder stay
   **unconstrained** (never-wrong); the model path is always tried first.
+  Formatting such a property is typed too — see the `->format(…)` bullet below.
+- `$this->field->format(…)` / `$this->wrapped->field->format(…)` on a receiver
+  already typed as a date (`format: date-time` / `date`) documents a
+  **`string`**, refined to
+  `format: date-time` when the format argument is an RFC3339 one (`DATE_ATOM`,
+  `DATE_RFC3339`, `DATE_W3C`, `DateTimeInterface::ATOM`,
+  `DATE_RFC3339_EXTENDED`, or `'c'`) and to `format: date` for `'Y-m-d'`. Any
+  other format string keeps the plain `string` — including the legacy
+  `DATE_ISO8601` and `'Y-m-d H:i:s'`, which are not RFC3339, and an argument
+  that is not a compile-time literal. A plain `->format(…)` also drops the
+  `null` a nullable timestamp carries, since reaching the call proves the value
+  was there; `?->format(…)` keeps it nullable. The date evidence may come from
+  the wrapped model or from a value object's statically-typed public property —
+  both the `@mixin` / `@extends` value object and a `$this->wrapped->field`
+  read, whether `$wrapped` is declared as a value object or as a Model.
+  Receivers neither source types as a date, a model relation hop
+  (`$this->parent->published_at->format(…)`) among them, stay
+  **unconstrained**.
 - Literal scalars and arrays type themselves; nested literal arrays become
   nested object/array schemas.
 - `new OtherResource(...)`, `OtherResource::make(...)`, and
@@ -128,7 +156,7 @@ class BookingResource extends JsonResource
 - `$this->merge([...])` / `$this->mergeWhen(..., [...])` inline their literal
   payload's keys at the top level (optional for `mergeWhen`); a non-literal
   payload is skipped with a generation-log note.
-- Anything else (method calls, ternaries, fields the model does not know)
+- Anything else (ternaries, other method calls, fields the model does not know)
   keeps its key with an **unconstrained schema** — a response property is
   never silently dropped — and one summarising generation-log note per
   resource lists the affected keys.
@@ -190,7 +218,10 @@ container** that carries no item type (`Illuminate\Support\Collection`, Eloquent
 too generic to name a payload (`Illuminate\Http\JsonResponse`,
 `Illuminate\Http\Response`, and their Symfony parents). In each case the signature
 yields nothing concrete, so the generator reads the method's **return
-expression** (a bounded scan of the first 10 statements; no dataflow):
+expression**. What makes the read sound is that the method has exactly one
+unconditional return (or several that agree), not how far the scan looked — it
+reads the whole method body, bounded only by a 100-statement backstop against
+pathological input, and does no dataflow:
 
 ```php
 public function index(): AnonymousResourceCollection
@@ -218,14 +249,64 @@ Recognised shapes:
   (`$request->resolve($model)->toResource()`), a local assigned from
   `new Model()` or a model-returning static factory
   (`Model::create()`/`findOrFail()`/`firstOrFail()`/…), and a local narrowed by
-  `assert($model instanceof Model)`. A receiver whose type is not statically
-  known (a query-builder chain, an untyped local) still refuses.
+  `assert($model instanceof Model)`. The narrowing counts only when the `assert`
+  **precedes** the return being resolved, the name is **not rebound** between the
+  two (a reassignment, destructuring, reference, `foreach` target, and so on),
+  and it is the **only** such assert — otherwise the asserted type would be a
+  guess. A receiver whose type is not statically known (a query-builder chain, an
+  untyped local) still refuses.
 - `new JsonResource($model)` (the base class itself) wrapping a Model-typed
   parameter documents the **wrapped model's schema** directly.
 - A `@return AnonymousResourceCollection<ProjectResource>` docblock generic is
   honoured and **wins over the body** when both are present.
 - A `->additional(...)` chained onto a matched expression is ignored — the
   resource class stays certain; the extra envelope keys are not modelled.
+- A resource wrapped in a **direct, unchained** `response()->json(<resource>, <status>)`
+  is unwrapped to the resource, which is then resolved by the shapes above
+  (`response()->json(X::make($m), 201)` documents the `X` schema under `201`). A
+  statically-readable **2xx status other than 204** — an integer literal or a class
+  constant such as `Response::HTTP_ACCEPTED`, positional or named
+  (`status: 202`) — is honoured and **wins over the resourceful-route convention**,
+  so a `store()` authoring `202` documents `202`, not the convention's `201`. A
+  `self::`/`static::` constant is not resolved (the same limitation the literal-body
+  reader has), and neither is a variable; both keep the conventional status. A
+  status that cannot carry a resource body documents no resource anywhere. A
+  **non-2xx** status (`response()->json(X::make($m), 403)`) makes the resource path
+  **yield entirely**, leaving the authored error status to the error subsystem. The
+  contentless successes `204` and `205` are documented **under their own status,
+  without a body**, since an envelope must not ride on a status RFC 9110 allows no
+  content, while the status itself is certain: it wins over the route convention
+  like any other authored status, so a resourceful `destroy()` authoring `205`
+  documents `205`, not the convention's `204`. On an unattributed action the
+  inline-JSON resolver makes that claim; on an action carrying `#[ResponseResource]`,
+  which Core skips entirely, the resource resolver does. Whenever the resource
+  resolver drops a resource for its status (a non-2xx on any action, a `204`/`205`
+  on an attributed one) it **notes it in the generation log**, once per action and
+  run, naming the action and the status; the note never suggests
+  `#[ResponseResource]`, since the resource is known and it is the status that
+  needs attention. (An unattributed `205` gets the inline-JSON resolver's own note
+  instead; an unattributed `204` needs none, as the runtime sends no body either.)
+  When several returns disagree on the status the claim is dropped rather than the
+  resource, so an action guarding with a `403` beside a legitimate success branch
+  keeps its schema under the conventional status.
+  The status read applies to **attributed** actions too: `#[ResponseResource]` fixes
+  the resource class and cardinality, and the wrapper's status is read from the body
+  independently of what the wrapped value resolves to — including when it resolves
+  to nothing (`response()->json($this->presenter->render($m), 403)`), which is the
+  shape the attribute exists for.
+  Chaining anything but `->additional(...)` after `json()` — `->header(...)`,
+  `->setStatusCode(...)` — makes the scan refuse the expression outright, so no
+  resource is resolved and the operation falls back to a bare `200`. On an action
+  carrying `#[ResponseResource]` only the status is read, and the rule is the one
+  that fits a status: links that cannot change it (`->header(...)`,
+  `->withHeaders(...)`, `->cookie(...)`, `->withCookie(...)`, `->additional(...)`)
+  are looked through, so `response()->json($r, 403)->header(...)` yields like the
+  bare call does. Any other link (`->setStatusCode(...)`, an unrecognised method)
+  leaves the status unread, and the attribute's resource is documented under the
+  conventional status. (Distinct from
+  the literal-body `->setStatusCode()` rule in
+  [Auto-derivation → Inline JSON responses](auto-derivation.md#inline-json-responses),
+  which reads a literal body rather than a resource.)
 
 The envelope follows the expression: a collection whose source visibly ends in a
 `paginate()` / `simplePaginate()` / `cursorPaginate()` call documents the
@@ -237,8 +318,9 @@ envelope — pagination meta is never guessed. A `@return` docblock generic reso
 the item class but still derives the envelope from the body: `{data, links, meta}`
 only when the body's `::collection($source)` argument visibly ends in a
 `paginate()`-family call; plain `{data}` otherwise (including when no inspectable
-body is available). Attribute-resolved collections always use `{data, links, meta}`
-since attributes carry no body context.
+body is available). Attribute-resolved collections always use `{data, links, meta}`:
+the attribute path reads the body only for the wrapper's status, never for
+pagination evidence.
 
 When a method has several top-level `return` statements, each is resolved
 through the same whitelist and the resource is emitted only when they **all
@@ -249,7 +331,9 @@ unresolvable — keep degrading.
 Anything else — a conditional return, a variable of unknown origin, an
 unrecognised chained call, a receiver that would need dataflow — degrades to the
 previous behaviour with a generation-log note; `#[ResponseResource]` is the
-escape hatch and always wins. On the **untyped** and **loose-response-wrapper**
+escape hatch and always wins **for the resource class and cardinality** — the
+wrapper's authored status is still read from the body, and the same yield rule
+applies. On the **untyped** and **loose-response-wrapper**
 paths that note is suppressed: the scan runs on every such action and most are
 not resources, so a notice per non-resource would be pure noise. The
 base-resource paths keep their notes.

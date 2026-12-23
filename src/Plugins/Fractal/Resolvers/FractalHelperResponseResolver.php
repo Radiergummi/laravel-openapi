@@ -22,6 +22,7 @@ use PhpParser\Node\Stmt\Return_;
 use PhpParser\NodeFinder;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Contracts\Attributes\PrimaryResponseAuthoringAttribute;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Plugins\Fractal\Attributes\TransformerField;
@@ -107,7 +108,7 @@ final readonly class FractalHelperResponseResolver implements PrimaryResponseRes
      * @throws ReflectionException
      */
     #[Override]
-    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?OA\Response
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $method = $descriptor->method;
 
@@ -161,11 +162,11 @@ final readonly class FractalHelperResponseResolver implements PrimaryResponseRes
             : $this->envelopeFactory->single($ref, $serializer);
         $mediaType = $serializer === Serializer::JsonApi ? MediaType::JsonApi : MediaType::Json;
 
-        return new OA\Response([
+        return PrimaryResponse::of(new OA\Response([
             'response' => '200',
             'description' => 'OK',
             'content' => [$mediaType->schema($envelope)],
-        ]);
+        ]));
     }
 
     // region Call-shape matching
@@ -279,7 +280,7 @@ final readonly class FractalHelperResponseResolver implements PrimaryResponseRes
     /**
      * The serializer from a `->serializeWith(new …Serializer())` call, or null if unrecognised.
      *
-     * @param array<int, Arg|Node\VariadicPlaceholder> $args
+     * @param array<Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder> $args
      */
     private function serializerFrom(array $args): ?Serializer
     {
@@ -335,7 +336,7 @@ final readonly class FractalHelperResponseResolver implements PrimaryResponseRes
      * The class at the given argument index when it is a literal `new T(…)` or `T::class`.
      * Variables, method calls, and properties are not statically knowable.
      *
-     * @param array<int, Arg|Node\VariadicPlaceholder> $args
+     * @param array<Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder> $args
      *
      * @return null|class-string
      */

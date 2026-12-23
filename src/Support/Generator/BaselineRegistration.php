@@ -46,6 +46,7 @@ use Radiergummi\OpenApi\Lint\Rules\OperationIdDuplicate;
 use Radiergummi\OpenApi\Lint\Rules\OperationIdInvalidChars;
 use Radiergummi\OpenApi\Lint\Rules\OperationIdMissing;
 use Radiergummi\OpenApi\Lint\Rules\OperationIdNamingInconsistent;
+use Radiergummi\OpenApi\Lint\Rules\OperationResponseTypeAbstract;
 use Radiergummi\OpenApi\Lint\Rules\OperationSecurityMissing;
 use Radiergummi\OpenApi\Lint\Rules\OperationSummaryEqualsDescription;
 use Radiergummi\OpenApi\Lint\Rules\OperationTagMissing;
@@ -71,6 +72,7 @@ use Radiergummi\OpenApi\Lint\Rules\RequestBodyExampleMissing;
 use Radiergummi\OpenApi\Lint\Rules\RequestBodyNoContent;
 use Radiergummi\OpenApi\Lint\Rules\RequestBodyOnGetOrDelete;
 use Radiergummi\OpenApi\Lint\Rules\RequestEmpty;
+use Radiergummi\OpenApi\Lint\Rules\ResponseContentlessStatusHasBody;
 use Radiergummi\OpenApi\Lint\Rules\ResponseDescriptionMissing;
 use Radiergummi\OpenApi\Lint\Rules\ResponseDuplicateStatus;
 use Radiergummi\OpenApi\Lint\Rules\ResponseExampleMissing;
@@ -88,6 +90,7 @@ use Radiergummi\OpenApi\Lint\Rules\SchemaDescriptionMissing;
 use Radiergummi\OpenApi\Lint\Rules\SchemaEnumEmpty;
 use Radiergummi\OpenApi\Lint\Rules\SchemaEnumTypeMismatch;
 use Radiergummi\OpenApi\Lint\Rules\SchemaExampleMissing;
+use Radiergummi\OpenApi\Lint\Rules\SchemaKeywordArrayEmpty;
 use Radiergummi\OpenApi\Lint\Rules\SchemaNullableViaDeprecatedKeyword;
 use Radiergummi\OpenApi\Lint\Rules\SchemaRawKeywordUnsupported;
 use Radiergummi\OpenApi\Lint\Rules\SchemaRequiredWithoutProperty;
@@ -163,9 +166,12 @@ final class BaselineRegistration
         SchemaRequiredWithoutProperty::class,
         SchemaEnumEmpty::class,
         SchemaEnumTypeMismatch::class,
+        SchemaKeywordArrayEmpty::class,
         PublicEndpointContradictsMiddleware::class,
         ResponseNoSuccess::class,
         ResponseSuccessEmptyBody::class,
+        ResponseContentlessStatusHasBody::class,
+        OperationResponseTypeAbstract::class,
         ResponseRedirectWithoutLocation::class,
         OperationIdMissing::class,
         SchemaAllOfTypeConflict::class,

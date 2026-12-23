@@ -12,7 +12,9 @@ use OpenApi\Annotations as OA;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use Ramsey\Uuid\UuidInterface;
+use ReflectionEnum;
 use ReflectionEnumBackedCase;
+use ReflectionException;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\ArrayShapeType;
 use Symfony\Component\TypeInfo\Type\BackedEnumType;
@@ -25,6 +27,7 @@ use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\Type\UnionType;
 use Symfony\Component\TypeInfo\TypeIdentifier;
 
+use function array_any;
 use function array_filter;
 use function array_map;
 use function explode;
@@ -36,6 +39,7 @@ use function ltrim;
 use function preg_replace;
 use function Radiergummi\OpenApi\class_resource_name;
 use function Radiergummi\OpenApi\copy_schema_fields;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 use function sprintf;
 use function str_starts_with;
 use function strrpos;
@@ -85,9 +89,10 @@ final readonly class JsonSchemaFromType
     ) {}
 
     /**
-     * @param null|callable(string): ?OA\Schema $leafClassSchema resolves a leaf class FQCN to a
-     *                                                           schema; when it returns non-null it
-     *                                                           wins over the built-in leaf handling
+     * @param Type<mixed>                             $type
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema resolves a leaf class FQCN to a
+     *                                                                 schema; when it returns non-null it
+     *                                                                 wins over the built-in leaf handling
      */
     public function fromType(Type $type, ?callable $leafClassSchema = null): OA\Schema
     {
@@ -96,12 +101,18 @@ final readonly class JsonSchemaFromType
         }
 
         if ($type instanceof UnionType) {
-            return new OA\Schema([
-                'oneOf' => array_map(
-                    fn(Type $member): OA\Schema => $this->fromType($member, $leafClassSchema),
-                    $type->getTypes(),
-                ),
-            ]);
+            $members = array_map(
+                fn(Type $member): OA\Schema => $this->fromType($member, $leafClassSchema),
+                $type->getTypes(),
+            );
+
+            // A member nothing is known about accepts every value, so `oneOf` could never hold
+            // for exactly one branch. The union is then as unknown as that member.
+            if (array_any($members, is_unconstrained_schema(...))) {
+                return new OA\Schema([]);
+            }
+
+            return new OA\Schema(['oneOf' => $members]);
         }
 
         if ($type instanceof BackedEnumType) {
@@ -151,9 +162,28 @@ final readonly class JsonSchemaFromType
     }
 
     /**
+     * The JSON Schema type of a backed enum's declared backing type.
+     *
+     * @param class-string<BackedEnum> $enumClass
+     *
+     * @return 'integer'|'string'
+     */
+    private function backingTypeOf(string $enumClass): string
+    {
+        try {
+            $backingType = new ReflectionEnum($enumClass)->getBackingType();
+        } catch (ReflectionException) {
+            return 'string';
+        }
+
+        return (string) $backingType === 'int' ? 'integer' : 'string';
+    }
+
+    /**
      * The caller-supplied leaf schema for a class, or null when no callback is given or it declines.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param class-string                            $className
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function leafOrBuiltin(string $className, ?callable $leafClassSchema): ?OA\Schema
     {
@@ -195,7 +225,15 @@ final readonly class JsonSchemaFromType
     public function fromBackedEnumClass(string $enumClass): OA\Schema
     {
         $cases = $enumClass::cases();
-        $isInt = $cases !== [] && is_int($cases[0]->value);
+
+        // A caseless enum (declared before its cases were filled in) has no values to list, and an
+        // empty `enum` would match nothing. Its backing type is still declared, and keeping it
+        // keeps the schema disjoint from the null branch of a nullable wrapper.
+        if ($cases === []) {
+            return new OA\Schema(['type' => $this->backingTypeOf($enumClass)]);
+        }
+
+        $isInt = is_int($cases[0]->value);
 
         $props = [
             'type' => $isInt ? 'integer' : 'string',
@@ -264,7 +302,7 @@ final readonly class JsonSchemaFromType
      * symfony's constructor, so properties serialize in sorted-key order. An open shape
      * (`array{…, ...}`) contributes an `additionalProperties` value schema from its extra value type.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function fromArrayShape(ArrayShapeType $type, ?callable $leafClassSchema): OA\Schema
     {
@@ -307,8 +345,8 @@ final readonly class JsonSchemaFromType
      * collection classes are array-like; any other generic class (`JsonResource<int>`) is not, and
      * degrades to the unmapped fallback.
      *
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
-     * @param null|callable(string): ?OA\Schema                                                                                 $leafClassSchema
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
+     * @param null|callable(class-string): ?OA\Schema                                                                     $leafClassSchema
      */
     private function fromCollectionType(CollectionType $type, ?callable $leafClassSchema): OA\Schema
     {
@@ -344,7 +382,7 @@ final readonly class JsonSchemaFromType
      * (the shape `T[]` and `iterable<V>` resolve to) is a list, matching the phpstan path's treatment
      * of `T[]` / `iterable<T>`.
      *
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
      */
     private function isMap(CollectionType $type): bool
     {
@@ -358,7 +396,8 @@ final readonly class JsonSchemaFromType
      * A `mixed`-valued map is a permissive map (`additionalProperties: true`), matching the Spatie
      * Data path; otherwise the value type's schema.
      *
-     * @param null|callable(string): ?OA\Schema $leafClassSchema
+     * @param Type<mixed>                             $valueType
+     * @param null|callable(class-string): ?OA\Schema $leafClassSchema
      */
     private function mapValueSchema(Type $valueType, ?callable $leafClassSchema): OA\Schema|bool
     {
@@ -373,9 +412,9 @@ final readonly class JsonSchemaFromType
      * Whether the collection wraps an array/iterable builtin or one of the recognised collection
      * classes; a generic over any other class (e.g. `JsonResource<int>`) is not array-like.
      *
-     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<class-string>> $type
+     * @param CollectionType<BuiltinType<TypeIdentifier::ARRAY>|BuiltinType<TypeIdentifier::ITERABLE>|ObjectType<object>> $type
      */
-    private function isArrayLikeCollection(CollectionType $type): bool
+    public function isArrayLikeCollection(CollectionType $type): bool
     {
         if ($type->isIdentifiedBy(TypeIdentifier::ARRAY) || $type->isIdentifiedBy(TypeIdentifier::ITERABLE)) {
             return true;
@@ -416,7 +455,7 @@ final readonly class JsonSchemaFromType
         return new OA\Schema(['type' => 'array', 'items' => $items]);
     }
 
-    /** @param ObjectType<class-string> $type */
+    /** @param ObjectType<object> $type */
     private function fromObjectType(ObjectType $type): OA\Schema
     {
         $className = $type->getClassName();

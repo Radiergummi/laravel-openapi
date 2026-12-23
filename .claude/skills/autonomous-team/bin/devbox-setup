@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Make this machine able to run the gates, and say what is missing instead of failing later.
+# Safe to run at the start of every session: it changes nothing when everything is in place.
+#
+# A devbox reset removes apt packages, so the PHP extensions the suite needs are reinstalled
+# here when `sudo` works without a password (it does in a devbox). Elsewhere it only reports.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+command -v php >/dev/null || { echo "devbox-setup: php is not installed" >&2; exit 1; }
+version=$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')
+
+missing=()
+for extension in pdo_sqlite sqlite3 mbstring dom intl; do
+  php -m | grep -qix "$extension" || missing+=("$extension")
+done
+
+if [ ${#missing[@]} -gt 0 ]; then
+  packages=()
+  for extension in "${missing[@]}"; do
+    case "$extension" in
+      pdo_sqlite | sqlite3) packages+=("php${version}-sqlite3") ;;
+      dom) packages+=("php${version}-xml") ;;
+      *) packages+=("php${version}-${extension}") ;;
+    esac
+  done
+
+  if sudo -n true 2>/dev/null; then
+    sudo apt-get install -y --no-install-recommends "${packages[@]}" >/dev/null
+  else
+    echo "devbox-setup: missing PHP extensions (${missing[*]}); ask for: ${packages[*]}" >&2
+    exit 1
+  fi
+fi
+
+[ -f vendor/autoload.php ] || composer install --no-interaction --quiet
+
+gh auth status >/dev/null 2>&1 || { echo "devbox-setup: gh is not signed in" >&2; exit 1; }
+
+[ -f .claude/settings.local.json ] \
+  || echo "devbox-setup: .claude/settings.local.json is missing; GitHub writes will prompt" >&2
+
+echo "devbox-setup: ready (PHP ${version})"

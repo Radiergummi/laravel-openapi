@@ -104,6 +104,37 @@ class FindReturnFixtureController
         return Article::find($id);
     }
 
+    public function twoLookupReturns(string $id, bool $legacy): mixed
+    {
+        if ($legacy) {
+            return Article::find($id);
+        }
+
+        return User::find($id);
+    }
+
+    public function cacheFastPath(string $id, bool $cached): mixed
+    {
+        if ($cached) {
+            return ['cached' => true];
+        }
+
+        return User::find($id);
+    }
+
+    public function closureWithNestedLookup(string $id, bool $legacy): mixed
+    {
+        if ($legacy) {
+            $loader = static function (): mixed {
+                return Article::find(1);
+            };
+
+            return $loader();
+        }
+
+        return User::find($id);
+    }
+
     public function ternary(string $id, bool $flag): mixed
     {
         return $flag ? User::find($id) : null;
@@ -112,6 +143,130 @@ class FindReturnFixtureController
     public function arrayWrapped(string $id): mixed
     {
         return [User::find($id)];
+    }
+
+    public function findPastTenStatements(string $id): mixed
+    {
+        $s1 = 1;
+        $s2 = 2;
+        $s3 = 3;
+        $s4 = 4;
+        $s5 = 5;
+        $s6 = 6;
+        $s7 = 7;
+        $s8 = 8;
+        $s9 = 9;
+        $s10 = 10;
+        $s11 = 11;
+        $s12 = 12;
+
+        return User::find($id);
+    }
+
+    public function findBeyondBackstop(string $id): mixed
+    {
+        $s1 = 1;
+        $s2 = 2;
+        $s3 = 3;
+        $s4 = 4;
+        $s5 = 5;
+        $s6 = 6;
+        $s7 = 7;
+        $s8 = 8;
+        $s9 = 9;
+        $s10 = 10;
+        $s11 = 11;
+        $s12 = 12;
+        $s13 = 13;
+        $s14 = 14;
+        $s15 = 15;
+        $s16 = 16;
+        $s17 = 17;
+        $s18 = 18;
+        $s19 = 19;
+        $s20 = 20;
+        $s21 = 21;
+        $s22 = 22;
+        $s23 = 23;
+        $s24 = 24;
+        $s25 = 25;
+        $s26 = 26;
+        $s27 = 27;
+        $s28 = 28;
+        $s29 = 29;
+        $s30 = 30;
+        $s31 = 31;
+        $s32 = 32;
+        $s33 = 33;
+        $s34 = 34;
+        $s35 = 35;
+        $s36 = 36;
+        $s37 = 37;
+        $s38 = 38;
+        $s39 = 39;
+        $s40 = 40;
+        $s41 = 41;
+        $s42 = 42;
+        $s43 = 43;
+        $s44 = 44;
+        $s45 = 45;
+        $s46 = 46;
+        $s47 = 47;
+        $s48 = 48;
+        $s49 = 49;
+        $s50 = 50;
+        $s51 = 51;
+        $s52 = 52;
+        $s53 = 53;
+        $s54 = 54;
+        $s55 = 55;
+        $s56 = 56;
+        $s57 = 57;
+        $s58 = 58;
+        $s59 = 59;
+        $s60 = 60;
+        $s61 = 61;
+        $s62 = 62;
+        $s63 = 63;
+        $s64 = 64;
+        $s65 = 65;
+        $s66 = 66;
+        $s67 = 67;
+        $s68 = 68;
+        $s69 = 69;
+        $s70 = 70;
+        $s71 = 71;
+        $s72 = 72;
+        $s73 = 73;
+        $s74 = 74;
+        $s75 = 75;
+        $s76 = 76;
+        $s77 = 77;
+        $s78 = 78;
+        $s79 = 79;
+        $s80 = 80;
+        $s81 = 81;
+        $s82 = 82;
+        $s83 = 83;
+        $s84 = 84;
+        $s85 = 85;
+        $s86 = 86;
+        $s87 = 87;
+        $s88 = 88;
+        $s89 = 89;
+        $s90 = 90;
+        $s91 = 91;
+        $s92 = 92;
+        $s93 = 93;
+        $s94 = 94;
+        $s95 = 95;
+        $s96 = 96;
+        $s97 = 97;
+        $s98 = 98;
+        $s99 = 99;
+        $s100 = 100;
+
+        return User::find($id);
     }
 }
 
@@ -187,7 +342,7 @@ function findReturnRef(OA\Response $response): string
 // region Matched shapes
 
 it('resolves a returned find() to a 200 model $ref', function (): void {
-    $response = findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('find'));
+    $response = primaryResponseAnnotation(findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('find')));
 
     expect($response)->not->toBeNull()
         ->and($response->response)->toBe('200')
@@ -196,14 +351,57 @@ it('resolves a returned find() to a 200 model $ref', function (): void {
 });
 
 it('resolves a returned findOrFail() to a 200 model $ref', function (): void {
-    $response = findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('findOrFail'));
+    $response = primaryResponseAnnotation(findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('findOrFail')));
 
     expect($response)->not->toBeNull()
         ->and(findReturnRef($response))->toContain('User');
 });
 
 it('resolves a returned firstOrFail() to a 200 model $ref', function (): void {
-    $response = findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('firstOrFail'));
+    $response = primaryResponseAnnotation(findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('firstOrFail')));
+
+    expect($response)->not->toBeNull()
+        ->and(findReturnRef($response))->toContain('User');
+});
+
+it('resolves a returned find() past the first ten statements', function (): void {
+    $response = primaryResponseAnnotation(
+        findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('findPastTenStatements')),
+    );
+
+    expect($response)->not->toBeNull()
+        ->and(findReturnRef($response))->toContain('User');
+});
+
+it('refuses a returned find() past the hundred-statement backstop', function (): void {
+    expect(findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('findBeyondBackstop')))->toBeNull();
+});
+
+// endregion
+
+// region Ambiguous multiple lookups
+
+it('refuses a method with more than one directly-returned lookup', function (): void {
+    $logger = findReturnRecordingLogger();
+
+    expect(findReturnResolver($logger)->resolvePrimaryResponse(findReturnDescriptor('twoLookupReturns')))->toBeNull()
+        ->and($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['level'])->toBe('notice');
+});
+
+it('resolves a single lookup coexisting with a non-lookup fast-path return', function (): void {
+    $response = primaryResponseAnnotation(
+        findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('cacheFastPath')),
+    );
+
+    expect($response)->not->toBeNull()
+        ->and(findReturnRef($response))->toContain('User');
+});
+
+it('counts only method-level returns, ignoring a lookup inside a nested closure', function (): void {
+    $response = primaryResponseAnnotation(
+        findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('closureWithNestedLookup')),
+    );
 
     expect($response)->not->toBeNull()
         ->and(findReturnRef($response))->toContain('User');
@@ -294,7 +492,7 @@ it('keeps a non-Model class lookup silent (no notice)', function (): void {
 
 it('builds the schema from a real model fixture', function (): void {
     // Article carries metadata, proving the reader actually builds a component (not just a name).
-    $response = findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('article'));
+    $response = primaryResponseAnnotation(findReturnResolver()->resolvePrimaryResponse(findReturnDescriptor('article')));
 
     expect($response)->not->toBeNull()
         ->and(findReturnRef($response))->toContain('Article');

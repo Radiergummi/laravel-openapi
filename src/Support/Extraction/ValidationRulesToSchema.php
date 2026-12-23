@@ -341,9 +341,8 @@ final readonly class ValidationRulesToSchema
             return null;
         }
 
-        $reflection = new ReflectionObject($rule);
-
         try {
+            $reflection = new ReflectionObject($rule);
             $enumClass = $reflection->getProperty('type')->getValue($rule);
 
             // only()/except() narrow the rule to a subset of cases, not the full shared component.

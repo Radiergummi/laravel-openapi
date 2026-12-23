@@ -53,6 +53,7 @@ it('registers the openapi Artisan commands', function (): void {
         ->toHaveKey('openapi:clear')
         ->toHaveKey('openapi:why')
         ->toHaveKey('openapi:diff:config')
+        ->toHaveKey('openapi:explain')
         ->and($all['openapi:generate'])->toBeInstanceOf(GenerateCommand::class)
         ->and($all['openapi:lint'])->toBeInstanceOf(LintCommand::class)
         ->and($all['openapi:clear'])->toBeInstanceOf(ClearCommand::class)

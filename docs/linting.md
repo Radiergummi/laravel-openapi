@@ -426,8 +426,8 @@ Meta-rules enforce directive hygiene:
 The attribute can target controllers, controller methods, and the payload classes a plugin
 teaches Core about. Class-level placements on a **controller** suppress operation-level findings
 (`operation.*`, `response.*`, etc.) for that controller's routes. Class-level placements on a
-**payload class** (FormRequest, Spatie Data, JsonResource) suppress findings on every property
-of the component schema that class produces.
+**payload class** (FormRequest, Spatie Data, JsonResource) suppress findings on the component
+schema that class produces (`schema.*`, `component.*`) and on every property of it.
 
 | Scope    | Controller | Controller method | FormRequest | Spatie `Data` | `JsonResource` |
 |----------|------------|-------------------|-------------|---------------|----------------|
@@ -537,6 +537,7 @@ visibility).
 | `openapi.response.duplicateStatus` | Two `#[Response]` attributes with the same status on one operation. | `response.duplicate-status` |
 | `openapi.responseHeader.duplicate` | Two `#[ResponseHeader]` attributes with the same name/status. | — |
 | `openapi.response.refAndSchema` | `#[Response]` sets both `ref` and `schema` (schema wins; `ref` is silently dropped). | — |
+| `openapi.response.contentlessStatusHasBody` | `#[Response]` sets `ref` or `schema` on a status that forbids content (204, 205, 304; literal or constant statuses only). The body is left out of the document. | `response.contentless-status-has-body` |
 | `openapi.field.rangeOrdering` | Field attribute has `min* > max*` for `minimum`/`maximum`, `minLength`/`maxLength`, or `minItems`/`maxItems` (literal numerics only). | — |
 | `openapi.queryParam.requiredWithDefault` | `#[QueryParam(required: true, default: …)]` — a default makes the parameter implicitly optional, contradicting `required: true`. | — |
 | `openapi.requestField.nameRequiredOnMethod` | `#[RequestField]` on a method or function omits `name:` — the name cannot be derived from a method target, so the field is silently dropped at generation time. | — |
@@ -563,6 +564,16 @@ SpatieData, ApiResources, Fractal, QueryBuilder, SwaggerPhp). `openapi:lint
 --list` is the live source — a plugin's rules are only active when that plugin
 is enabled.
 
+> **`operation.response-type-abstract` and the `->toResource()` caveat.** This rule
+> fires when an action's primary response derives from an abstract or framework
+> API-Resource base (`JsonResource` and friends) rather than a concrete subclass, so
+> the generated schema is empty. The fix is to narrow the return type to the concrete
+> resource. That is not always possible: Laravel types
+> `Model::toResource(): JsonResource`, so an action returning `$model->toResource()`
+> cannot narrow its declared return type without PHPStan errors. The library resolves
+> those cases itself by reading the receiver, so they should not surface here; where one
+> does, treat the finding as informational rather than a required narrowing.
+
 <!-- BEGIN: lint-rule-catalog -->
 | Rule ID | Level | Description |
 |---|---|---|
@@ -584,6 +595,7 @@ is enabled.
 | `response.duplicate-status` | 0 | Two responses on the same operation share the same status code. |
 | `response.ref-unresolvable` | 0 | #[Response(ref:)] points to a class no registered schema resolver can resolve; the response is emitted without a body schema. |
 | `schema.enum-type-mismatch` | 0 | Schema enum contains values that don't match the declared type. |
+| `schema.keyword-array-empty` | 0 | A schema declares type, oneOf, anyOf or allOf as an empty array, which is not valid JSON Schema. |
 | `schema.required-without-property` | 0 | required names a field not in properties. |
 | `security.scheme-undefined` | 0 | Operation references a security scheme not declared at the document level. |
 | `server.invalid-url` | 0 | A servers[].url is malformed. |
@@ -616,6 +628,7 @@ is enabled.
 | `resource.fields-undeclared` | 1 | An API Resource used as a response declares no #[ResourceField] attributes — and the generator cannot infer its shape either (no readable single-`return [...]` `toArray()` literal yielding fields, no wrapped `@mixin`/`@extends` model to fall back to), so the response schema is genuinely empty. Skipped when the resolved resource class is the abstract `Illuminate\Http\Resources\Json\JsonResource` base or any abstract subclass — that case is handled by `resource.response-empty` instead, and the collection "no concrete resource class" signal by `resource.response-ambiguous`. |
 | `resource.response-ambiguous` | 1 | A resource collection response names no item class — neither a #[ResponseResource] attribute, nor the collection's `#[Collects]`/`$collects` declaration, nor the return expression resolves one. |
 | `resource.response-empty` | 1 | A resource response resolves to the base `Illuminate\Http\Resources\Json\JsonResource` or an abstract subclass with no inferable shape (no readable `toArray()` literal, no wrapped model), so it ships an empty `{data: {}}` envelope. The base/abstract complement of `resource.fields-undeclared` (concrete-but-empty) and `resource.response-ambiguous` (collection with no item class). |
+| `response.contentless-status-has-body` | 1 | A response declares a body on a status that forbids content (204/205/304). An authored #[Response] is emitted without it. |
 | `response.no-error` | 1 | Operation has no error responses (4xx/5xx). |
 | `schema.allof-type-conflict` | 1 | allOf members declare conflicting type values. |
 | `schema.enum-empty` | 1 | A schema declares an empty enum (enum: []) and is unsatisfiable. |
@@ -633,6 +646,7 @@ is enabled.
 | `header.description-missing` | 2 | Response header has no description. |
 | `info.description-missing` | 2 | The document info.description is empty. |
 | `operation.description-missing` | 2 | Operation has no description (beyond the summary). |
+| `operation.response-type-abstract` | 2 | The primary response refs an abstract or framework resource base (e.g. JsonResource); narrow the return type to the concrete resource subclass to get a schema. |
 | `parameter.description-missing` | 2 | Parameter has no description. |
 | `query-builder.params-undeclared` | 2 | A method injects a QueryBuilder but declares no allowed filter/sort/include attributes. (QueryBuilder plugin.) |
 | `request-body.description-missing` | 2 | requestBody has no description. |
@@ -640,7 +654,7 @@ is enabled.
 | `request.empty` | 2 | POST/PUT/PATCH action has no resolvable request-body schema. Add a Data class or FormRequest. |
 | `errors.resolver-failed` | 2 | A registered `ErrorResponseResolver` threw while building an error response; the extractor caught the throw and the chain continued, but the offending resolver should be fixed. |
 | `resource.field-type-missing` | 2 | A #[ResourceField] is declared without a resolvable type. |
-| `response.no-success` | 2 | Operation has no 2xx response. |
+| `response.no-success` | 2 | Operation documents only failure: no 2xx response, and no redirect or default response documenting the outcome another way. |
 | `response.success-empty-body` | 2 | A 2xx response (other than 204/205/304) declares no body schema. Likely a void-return controller. |
 | `response.redirect-without-location` | 2 | 3xx response has no Location header. |
 | `rule.invalid-enum-value` | 2 | A SelfDocumentingRule returned a non-scalar enum value; the entry was dropped. (Core plugin.) |

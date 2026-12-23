@@ -10,6 +10,7 @@ use Radiergummi\OpenApi\Extensions\OpenApiExtensions;
 use Radiergummi\OpenApi\Generator\GenerationContext;
 use Radiergummi\OpenApi\Registry\OpenApiRegistry;
 use Radiergummi\OpenApi\Support\Generator\SpecPipeline;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use stdClass;
 
@@ -41,7 +42,11 @@ it('runs registered stages in registration order', function (): void {
     app()->bind(StageB::class, fn() => $make('b'));
     app()->bind(StageC::class, fn() => $make('c'));
 
-    $pipeline = new SpecPipeline(registry: $registry, container: app());
+    $pipeline = new SpecPipeline(
+        registry: $registry,
+        container: app(),
+        sourceMap: new SourceMapRecorder(),
+    );
 
     $spec = app(SpecRegistry::class)->default();
     $pipeline->run($spec, 'testing');

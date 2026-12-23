@@ -14,12 +14,14 @@ use Illuminate\Database\Eloquent\Casts\AsStringable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use OpenApi\Annotations as OA;
+use OpenApi\Generator;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PropertyTagValueNode;
 use PHPStan\PhpDocParser\Ast\Type\IdentifierTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
+use Radiergummi\OpenApi\Support\Generator\NullableSchema;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use Radiergummi\OpenApi\Support\Types\TypeNodeResolver;
@@ -30,8 +32,11 @@ use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 
+use function array_any;
 use function array_diff;
 use function array_filter;
+use function array_intersect;
+use function array_is_list;
 use function array_key_exists;
 use function array_keys;
 use function array_merge;
@@ -39,9 +44,13 @@ use function array_unique;
 use function array_values;
 use function class_exists;
 use function enum_exists;
+use function explode;
 use function in_array;
 use function is_a;
 use function is_array;
+use function is_bool;
+use function is_float;
+use function is_int;
 use function is_string;
 use function ltrim;
 use function Radiergummi\OpenApi\copy_schema_fields;
@@ -64,6 +73,57 @@ use function ucwords;
 #[Scoped]
 final class EloquentModelToSchema
 {
+    /**
+     * Keywords that constrain a single JSON Schema type class, mapped to the type members they can
+     * apply to. A keyword outside its class is inert, so it is dropped rather than emitted.
+     *
+     * @var array<string, list<string>>
+     */
+    private const array TYPE_SCOPED_KEYWORDS = [
+        'minimum' => ['integer', 'number'],
+        'maximum' => ['integer', 'number'],
+        'exclusiveMinimum' => ['integer', 'number'],
+        'exclusiveMaximum' => ['integer', 'number'],
+        'multipleOf' => ['integer', 'number'],
+        'minLength' => ['string'],
+        'maxLength' => ['string'],
+        'pattern' => ['string'],
+        'minItems' => ['array'],
+        'maxItems' => ['array'],
+        'uniqueItems' => ['array'],
+    ];
+
+    /**
+     * The formats this class can emit, mapped to the type members each is defined for. Unlike the
+     * keywords above, `format` is scoped per format rather than per type class, so it needs its own
+     * table.
+     *
+     * A format absent from this table is kept, never pruned: it is a custom or newly registered
+     * format whose applicable types are unknown here, and pruning on unrecognised would delete
+     * authored information. A new `format` producer therefore adds its row here.
+     *
+     * Every row is string-only today. Should a numeric format ever be added, it must list
+     * `['integer', 'number']` rather than the `number` the OpenAPI format registry spells: JSON
+     * Schema's `integer` is a subset of `number` but a distinct type name, so a literal
+     * transcription would prune the legitimate `{type: integer, format: int64}`.
+     *
+     * @var array<string, list<string>>
+     */
+    private const array FORMAT_TYPES = [
+        'uuid' => ['string'],
+        'ip' => ['string'],
+        'date' => ['string'],
+        'date-time' => ['string'],
+    ];
+
+    /**
+     * Discarded-keyword warnings already emitted, keyed `Model::property.keyword`. propertyFor() is
+     * not memoized, so a model reached from many routes would otherwise repeat the same warning.
+     *
+     * @var array<string, true>
+     */
+    private array $reportedKeywordConflicts = [];
+
     /**
      * Per-model metadata memo; null marks a non-instantiable model (warned once).
      *
@@ -128,6 +188,7 @@ final class EloquentModelToSchema
             $this->migrationColumnsFor($metadata['table'])[$propertyName] ?? null,
             $metadata['attributes'],
         );
+        $this->dropInapplicableKeywords($modelClass, $property);
 
         return $property;
     }
@@ -338,6 +399,26 @@ final class EloquentModelToSchema
     }
 
     /**
+     * Documents a `date` / `immutable_date` cast by what a stock model puts on the wire.
+     *
+     * Both serialise through `serializeDate()`, which emits a full timestamp by default, so the
+     * bare cast is a `date-time`. Only an explicit `:Y-m-d` format is a calendar date; any other
+     * format is an authored string shape no standard format describes.
+     *
+     * @return array{type: 'string', format?: 'date'|'date-time'}
+     */
+    private function dateCastDefinition(string $cast): array
+    {
+        $format = explode(':', $cast, limit: 2)[1] ?? null;
+
+        return match ($format) {
+            null => ['type' => 'string', 'format' => 'date-time'],
+            'Y-m-d' => ['type' => 'string', 'format' => 'date'],
+            default => ['type' => 'string'],
+        };
+    }
+
+    /**
      * Converts an OA\Schema into a named OA\Property by copying every defined JSON-Schema field.
      */
     private function propertyFromSchema(string $name, OA\Schema $schema): OA\Property
@@ -382,9 +463,9 @@ final class EloquentModelToSchema
             'decimal',
             'hashed',
             'encrypted' => ['type' => 'string'],
-            'date' => ['type' => 'string', 'format' => 'date'],
+            'date',
+            'immutable_date' => $this->dateCastDefinition($cast),
             'datetime',
-            'immutable_date',
             'immutable_datetime',
             'timestamp',
             'custom_datetime' => ['type' => 'string', 'format' => 'date-time'],
@@ -574,8 +655,8 @@ final class EloquentModelToSchema
     /**
      * Enriches a property with migration-declared signals, but only where the cast / `@property` /
      * attribute left the field undefined. The migration is authored and never-wrong, yet ranks below
-     * those richer sources, so every write is guarded by `is_undefined`. Nullability only relaxes a
-     * scalar type to include `null`; it never touches the `required` derivation.
+     * those richer sources, so every write is guarded by `is_undefined`. Nullability only makes the
+     * property admit `null`; it never touches the `required` derivation.
      *
      * The model's static `$attributes` is the lowest-precedence `default` source: it fills only where
      * the cast / `@property` / attribute and the migration `->default()` all left `default` undefined.
@@ -587,7 +668,12 @@ final class EloquentModelToSchema
         // A `$ref` property (a relation or enum cast) takes only a description sibling in OAS 3.1;
         // type-shaping keywords next to a `$ref` would be ignored or invalid, so apply none of them.
         // A `default` sibling is likewise dropped, so the $attributes fill is skipped here too.
-        if (is_defined($property->ref)) {
+        //
+        // A composed property gets the same treatment. Its constraints live in the branches (a
+        // nullable `$ref` or structured tag arrives already split into a `oneOf`), so a keyword
+        // written here would have to hold in addition to a branch: a json column's `object` type
+        // beside a list branch matches nothing. The raw column default describes no branch either.
+        if (is_defined($property->ref) || $this->isComposed($property)) {
             if ($column?->description !== null && is_undefined($property->description)) {
                 $property->description = $column->description;
             }
@@ -643,6 +729,16 @@ final class EloquentModelToSchema
     }
 
     /**
+     * Reports whether a property is expressed through `oneOf`, `anyOf` or `allOf` branches.
+     */
+    private function isComposed(OA\Property $property): bool
+    {
+        return is_defined($property->oneOf)
+            || is_defined($property->anyOf)
+            || is_defined($property->allOf);
+    }
+
+    /**
      * Fills a property's `default` from the model's static `$attributes` entry for its column, but
      * only when no higher-precedence source already set it. `array_key_exists` (not `isset`) honours
      * an explicit `'column' => null` default, distinguishing it from an absent entry.
@@ -659,15 +755,21 @@ final class EloquentModelToSchema
     }
 
     /**
-     * Widens a property's scalar type to admit null (`string` → `['string', 'null']`), the OAS 3.1
-     * nullable idiom. A property with no resolved type or an already-nullable union is left alone.
+     * Makes a property admit null, the OAS 3.1 way. A resolved type is widened in place (`string` →
+     * `['string', 'null']`), and an already-nullable union is left alone.
+     *
+     * A property with no resolved type goes through the shared nullability rule instead. That
+     * leaves it untouched unless it carries a keyword that rejects null, which for a migration
+     * column means the members of an `enum()`: those are split into a `oneOf` beside a null branch.
      */
     private function relaxToNullable(OA\Property $property): void
     {
         $type = $property->type;
 
-        // No resolved type to widen (the undefined sentinel is itself a string, so guard it first).
+        // The undefined sentinel is itself a string, so guard it first.
         if (is_undefined($type)) {
+            NullableSchema::applyTo($property);
+
             return;
         }
 
@@ -685,8 +787,194 @@ final class EloquentModelToSchema
     }
 
     /**
+     * Removes keywords the resolved type cannot apply to, once every source has contributed. A cast
+     * or `@property` tag that disagrees with the migration otherwise leaves an inert pairing behind,
+     * such as an `increments()` column's `minimum: 0` on a property a tag typed as a string.
+     *
+     * A union keeps a keyword as long as one member of that keyword's class remains, so
+     * `['string', 'null']` keeps `maxLength` and `['integer', 'string']` keeps both families.
+     *
+     * `format` and `enum` are checked separately afterwards. Neither is scoped to a type class:
+     * `format` is defined per format, and `enum` is a value-level constraint whose applicability
+     * depends on its members' own types.
+     *
+     * Only the outer node is read, which is complete solely because a typed property is split
+     * before the migration writes, and those skip a property that is already split: no migration
+     * keyword ever sits inside a typed branch. Move that split downstream of them and a split
+     * property would carry an inapplicable keyword inside its branch, where this pass cannot see
+     * it. The one split that does run after the writes is a nullable column with no resolved
+     * type, and a branch without a type has no keyword that is inapplicable to it.
+     *
+     * @param class-string<Model> $modelClass
+     */
+    private function dropInapplicableKeywords(string $modelClass, OA\Property $property): void
+    {
+        $type = $property->type;
+
+        // Without a resolved type every keyword still constrains whatever instance arrives, so none
+        // is inert (the undefined sentinel is itself a string, so guard it first).
+        if (is_undefined($type)) {
+            return;
+        }
+
+        $members = array_values(is_array($type) ? $type : [$type]);
+
+        foreach (self::TYPE_SCOPED_KEYWORDS as $keyword => $applicableTypes) {
+            if (
+                is_undefined($property->{$keyword})
+                || array_intersect($applicableTypes, $members) !== []
+            ) {
+                continue;
+            }
+
+            $this->discardKeyword($modelClass, $property, $keyword, $members);
+        }
+
+        $this->dropInapplicableFormat($modelClass, $property, $members);
+        $this->dropInapplicableEnum($modelClass, $property, $members);
+        $this->admitNullInEnum($property, $members);
+    }
+
+    /**
+     * Names null in an `enum` kept beside a type that admits null.
+     *
+     * The type and the members come from different sources (a tag or a nullable column on one
+     * side, the column's `enum()` list on the other), and the list is closed: left as it is, it
+     * would go on rejecting the null the type has just allowed.
+     *
+     * @param list<string> $members
+     */
+    private function admitNullInEnum(OA\Property $property, array $members): void
+    {
+        // On a type that already admits null the shared rule does nothing except this repair.
+        if (in_array('null', $members, strict: true)) {
+            NullableSchema::applyTo($property);
+        }
+    }
+
+    /**
+     * Removes a `format` none of the resolved type members is defined for.
+     *
+     * A mismatched `format` is inert to validators (JSON Schema leaves an out-of-set instance type
+     * to pass) but client generators do read it, so an integer property left carrying `date` makes
+     * them emit a date accessor over an integer.
+     *
+     * @param class-string<Model> $modelClass
+     * @param list<string>        $members
+     */
+    private function dropInapplicableFormat(string $modelClass, OA\Property $property, array $members): void
+    {
+        $format = $property->format;
+
+        if (is_undefined($format) || !is_string($format)) {
+            return;
+        }
+
+        $applicableTypes = self::FORMAT_TYPES[$format] ?? null;
+
+        if ($applicableTypes === null || array_intersect($applicableTypes, $members) !== []) {
+            return;
+        }
+
+        $this->discardKeyword($modelClass, $property, 'format', $members);
+    }
+
+    /**
+     * Removes an `enum` no member of which could ever match the resolved type.
+     *
+     * The serious half of the disagreement: `enum` is checked against the instance value whatever
+     * the `type` says, so `{type: integer, enum: ['draft', 'published']}` matches nothing at all,
+     * an integer failing the `enum` and a string failing the `type`.
+     *
+     * One compatible member is enough to keep the whole `enum`, since it still narrows the instance
+     * meaningfully. Filtering individual members out of a mixed set is deliberately not done here.
+     *
+     * @param class-string<Model> $modelClass
+     * @param list<string>        $members
+     */
+    private function dropInapplicableEnum(string $modelClass, OA\Property $property, array $members): void
+    {
+        $enum = $property->enum;
+
+        // An empty enum (a caseless backed enum cast produces one) carries no member that could
+        // contradict the type, so pruning it here would report a model/migration disagreement that
+        // does not exist. Whether such a schema should be emitted at all is the producer's question.
+        if (is_undefined($enum) || !is_array($enum) || $enum === []) {
+            return;
+        }
+
+        $matches = fn(mixed $member): bool => $this->enumMemberMatches($member, $members);
+
+        if (!array_any($enum, $matches)) {
+            $this->discardKeyword($modelClass, $property, 'enum', $members);
+        }
+    }
+
+    /**
+     * Reports whether one `enum` member's own JSON Schema type is among the resolved type members.
+     *
+     * An integer member names `number` too, and a float names `integer` too: JSON Schema's
+     * `integer` is a subset of `number`, and it counts a zero-fraction `1.0` as an integer instance.
+     *
+     * @param list<string> $types
+     */
+    private function enumMemberMatches(mixed $member, array $types): bool
+    {
+        $memberTypes = match (true) {
+            is_string($member) => ['string'],
+            is_bool($member) => ['boolean'],
+            is_int($member), is_float($member) => ['integer', 'number'],
+            $member === null => ['null'],
+            is_array($member) => array_is_list($member) ? ['array'] : ['object'],
+
+            // A member type the mapping does not name cannot be judged, so it counts as matching.
+            default => [],
+        };
+
+        return $memberTypes === [] || array_intersect($memberTypes, $types) !== [];
+    }
+
+    /**
+     * Resets one keyword to the undefined sentinel, warning about it once per run. A discard means
+     * the model and its migration genuinely disagree about a column, which the user should hear
+     * rather than have papered over.
+     *
+     * @param class-string<Model> $modelClass
+     * @param list<string>        $members
+     */
+    private function discardKeyword(
+        string $modelClass,
+        OA\Property $property,
+        string $keyword,
+        array $members,
+    ): void {
+        $property->{$keyword} = Generator::UNDEFINED;
+
+        $key = "{$modelClass}::{$property->property}.{$keyword}";
+
+        if (array_key_exists($key, $this->reportedKeywordConflicts)) {
+            return;
+        }
+
+        $this->reportedKeywordConflicts[$key] = true;
+
+        $this->logger->warning(
+            'EloquentModelToSchema: dropped a keyword inapplicable to the resolved type; the model '
+            . 'and its migration disagree on this column',
+            [
+                'model' => $modelClass,
+                'property' => $property->property,
+                'keyword' => $keyword,
+                'type' => $members,
+            ],
+        );
+    }
+
+    /**
      * Related models become a pooled `$ref`; other classes are shaped by JsonSchemaFromType.
      * Supplied as the leaf-class callback to JsonSchemaFromType.
+     *
+     * @param class-string $className
      *
      * @throws ReflectionException
      */
@@ -841,6 +1129,7 @@ final class EloquentModelToSchema
                 $migrationColumns[$property->property] ?? null,
                 $metadata['attributes'],
             );
+            $this->dropInapplicableKeywords($modelClass, $property);
         }
 
         // Server-managed columns (primary key, timestamps, soft-delete) must never be sent by a

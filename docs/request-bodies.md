@@ -248,9 +248,11 @@ array's *structure* (keys, types, required-ness) is preserved.
 When invoking `rules()` *does* throw anyway (a runtime read the stub cannot
 satisfy), the generator falls back to a static read of the method body's rule
 literal — a bare `return [ … ];` or a `$rules = [ … ]; … return $rules;` — through
-the same bounded AST scan used for inline `validate()`. The base literal entries
-are recovered; a conditional `$rules['x'] = …` tweak is ignored, and a genuinely
-dynamic `rules()` with no readable literal still degrades (now with a log note).
+a bounded AST scan of the method body (up to a 100-statement backstop). The base
+literal entries are recovered; a conditional `$rules['x'] = …` tweak is ignored, a
+`$rules` that a `foreach` target or reassignment rebinds after its base literal is
+refused (the base has gone stale), and a genuinely dynamic `rules()` with no
+readable literal still degrades (now with a log note).
 
 The stub values inside `Rule::in([...])`, `Rule::unique(...)->ignore(...)`, and
 similar are opaque placeholders, so the constraint is dropped from the schema —
@@ -341,12 +343,28 @@ constraints:
 | `date_format` with date+time tokens | `format: date-time` |
 | `file` / `image` (string rule) | `type: string, format: binary` + switches body to multipart |
 | `digits:N` | `pattern: '^\d{N}$'` |
-| `nullable` | `nullable: true` |
+| `nullable` | OAS 3.1 nullability (see below) — never the 3.0 `nullable: true` keyword |
 | `Password::min(N)` | `type: string, format: password, minLength: N` |
 | `Password::…->letters()->numbers()` | `description` listing active character-class requirements |
 | `File::types([…])` | `type: string, format: binary`; `description` with allowed types and size bounds |
 | `File::image()` / `ImageFile` | same as `File` plus image dimensions in `description` when `.dimensions(…)` is chained |
 | `Dimensions` (standalone) | `type: string, format: binary`; `description` with all dimension constraints |
+
+### The `nullable` rule
+
+OpenAPI 3.1 dropped the `nullable` keyword, so a `nullable` rule never emits it.
+What it produces depends on what the field's other rules established: a scalar
+type widens (`'name' => ['nullable', 'string']` → `type: [string, 'null']`),
+a structured type or a reference splits into a `oneOf` (`['nullable',
+'array']` → `oneOf: [{type: array}, {type: 'null'}]`), and rules that
+establish no type are left as they are when nothing in them could reject null:
+`['nullable', 'min:1']` stays `{minLength: 1}`, and a bare `['nullable']`
+produces an empty schema, both of which already accept null.
+
+The rule is not specific to validation rules; it shapes nullable schemas
+throughout the document. It is stated in full — including where documentation
+keywords land when a schema splits — under
+[Auto-derivation → Nullable schemas](auto-derivation.md#nullable-schemas).
 
 ### PATCH semantics
 

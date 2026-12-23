@@ -6,7 +6,6 @@ namespace Radiergummi\OpenApi\Support\Generator;
 
 use Deprecated as NativeDeprecated;
 use OpenApi\Annotations as OA;
-use OpenApi\Generator;
 use Radiergummi\OpenApi\Attributes\Deprecated as DeprecatedAttribute;
 use Radiergummi\OpenApi\Attributes\Description as DescriptionAttribute;
 use Radiergummi\OpenApi\Attributes\ExternalDocs as ExternalDocsAttribute;
@@ -20,8 +19,10 @@ use Radiergummi\OpenApi\Attributes\Security as SecurityAttribute;
 use Radiergummi\OpenApi\Attributes\Summary as SummaryAttribute;
 use Radiergummi\OpenApi\Attributes\Tag as TagAttribute;
 use Radiergummi\OpenApi\Contracts\Lint\Severity;
+use Radiergummi\OpenApi\Contracts\Registry\ExplicitStatusSource;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConvention;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConventionResolver;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Contracts\Registry\QueryParameterResolver;
 use Radiergummi\OpenApi\Contracts\Registry\RefSchemaResolver;
@@ -38,6 +39,7 @@ use Radiergummi\OpenApi\Support\Generator\Appliers\ExampleApplier;
 use Radiergummi\OpenApi\Support\Generator\Appliers\LinkApplier;
 use Radiergummi\OpenApi\Support\Generator\Appliers\RequestParameterApplier;
 use Radiergummi\OpenApi\Support\Generator\Appliers\ResponseHeaderApplier;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Provenance\FieldCandidate;
 use Radiergummi\OpenApi\Support\Provenance\FieldProvenance;
@@ -67,7 +69,6 @@ use function in_array;
 use function is_array;
 use function is_string;
 use function Radiergummi\OpenApi\is_defined;
-use function Radiergummi\OpenApi\is_undefined;
 
 /**
  * Builds the property array dispatched onto OA\Get/OA\Post/etc. for one route action.
@@ -76,12 +77,6 @@ use function Radiergummi\OpenApi\is_undefined;
  */
 final readonly class OperationBuilder
 {
-    /**
-     * Transient vendor-extension key: signals the resolver read the status from the body, so the
-     * convention must not overwrite it. Stripped before the response reaches the document.
-     */
-    public const string EXPLICIT_STATUS_EXTENSION = 'laravel-openapi-explicit-status';
-
     private readonly RequestParameterApplier $requestParameterApplier;
 
     private readonly ResponseHeaderApplier $responseHeaderApplier;
@@ -231,19 +226,25 @@ final readonly class OperationBuilder
         $requestBody = $this->applyRequestBodyOverride($action, $requestBody);
         $this->exampleApplier->applyRequestExamples($action, $requestBody);
 
-        $autoPrimaryResponse = null;
+        $autoPrimaryResult = null;
 
         foreach ($this->primaryResponseResolvers as $responseResolver) {
-            $autoPrimaryResponse = $this->faultBoundary->isolate(
+            $autoPrimaryResult = $this->faultBoundary->isolate(
                 $responseResolver::class,
                 $action,
-                fn(): ?OA\Response => $responseResolver->resolvePrimaryResponse($action),
+                fn(): ?PrimaryResponse => $responseResolver->resolvePrimaryResponse($action),
             );
 
-            if ($autoPrimaryResponse !== null) {
+            if ($autoPrimaryResult !== null) {
                 break;
             }
         }
+
+        $autoPrimaryResponse = $autoPrimaryResult?->response;
+        $autoStatusIsExplicit = $autoPrimaryResult?->statusIsExplicit === true;
+        // A resolver claiming the action has no success response (a `never` return): the synthetic
+        // 200 fallback is suppressed and the primary response stays null.
+        $autoSuppressed = $autoPrimaryResult?->suppressed === true;
 
         $resolvedConvention = $this->resolveConvention($action);
         $convention = $resolvedConvention?->convention;
@@ -270,54 +271,70 @@ final readonly class OperationBuilder
             }
         }
 
-        // Strip the transient marker before the response reaches the document.
-        $autoStatusIsExplicit = $this->takeExplicitStatusMarker($autoPrimaryResponse);
-
         $additionalResponses = $filteredAdditional;
 
+        // Suppression is an intentional "no success response", not a missing schema, so it counts as
+        // a produced response and must not raise operation.return-type-missing.
         $this->emitMissingResponseSchemaFinding(
             $action,
-            responseProduced: $primaryOverride !== null || $autoPrimaryResponse !== null,
+            responseProduced: $primaryOverride !== null || $autoPrimaryResponse !== null || $autoSuppressed,
         );
 
+        // Nullable: an explicit 2xx #[Response] still wins over suppression; otherwise a suppressed
+        // auto-result leaves no primary response (and no synthetic 200).
         $primaryResponse = $primaryOverride
             ?? $autoPrimaryResponse
-            ?? new OA\Response(['response' => '200', 'description' => 'OK']);
+            ?? ($autoSuppressed ? null : new OA\Response(['response' => '200', 'description' => 'OK']));
 
-        // A 204 forbids a body; a content-bearing body-scanned response is stronger evidence of the
-        // real status, so it keeps its 200 + schema instead of being discarded for a bogus 204.
-        $conventionSuppressedByBody = $convention?->successStatusCode === 204
-            && $autoPrimaryResponse !== null
-            && is_array($autoPrimaryResponse->content)
-            && $autoPrimaryResponse->content !== [];
+        // The whole status-resolution region reads $primaryResponse->response, so it is skipped
+        // entirely when suppressed (a `never` action has no primary response to carry a status or
+        // record its provenance); the null $statusProvenance is dropped by array_filter below.
+        $statusProvenance = null;
 
-        // Apply convention status unless an explicit #[Response(2xx)] or body-scanned status claimed
-        // it, or a 204 convention is yielding to a content-bearing body.
-        if (
-            $primaryOverride === null
-            && !$autoStatusIsExplicit
-            && $convention?->successStatusCode !== null
-            && !$conventionSuppressedByBody
-        ) {
-            $primaryResponse = $this->applyConventionStatus($primaryResponse, $convention->successStatusCode);
+        if ($primaryResponse !== null) {
+            // A 204 forbids a body; a content-bearing body-scanned response is stronger evidence of
+            // the real status, so it keeps its 200 + schema instead of being discarded for a bogus 204.
+            $conventionSuppressedByBody = $convention?->successStatusCode === 204
+                && $autoPrimaryResponse !== null
+                && is_array($autoPrimaryResponse->content)
+                && $autoPrimaryResponse->content !== [];
+
+            // Apply convention status unless an explicit #[Response(2xx)] or body-scanned status
+            // claimed it, or a 204 convention is yielding to a content-bearing body.
+            if (
+                $primaryOverride === null
+                && !$autoStatusIsExplicit
+                && $convention?->successStatusCode !== null
+                && !$conventionSuppressedByBody
+            ) {
+                $primaryResponse = $this->applyConventionStatus($primaryResponse, $convention->successStatusCode);
+            }
+
+            $statusProvenance = $this->statusProvenance(
+                (string) $primaryResponse->response,
+                $primaryOverride !== null,
+                $autoStatusIsExplicit ? $autoPrimaryResult?->statusSource : null,
+                $conventionSuppressedByBody,
+                $resolvedConvention,
+                $action,
+            );
         }
 
-        $statusProvenance = $this->statusProvenance(
-            (string) $primaryResponse->response,
-            $primaryOverride !== null,
-            $autoStatusIsExplicit,
-            $conventionSuppressedByBody,
-            $resolvedConvention,
-            $action,
-        );
-
         // Primary 2xx first; ErrorResponseInferenceStage appends errors later, skipping statuses already declared.
-        $responses = [$primaryResponse, ...$additionalResponses];
+        // A suppressed primary contributes the catch-all `default` instead: an operation must document
+        // at least one response, and `default` is the honest encoding of an action that never succeeds.
+        $responses = $primaryResponse !== null
+            ? [$primaryResponse, ...$additionalResponses]
+            : [$this->suppressedResponse(), ...$additionalResponses];
         $this->exampleApplier->applyResponseExamples($action, $responses);
-        $this->exampleApplier->applyResponseExampleFiles($action, $responses, $primaryResponse);
         $this->responseHeaderApplier->applyAuthored($action, $responses);
-        $this->responseHeaderApplier->applyConventional($action, $responses, $primaryResponse);
-        $this->linkApplier->apply($action, $primaryResponse);
+
+        // The remaining appliers key off the primary response; nothing to apply when suppressed.
+        if ($primaryResponse !== null) {
+            $this->exampleApplier->applyResponseExampleFiles($action, $responses, $primaryResponse);
+            $this->responseHeaderApplier->applyConventional($action, $responses, $primaryResponse);
+            $this->linkApplier->apply($action, $primaryResponse);
+        }
 
         [$summary, $summaryProvenance] = $this->resolveSummary($action, $resolvedConvention);
         [$description, $descriptionProvenance] = $this->resolveDescription($action);
@@ -371,6 +388,20 @@ final readonly class OperationBuilder
             externalDocs: $externalDocs,
             provenance: $provenance,
         );
+    }
+
+    /**
+     * The catch-all response documenting an action whose primary response was suppressed.
+     *
+     * Declaring `default` states that the outcome space is deliberate rather than underspecified,
+     * which is why `response.no-success` stays silent on such an operation.
+     */
+    private function suppressedResponse(): OA\Response
+    {
+        return new OA\Response([
+            'response' => 'default',
+            'description' => 'The action never returns a successful response.',
+        ]);
     }
 
     /**
@@ -720,6 +751,12 @@ final readonly class OperationBuilder
             'description' => $attribute->description,
         ];
 
+        // An authored body cannot ride on a status that forbids content. It is left out rather
+        // than emitted, and the `response.contentless-status-has-body` lint rule reports it.
+        if (HttpStatus::forbidsContent($attribute->status)) {
+            return new OA\Response($props);
+        }
+
         $mediaType = $attribute->mediaType ?? MediaType::Json;
 
         // Inline schema wins over $ref when both are supplied.
@@ -828,26 +865,6 @@ final readonly class OperationBuilder
         return new OA\ExternalDocumentation($props);
     }
 
-    /**
-     * Reads and strips the transient {@see self::EXPLICIT_STATUS_EXTENSION} vendor extension.
-     */
-    private function takeExplicitStatusMarker(?OA\Response $response): bool
-    {
-        if ($response === null || is_undefined($response->x) || !is_array($response->x)) {
-            return false;
-        }
-
-        $explicit = ($response->x[self::EXPLICIT_STATUS_EXTENSION] ?? null) === true;
-
-        unset($response->x[self::EXPLICIT_STATUS_EXTENSION]);
-
-        if ($response->x === []) {
-            $response->x = Generator::UNDEFINED; // @phpstan-ignore assign.propertyType (swagger-php clears via the UNDEFINED sentinel)
-        }
-
-        return $explicit;
-    }
-
     /** A 204 discards any resolved body. */
     private function applyConventionStatus(OA\Response $response, int $statusCode): OA\Response
     {
@@ -920,26 +937,29 @@ final readonly class OperationBuilder
     }
 
     /**
-     * Provenance for the resolved success status code: explicit `#[Response(2xx)]`, a body-scanned
-     * explicit status, a content-bearing body overriding the conventional 204, the convention, or
+     * Provenance for the resolved success status code: explicit `#[Response(2xx)]`, an explicit
+     * status a resolver read from the action (`$explicitStatusSource`, null when none did), a
+     * content-bearing body overriding the conventional 204, the convention, or
      * the `200` fallback.
      */
     private function statusProvenance(
         string $status,
         bool $hasResponseOverride,
-        bool $bodyScannedExplicit,
+        ?ExplicitStatusSource $explicitStatusSource,
         bool $conventionSuppressedByBody,
         ?ResolvedConvention $convention,
         ActionDescriptor $descriptor,
     ): FieldProvenance {
         // The winning status value is already resolved; exactly one branch decided it, so only that
         // branch's candidate is present. Status records no superseded candidates (matching today's
-        // provenance), which holds because every non-deciding branch is absent — including the
-        // convention candidate when a higher-precedence branch (an explicit #[Response], a
-        // body-scanned status, or a content-bearing body suppressing a 204) already won, and the
-        // `default` fallback. A richer superseded record for status belongs to #484, not this
-        // byte-identical PR.
-        $higherBranchWon = $hasResponseOverride || $bodyScannedExplicit || $conventionSuppressedByBody;
+        // provenance), which holds because every non-deciding branch is absent, including the
+        // convention candidate when a higher-precedence branch (an explicit #[Response], an
+        // explicit status a resolver read, or a content-bearing body suppressing a 204) already
+        // won, and the `default` fallback. A richer superseded record for status belongs to #484,
+        // not this byte-identical PR.
+        $higherBranchWon = $hasResponseOverride
+            || $explicitStatusSource !== null
+            || $conventionSuppressedByBody;
         $conventional = !$higherBranchWon && $convention?->convention->successStatusCode !== null;
         $default = !$higherBranchWon && !$conventional;
 
@@ -947,9 +967,19 @@ final readonly class OperationBuilder
             $hasResponseOverride
                 ? FieldCandidate::present($status, '#[Response] (method)', 'author override')
                 : FieldCandidate::absent('#[Response] (method)', 'no 2xx response attribute'),
-            $bodyScannedExplicit
-                ? FieldCandidate::present($status, 'response body', 'explicit status in handler body')
-                : FieldCandidate::absent('response body', 'no explicit body status'),
+            match ($explicitStatusSource) {
+                ExplicitStatusSource::HandlerBody => FieldCandidate::present(
+                    $status,
+                    'response body',
+                    'explicit status in handler body',
+                ),
+                ExplicitStatusSource::DeclaredReturnType => FieldCandidate::present(
+                    $status,
+                    'return type',
+                    'status constrained by the declared return type',
+                ),
+                null => FieldCandidate::absent('response body', 'no explicit status'),
+            },
             $conventionSuppressedByBody
                 ? FieldCandidate::present(
                     $status,

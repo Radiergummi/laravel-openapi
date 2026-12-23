@@ -15,6 +15,7 @@ use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\Return_;
 use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
 use Radiergummi\OpenApi\Support\MethodBody\ReturnExpressionResolver;
+use Radiergummi\OpenApi\Support\MethodBody\ReturnScan;
 use ReflectionMethod;
 use Spatie\LaravelData\Data;
 
@@ -27,19 +28,17 @@ use function is_a;
  * Recovers the concrete Spatie {@see Data} class an action returns when its signature names only a
  * generic container (`Collection`, `array`, …). Consulted by `DataResponseResolver` as a fallback.
  *
- * Bounded scan of the first {@see self::STATEMENT_LIMIT} statements: one unconditional return (or
- * the variable it names, assigned exactly once on the unconditional path and never mutated after),
- * matched against two literal-class shapes — `DataClass::collect(...)` (collection) and
- * `new DataClass(...)` (single). Anything else, or a non-Data class, reads back as null and degrades
- * silently. Memoised per method.
+ * Bounded scan of the method's statements (capped by {@see ReturnScan::STATEMENT_LIMIT}):
+ * one unconditional return (or the variable it names, assigned exactly once on the unconditional
+ * path and never mutated after), matched against two literal-class shapes:
+ * `DataClass::collect(...)` (collection) and `new DataClass(...)` (single). Anything else, or a
+ * non-Data class, reads back as null and degrades silently. Memoised per method.
  *
  * @internal
  */
 #[Scoped]
 final class DataReturnExpressionReader
 {
-    public const int STATEMENT_LIMIT = 10;
-
     /**
      * Memoised per `Class::method`.
      *
@@ -70,7 +69,7 @@ final class DataReturnExpressionReader
 
     private function resolve(ReflectionMethod $method): ?DataReturnTarget
     {
-        $statements = $this->scanner->firstStatements($method, self::STATEMENT_LIMIT);
+        $statements = $this->scanner->firstStatements($method, ReturnScan::STATEMENT_LIMIT);
         $returnExpression = $this->canonicalReturnExpression($statements);
 
         if ($returnExpression === null) {

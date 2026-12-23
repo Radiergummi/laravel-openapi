@@ -22,8 +22,6 @@ use function in_array;
  */
 final readonly class SingleReturnArrayLiteralFinder
 {
-    public const int STATEMENT_LIMIT = 10;
-
     public function __construct(
         private MethodBodyScanner $scanner,
         private ReturnExpressionResolver $returnExpressionResolver = new ReturnExpressionResolver(),
@@ -31,7 +29,7 @@ final readonly class SingleReturnArrayLiteralFinder
 
     public function find(ReflectionMethod $method): ?Array_
     {
-        $statements = $this->scanner->firstStatements($method, self::STATEMENT_LIMIT);
+        $statements = $this->scanner->firstStatements($method, ReturnScan::STATEMENT_LIMIT);
 
         if ($statements === []) {
             return null;

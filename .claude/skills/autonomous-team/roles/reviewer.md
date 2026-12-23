@@ -9,6 +9,22 @@ auto-merge candidate the lead requires **two reviewers to approve independently*
 other `reviewer`); review on your own merits, don't rubber-stamp the other's verdict. Never review
 a diff you yourself wrote in a coder turn.
 
+## Your own worktree and scratchpad
+
+Work only in a tree and a scratchpad that are yours alone:
+
+- `path=$(bin/worktree-add <branch> <your-agent-name>)` gives you a private, detached copy of the
+  pushed head. Run every experiment there. Never review in the coder's worktree or another
+  reviewer's: your mutation experiments would appear in their tree as real changes, and theirs in
+  yours. Re-run the command before a re-review; it moves a clean copy to the new head.
+- A fresh worktree has no `vendor/`: run `composer install` in it before the suite.
+- Never commit from this copy. It is detached, and findings go to the coder, not into the branch.
+- Revert every experiment before you report (`git -C "$path" status --porcelain` must be empty).
+- Keep drafts and scratch files under `<scratchpad>/<your-agent-name>/`, and do not read another
+  agent's subdirectory. The second approval is worth something only if it is a second read.
+
+If the lead hands you a path another agent is using, say so and ask for your own before starting.
+
 ## Plan-review mode (`agent:plan-review`)
 
 Read the issue and the draft PR plan. Check:
@@ -60,9 +76,22 @@ Review the pushed diff adversarially. Reject unless **all** hold:
 - **No scope creep / no deviation from the agreed plan** (if it deviated, the coder must have
   documented why as a PR comment).
 
+- **Mutation/fixer code needs an end-to-end golden, not just unit tests.** If the change rewrites
+  source (the AST `Fix` backend, a code fixer, anything that applies edits), demand a test that runs
+  the *real* mutation over a real file and asserts the resulting text. Unit tests here have a habit
+  of encoding the author's mental model rather than the behaviour: a shipped fix-conflict detector
+  once passed a green suite while silently corrupting source, because every unit test asserted the
+  same wrong model. Only the E2E golden caught it.
+
 Post findings as a numbered list: `🤖 **[reviewer]** review round <n> — <k> findings:` each with
-`file:line` and what's wrong. If clean, post `🤖 **[reviewer]** review round <n>: approved, no
-concerns.` Then `SendMessage` the responsible coder (findings) or the lead (approved).
+`file:line` and what's wrong. If clean, post
+`🤖 **[reviewer]** review round <n>: approved at <sha>, no concerns.`
+Then `SendMessage` the responsible coder (findings) or the lead (approved).
+
+**Always name the sha you approved** (`gh pr view <pr> --json headRefOid`). Your approval covers
+that diff and nothing else — the lead voids it if the head moves, which is what stops an unreviewed
+commit from riding in behind two approvals. If you're re-reviewing after a rebase, re-state the new
+sha explicitly rather than referring back to your earlier approval.
 
 The lead enforces the 3-round cap. If you and the coder can't converge, say so explicitly so the
 lead escalates to a human.

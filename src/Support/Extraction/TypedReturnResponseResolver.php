@@ -11,6 +11,7 @@ use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Contracts\Routing\UrlRoutable;
 use OpenApi\Annotations as OA;
 use Override;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
@@ -29,6 +30,7 @@ use Traversable;
 
 use function is_a;
 use function Radiergummi\OpenApi\copy_schema_fields;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 
 /**
  * The baseline primary-response resolver for statically-typed controller returns: a plain typed DTO,
@@ -54,7 +56,7 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
     ) {}
 
     #[Override]
-    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?OA\Response
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $reflector = $descriptor->actionReflector;
 
@@ -62,17 +64,33 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             return null;
         }
 
-        $schema = $this->schemaForShape($this->shapeResolver->describe($reflector));
+        $shape = $this->shapeResolver->describe($reflector);
+
+        // A `never` return means the action cannot complete successfully (it always throws), so it
+        // has no success response at all. Suppress the synthetic 200 rather than degrade to it.
+        // Lifted here (not schemaForShape) because suppression is a resolver state, not a schema.
+        if ($this->isNeverReturn($shape)) {
+            return PrimaryResponse::suppressed();
+        }
+
+        $schema = $this->schemaForShape($shape);
 
         if ($schema === null) {
             return null;
         }
 
-        return new OA\Response([
+        return PrimaryResponse::of(new OA\Response([
             'response' => '200',
             'description' => 'OK',
             'content' => [MediaType::Json->schema($schema)],
-        ]);
+        ]));
+    }
+
+    private function isNeverReturn(ReturnShape $shape): bool
+    {
+        return $shape->container === ReturnContainer::Single
+            && $shape->itemType instanceof BuiltinType
+            && $shape->itemType->isIdentifiedBy(TypeIdentifier::NEVER);
     }
 
     private function schemaForShape(ReturnShape $shape): ?OA\Schema
@@ -82,16 +100,15 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             return null;
         }
 
-        // A bare `mixed` / `void` / `never` return carries no body shape; the engine would map it to
+        // A bare `mixed` / `void` / `null` return carries no body shape; the engine would map it to
         // an empty or "unmapped" stub, so degrade instead. (A `mixed` *element* of a list or shape
-        // still maps to an unconstrained item.)
+        // still maps to an unconstrained item. `never` is handled ahead of this as suppression.)
         if (
             $shape->container === ReturnContainer::Single
             && $shape->itemType instanceof BuiltinType
             && $shape->itemType->isIdentifiedBy(
                 TypeIdentifier::MIXED,
                 TypeIdentifier::VOID,
-                TypeIdentifier::NEVER,
                 TypeIdentifier::NULL,
             )
         ) {
@@ -102,13 +119,18 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
             ? $this->listSchema($shape->itemType)
             : $this->mappableSchema($shape->itemType);
 
-        if ($inner === null) {
+        // Nothing is known about the body (a union of framework response classes, say), so
+        // degrade instead of claiming a JSON body. A list of unknown items is still a list.
+        if ($inner === null || is_unconstrained_schema($inner)) {
             return null;
         }
 
         return $shape->nullable ? NullableSchema::wrap($inner) : $inner;
     }
 
+    /**
+     * @param Type<mixed> $elementType
+     */
     private function listSchema(Type $elementType): ?OA\Schema
     {
         $element = $this->mappableSchema($elementType);
@@ -128,6 +150,8 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
      * its public properties and degrades to null when none are usable; every other kind goes through
      * the engine, whose plain-object leaves are resolved (or left unconstrained) by the callback so
      * its "unmapped object" stub is never surfaced.
+     *
+     * @param Type<mixed> $type
      */
     private function mappableSchema(Type $type): ?OA\Schema
     {
@@ -159,7 +183,7 @@ final readonly class TypedReturnResponseResolver implements PrimaryResponseResol
      * unbuildable nested object unconstrained (never the engine's "unmapped object" stub). Collection
      * and container classes are handled by the engine's own collection path, not routed here.
      *
-     * @return callable(string): ?OA\Schema
+     * @return callable(class-string): ?OA\Schema
      */
     private function leafCallback(): callable
     {

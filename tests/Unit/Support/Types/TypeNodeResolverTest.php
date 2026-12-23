@@ -6,6 +6,8 @@ namespace Radiergummi\OpenApi\Tests\Unit\Support\Types;
 
 use Illuminate\Support\Collection;
 use LogicException;
+use PHPStan\PhpDocParser\Ast\Type\FullyQualifiedNameNode;
+use PHPStan\PhpDocParser\Ast\Type\GenericTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\IdentifierTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use PHPStan\PhpDocParser\Lexer\Lexer;
@@ -251,6 +253,19 @@ it('resolves the element type of T[] shorthand', function (): void {
         ->toBeInstanceOf(IdentifierTypeNode::class)
         ->and($element->name)->toBe('string');
 });
+
+it('treats a generic over a class-like name node as not a list', function (): void {
+    $node = new GenericTypeNode(
+        new FullyQualifiedNameNode('Illuminate\\Support\\Collection'),
+        [new IdentifierTypeNode('int')],
+    );
+
+    expect(TypeNodeResolver::create()->listValueType($node))->toBeNull();
+})->skip(
+    // Name nodes only exist in newer phpstan/phpdoc-parser 2.x releases.
+    fn(): bool => !class_exists(FullyQualifiedNameNode::class),
+    'phpstan/phpdoc-parser has no name nodes',
+);
 
 it('resolves the element type of list<T>', function (): void {
     $element = listElement('list<int>');

@@ -11,16 +11,19 @@ use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\New_;
+use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\Return_;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Contracts\Attributes\PrimaryResponseAuthoringAttribute;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Plugins\Core\Support\InlineJsonCallReader;
+use Radiergummi\OpenApi\Plugins\Core\Support\SameClassResponseHelperReader;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
-use Radiergummi\OpenApi\Support\Generator\OperationBuilder;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use Radiergummi\OpenApi\Support\MethodBody\AstLiteralEvaluator;
 use Radiergummi\OpenApi\Support\MethodBody\ConditionalContextPolicy;
 use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
@@ -52,13 +55,14 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
     public function __construct(
         private MethodBodyScanner $scanner,
         private InlineJsonCallReader $callReader,
+        private SameClassResponseHelperReader $helperReader,
         private LoggerInterface $logger,
     ) {
         $this->statementNodeFinder = new StatementNodeFinder();
     }
 
     #[Override]
-    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?OA\Response
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $method = $descriptor->method;
 
@@ -87,12 +91,12 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
             }
 
             // noContent() is an affirmative body-less response; absent status defaults to 204.
-            return $this->markStatusExplicit(
+            return PrimaryResponse::of(
                 new OA\Response([
                     'response' => (string) $status,
                     'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
                 ]),
-                true,
+                statusIsExplicit: true,
             );
         }
 
@@ -106,6 +110,12 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
 
         if ($construction instanceof New_) {
             return $this->responseFromCall($construction, $method, $statements);
+        }
+
+        $helperResponse = $this->responseFromSameClassHelper($statements, $method);
+
+        if ($helperResponse !== false) {
+            return $helperResponse;
         }
 
         $conditionalCall = $this->statementNodeFinder->findFirst(
@@ -235,6 +245,100 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
 
     // endregion
 
+    // region Same-class status helper
+
+    /**
+     * Reads a directly-returned `$this->helper(...)` for a body-less status (e.g. `$this->empty()`
+     * → 204). Returns the derived contentless response, null when the helper was recognised but
+     * refused (a note is logged), or false when no helper call applies so the caller falls through.
+     *
+     * @param list<Stmt> $statements
+     */
+    private function responseFromSameClassHelper(
+        array $statements,
+        ReflectionMethod $method,
+    ): PrimaryResponse|false|null {
+        $call = $this->findSameClassHelperCall($statements);
+
+        if ($call === false) {
+            // A body-mutating chain on the helper return; refuse rather than guess body-less.
+            $this->note($method, 'is chained into a method that may add a response body', '$this->helper()');
+
+            return null;
+        }
+
+        if ($call === null) {
+            return false;
+        }
+
+        $result = $this->helperReader->read(
+            $method->getDeclaringClass()->getName(),
+            $this->helperName($call),
+            $call->getArgs(),
+        );
+
+        if ($result->status === null) {
+            if ($result->note !== null) {
+                $this->note($method, $result->note, sprintf('$this->%s()', $this->helperName($call)));
+
+                return null;
+            }
+
+            return false;
+        }
+
+        $status = $this->ensureSuccessStatus($result->status, $method, sprintf('$this->%s()', $this->helperName($call)));
+
+        if ($status === null) {
+            return null;
+        }
+
+        return PrimaryResponse::of(
+            new OA\Response([
+                'response' => (string) $status,
+                'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
+            ]),
+            statusIsExplicit: true,
+        );
+    }
+
+    /**
+     * The first unconditionally-returned `$this->helper(...)` call (looking through a whitelisted
+     * header/cookie chain), false when such a return is chained into a body-mutating call, or null
+     * when no `$this->` return applies.
+     *
+     * @param list<Stmt> $statements
+     */
+    private function findSameClassHelperCall(array $statements): MethodCall|false|null
+    {
+        foreach ($statements as $statement) {
+            if (!$statement instanceof Return_ || $statement->expr === null) {
+                continue;
+            }
+
+            [$core, $bodyMutatingChain] = SameClassResponseHelperReader::unwrapPreservingChain($statement->expr);
+
+            if (
+                $core instanceof MethodCall
+                && !$core->isFirstClassCallable()
+                && $core->name instanceof Identifier
+                && $core->var instanceof Variable
+                && $core->var->name === 'this'
+            ) {
+                return $bodyMutatingChain ? false : $core;
+            }
+        }
+
+        return null;
+    }
+
+    private function helperName(MethodCall $call): string
+    {
+        return $call->name instanceof Identifier ? $call->name->toString() : '{dynamic}';
+    }
+
+    // endregion
+
     // region Response construction
 
     private function note(
@@ -250,6 +354,29 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
                 $method->getDeclaringClass()->getName(),
                 $method->getName(),
                 $reason,
+            ),
+        );
+    }
+
+    /**
+     * Reports a body that goes undocumented because its status forbids content.
+     *
+     * Deliberately not {@see note()}: a response *is* inferred here, and that helper's advice to
+     * annotate the action would invite re-authoring the body just left out. Only called where the
+     * runtime does not strip the body, so the application keeps sending what the document cannot
+     * describe, and this notice is the only place that disagreement surfaces.
+     */
+    private function noteDiscardedBody(ReflectionMethod $method, int $status): void
+    {
+        $this->logger->notice(
+            sprintf(
+                'response()->json() call in %s::%s documents status %d without the body it writes: '
+                . 'RFC 9110 forbids content on a %d, so the body cannot be represented. The '
+                . 'application still sends it at runtime.',
+                $method->getDeclaringClass()->getName(),
+                $method->getName(),
+                $status,
+                $status,
             ),
         );
     }
@@ -277,19 +404,6 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
         }
 
         return $status;
-    }
-
-    /**
-     * Tags a response with the transient marker that lets an explicit status win over the resource
-     * convention. {@see OperationBuilder} strips the marker before serialization.
-     */
-    private function markStatusExplicit(OA\Response $response, bool $explicit): OA\Response
-    {
-        if ($explicit) {
-            $response->x = [OperationBuilder::EXPLICIT_STATUS_EXTENSION => true];
-        }
-
-        return $response;
     }
 
     /**
@@ -362,7 +476,7 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
         MethodCall|New_ $call,
         ReflectionMethod $method,
         array $statements,
-    ): ?OA\Response {
+    ): ?PrimaryResponse {
         $result = $this->callReader->read($statements, $call);
 
         if ($result->status === null) {
@@ -381,11 +495,21 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
             return null;
         }
 
-        // 204 must not carry a body.
-        if ($status === 204) {
-            return $this->markStatusExplicit(
-                new OA\Response(['response' => '204', 'description' => 'No Content']),
-                $statusIsExplicit,
+        // A status that forbids content is claimed before the body is read: the status is certain
+        // whatever the call passed, and no body may be documented under it either way. Yielding
+        // here instead would hand the operation to the conventional status, one the action never
+        // returns.
+        if (HttpStatus::forbidsContent($status)) {
+            if (!HttpStatus::bodyIsStrippedBeforeSending($status)) {
+                $this->noteDiscardedBody($method, $status);
+            }
+
+            return PrimaryResponse::of(
+                new OA\Response([
+                    'response' => (string) $status,
+                    'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
+                ]),
+                statusIsExplicit: $statusIsExplicit,
             );
         }
 
@@ -400,11 +524,11 @@ final readonly class InlineJsonResponseResolver implements PrimaryResponseResolv
             return null;
         }
 
-        return $this->markStatusExplicit(new OA\Response([
+        return PrimaryResponse::of(new OA\Response([
             'response' => (string) $status,
             'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
             'content' => [MediaType::Json->schema($result->bodySchema)],
-        ]), $statusIsExplicit);
+        ]), statusIsExplicit: $statusIsExplicit);
     }
 
     /**

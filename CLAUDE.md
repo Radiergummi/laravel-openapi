@@ -16,6 +16,8 @@ composer test                    # Pest suite (no coverage), via Orchestra Testb
 composer lint                    # PHPStan / Larastan, level 8 (alias: composer analyse)
 composer format                  # Laravel Pint — apply style fixes (alias: composer fmt)
 vendor/bin/pint --test           # Pint — report style violations without fixing
+composer rector:check            # Rector dry run (part of CI's quality job)
+composer check                   # all four gates: Pint, PHPStan, Rector, tests
 
 vendor/bin/pest tests/Feature/ExamplesTest.php         # single test file
 vendor/bin/pest --filter "substring of test name"      # single test by name
@@ -25,7 +27,7 @@ The suite runs on Testbench — no host Laravel app is needed. CI matrix is PHP 
 Laravel 12/13, plus a dedicated job running the suite against `zircote/swagger-php` 5.8 (the
 supported range is `^5.8 || ^6.1.2`; the byte-exact `snapshot` group is excluded from the 5.x
 job). A PR is mergeable when `tests` is green, Pint reports no violations (`vendor/bin/pint
---test`), and PHPStan passes. PHPStan runs at level 8 with `treatPhpDocTypesAsCertain: false`
+--test`), Rector proposes no change (`composer rector:check`), and PHPStan passes. PHPStan runs at level 8 with `treatPhpDocTypesAsCertain: false`
 and is **CI-blocking** — `composer lint` must report no errors.
 
 ## Development workflow
@@ -37,6 +39,7 @@ Planning issues carry the `spec` label and sit on the **Roadmap** project, bucke
 (`tier-0/1/2`, `area:*`). The full label catalog (so you needn't re-query `gh label list` per PR):
 
 - **Kind:** `bug`, `spec` (planning issue).
+- **Worklist:** `priority:now`, `priority:next` (what the autonomous team may pick up unattended).
 - **Tier:** `tier-0` (reflection & signatures), `tier-1` (bounded AST whitelist), `tier-2` (refused).
 - **Area:** `area:core` (extraction/pipeline), `area:lint`, `area:plugins`, `area:requests`,
   `area:params` (query/path/header), `area:responses`, `area:cli`, `area:security`,
