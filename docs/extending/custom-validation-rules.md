@@ -102,6 +102,10 @@ dimensions:
 - **The field becomes an `object` even beside Laravel's `array` rule**, which accepts a keyed array
   as readily as a list: only a keyed one can satisfy a key allowlist. A sibling scalar type
   (`string`, `integer`, …) is left alone.
+- **Sibling rules follow the object reading.** `min`, `max`, `between` and `size` beside the `array`
+  rule become `minProperties` / `maxProperties`, since Laravel counts the keys of a keyed array.
+  A wildcard rule (`'dimensions.*' => ['integer']`) describes the values and is emitted as
+  `additionalProperties: { type: integer }`, not as array `items`.
 - **Non-string names are dropped** and reported as `rule.invalid-property-name`; an allowlist left
   with no names is not emitted.
 
@@ -112,4 +116,6 @@ rejects every key those rules do not name.
 Do not combine the two to "close" an allowlist. In JSON Schema, `additionalProperties` exempts only
 the keys named under `properties`; the names admitted by `propertyNames` do not count. An object
 schema carrying both, and no `properties`, accepts nothing but `{}`. The generator therefore leaves
-`additionalProperties: false` out of any schema that carries a `propertyNames` allowlist.
+`additionalProperties: false` out of any schema that carries a `propertyNames` allowlist. (A value
+schema under `additionalProperties`, as a wildcard rule produces, is fine: it types the values
+without rejecting any key.)

@@ -230,6 +230,13 @@ final readonly class ValidationRulesToSchema
         // can satisfy a key allowlist. Decided last, since the rules come in any order.
         if ($descriptor->type === 'array' && $descriptor->propertyNames !== null) {
             $descriptor->type = 'object';
+
+            // The quantifiers were read against the array type; on a keyed array Laravel
+            // counts the keys.
+            $descriptor->minProperties = $descriptor->minItems;
+            $descriptor->maxProperties = $descriptor->maxItems;
+            $descriptor->minItems = null;
+            $descriptor->maxItems = null;
         }
 
         return $descriptor;
@@ -1174,7 +1181,8 @@ final readonly class ValidationRulesToSchema
     /**
      * Converts a {@see RuleTreeNode} into a {@see FieldDescriptor}. A node with children is an
      * `object`; a wildcard element forces `type = 'array'` even when a conflicting scalar rule
-     * is also present on the same key.
+     * is also present on the same key. Under a key allowlist the wildcard describes the values of
+     * a keyed array instead, so the node is an `object`.
      */
     private function nodeToDescriptor(RuleTreeNode $node, string $name, ?string $sourceClass): FieldDescriptor
     {
@@ -1193,7 +1201,7 @@ final readonly class ValidationRulesToSchema
         }
 
         if ($node->items !== null) {
-            $descriptor->type = 'array';
+            $descriptor->type = $descriptor->propertyNames === null ? 'array' : 'object';
             $descriptor->items = $this->nodeToDescriptor($node->items, $name, $sourceClass);
         }
 

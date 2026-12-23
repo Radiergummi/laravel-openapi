@@ -67,6 +67,12 @@ final class FieldDescriptor
     /** Maximum items (array type). */
     public ?int $maxItems = null;
 
+    /** Minimum key count of an object carrying a key allowlist. */
+    public ?int $minProperties = null;
+
+    /** Maximum key count of an object carrying a key allowlist. */
+    public ?int $maxProperties = null;
+
     /** ECMA regex pattern from the `regex:` rule (delimiters stripped). */
     public ?string $pattern = null;
 
@@ -89,7 +95,8 @@ final class FieldDescriptor
 
     /**
      * Nested array element descriptor from wildcard validation keys (`items.*`).
-     * Non-null marks this descriptor as `array`.
+     * Non-null marks this descriptor as `array`, or, beside {@see $propertyNames}, describes the
+     * values of an `object`.
      */
     public ?FieldDescriptor $items = null;
 
@@ -192,6 +199,14 @@ final class FieldDescriptor
             $target->maxItems = $this->maxItems;
         }
 
+        if ($this->minProperties !== null) {
+            $target->minProperties = $this->minProperties;
+        }
+
+        if ($this->maxProperties !== null) {
+            $target->maxProperties = $this->maxProperties;
+        }
+
         // Nested object properties. Emitted before the nullable block so they migrate into the
         // oneOf inner schema. In merge mode, only fill a bare placeholder.
         $canFillProperties = $overwrite
@@ -220,7 +235,10 @@ final class FieldDescriptor
 
         $targetIsMap = $target->type === 'object' && is_defined($target->additionalProperties);
 
-        if ($this->items !== null && !$targetIsMap) {
+        // A wildcard under a key allowlist describes the values of a keyed array, not elements.
+        $itemsAreValues = $this->propertyNames !== null && $target->type === 'object';
+
+        if ($this->items !== null && !$targetIsMap && !$itemsAreValues) {
             if ($overwrite || is_undefined($target->items)) {
                 $childItems = new OA\Items([]);
                 $this->items->applyTo($childItems);
@@ -233,7 +251,12 @@ final class FieldDescriptor
 
         // Written after the map check above, which reads `additionalProperties` as the mark of a
         // typed map and must not mistake a closed object for one.
-        $this->applyKeyConstraints($target, $overwrite, $alreadyComposed);
+        $this->applyKeyConstraints(
+            $target,
+            $overwrite,
+            $alreadyComposed,
+            $itemsAreValues ? $this->items : null,
+        );
 
         // Skip when already composed: nullable wrapping was applied upstream.
         if ($this->nullable && !$alreadyComposed) {
@@ -249,6 +272,7 @@ final class FieldDescriptor
         OA\Schema $target,
         bool $overwrite,
         bool $alreadyComposed,
+        ?FieldDescriptor $values,
     ): void {
         if (!$overwrite && ($alreadyComposed || is_defined($target->ref))) {
             return;
@@ -260,6 +284,15 @@ final class FieldDescriptor
             // An annotation object and not a nested array, which swagger-php 5.8 rejects.
             $target->propertyNames = new OA\Schema(['enum' => $this->propertyNames]);
             $hasAllowlist = true;
+        }
+
+        // Every key `properties` does not name is an additional one, so this types their values.
+        if ($values !== null && ($overwrite || is_undefined($target->additionalProperties))) {
+            $valueSchema = new OA\AdditionalProperties([]);
+            $values->applyTo($valueSchema);
+            $target->additionalProperties = $valueSchema;
+
+            return;
         }
 
         // `additionalProperties` exempts only keys named by `properties`, never those admitted by

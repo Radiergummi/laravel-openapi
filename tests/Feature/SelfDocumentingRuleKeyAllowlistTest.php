@@ -71,3 +71,25 @@ it('emits an allowlist schema that accepts the allowed keys and rejects any othe
         ->and(acceptsInstance($properties['labels'], (object) ['en' => 'Hi']))->toBeTrue()
         ->and(acceptsInstance($properties['labels'], (object) ['fr' => 'Salut']))->toBeFalse();
 });
+
+it('documents a wildcard rule under a key allowlist as the value schema of an object', function (): void {
+    expect(keyAllowlistProperties()['weights'])->toEqual([
+        'type' => 'object',
+        'propertyNames' => ['enum' => ['small', 'medium', 'large']],
+        'additionalProperties' => ['type' => 'integer'],
+        'minProperties' => 1,
+        'maxProperties' => 2,
+    ]);
+});
+
+it('emits an allowlist schema that enforces the value type and the key count', function (): void {
+    $weights = keyAllowlistProperties()['weights'];
+
+    expect(acceptsInstance($weights, (object) ['small' => 1, 'large' => 3]))
+        ->toBeTrue()
+        ->and(acceptsInstance($weights, (object) []))->toBeFalse()
+        ->and(acceptsInstance($weights, (object) ['small' => 1, 'medium' => 2, 'large' => 3]))->toBeFalse()
+        ->and(acceptsInstance($weights, (object) ['small' => 'one']))->toBeFalse()
+        ->and(acceptsInstance($weights, (object) ['huge' => 9]))->toBeFalse()
+        ->and(acceptsInstance($weights, [1, 2]))->toBeFalse();
+});

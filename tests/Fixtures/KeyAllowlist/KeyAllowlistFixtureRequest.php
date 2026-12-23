@@ -9,7 +9,7 @@ use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * Fixture FormRequest whose fields carry a self-documenting key-allowlist rule: beside Laravel's
- * `array` rule, on a nullable field, and on its own.
+ * `array` rule, on a nullable field, on its own, and with quantifiers and a wildcard value rule.
  */
 final class KeyAllowlistFixtureRequest extends FormRequest
 {
@@ -22,6 +22,8 @@ final class KeyAllowlistFixtureRequest extends FormRequest
             'dimensions' => ['required', 'array', new KeysInFixtureRule(['width', 'height'])],
             'labels' => ['nullable', 'array', new KeysInFixtureRule(['en', 'de'])],
             'flags' => [new KeysInFixtureRule(['beta'])],
+            'weights' => ['array', 'min:1', 'max:2', new KeysInFixtureRule(['small', 'medium', 'large'])],
+            'weights.*' => ['integer'],
         ];
     }
 }

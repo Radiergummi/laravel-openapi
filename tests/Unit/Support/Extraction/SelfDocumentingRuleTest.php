@@ -284,4 +284,71 @@ it('lists a repeated property name once', function (): void {
     expect($field->propertyNames)->toBe(['a', 'b']);
 });
 
+it('moves array size quantifiers to key counts under a key allowlist', function (
+    array $rules,
+    ?int $minimum,
+    ?int $maximum,
+): void {
+    $mapper = new ValidationRulesToSchema(new ArrayFindingsCollector());
+
+    $field = $mapper->process(['meta' => $rules])['fields']['meta'];
+
+    expect($field->type)
+        ->toBe('object')
+        ->and($field->minProperties)->toBe($minimum)
+        ->and($field->maxProperties)->toBe($maximum)
+        ->and($field->minItems)->toBeNull()
+        ->and($field->maxItems)->toBeNull();
+})->with([
+    'min' => [['array', 'min:1', new FakeObjectShapeRule(propertyNames: ['a', 'b'])], 1, null],
+    'max' => [['array', 'max:2', new FakeObjectShapeRule(propertyNames: ['a', 'b'])], null, 2],
+    'between' => [['array', 'between:1,2', new FakeObjectShapeRule(propertyNames: ['a', 'b'])], 1, 2],
+    'size' => [['array', 'size:2', new FakeObjectShapeRule(propertyNames: ['a', 'b'])], 2, 2],
+    'quantifier before the array rule' => [
+        ['min:1', new FakeObjectShapeRule(propertyNames: ['a', 'b']), 'array'],
+        1,
+        null,
+    ],
+    'no quantifier' => [['array', new FakeObjectShapeRule(propertyNames: ['a', 'b'])], null, null],
+]);
+
+it('keeps array size quantifiers on a list', function (): void {
+    $mapper = new ValidationRulesToSchema(new ArrayFindingsCollector());
+
+    $field = $mapper->process(['meta' => ['array', 'min:1', 'max:2']])['fields']['meta'];
+
+    expect($field->minItems)
+        ->toBe(1)
+        ->and($field->maxItems)->toBe(2)
+        ->and($field->minProperties)->toBeNull()
+        ->and($field->maxProperties)->toBeNull();
+});
+
+it('reads a wildcard rule under a key allowlist as the values of an object', function (): void {
+    $mapper = new ValidationRulesToSchema(new ArrayFindingsCollector());
+
+    $field = $mapper->process([
+        'meta' => ['array', new FakeObjectShapeRule(propertyNames: ['a', 'b'])],
+        'meta.*' => ['integer'],
+    ])['fields']['meta'];
+
+    expect($field->type)
+        ->toBe('object')
+        ->and($field->propertyNames)->toBe(['a', 'b'])
+        ->and($field->items?->type)->toBe('integer');
+});
+
+it('still reads a wildcard rule as array elements without a key allowlist', function (): void {
+    $mapper = new ValidationRulesToSchema(new ArrayFindingsCollector());
+
+    $field = $mapper->process([
+        'meta' => ['array', new FakeObjectShapeRule(additionalProperties: false)],
+        'meta.*' => ['integer'],
+    ])['fields']['meta'];
+
+    expect($field->type)
+        ->toBe('array')
+        ->and($field->items?->type)->toBe('integer');
+});
+
 // endregion

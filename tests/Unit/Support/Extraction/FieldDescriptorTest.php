@@ -696,4 +696,104 @@ it('leaves a typeless nullable key allowlist unwrapped', function (): void {
         ->and($target->propertyNames->enum)->toBe(['a']);
 });
 
+it('emits the wildcard descriptor of an allowlist object as its value schema', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a', 'b'];
+    $descriptor->items = $values;
+    // Would reject the allowlisted keys; the value schema takes the keyword instead.
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->type)
+        ->toBe('object')
+        ->and(isUndefined($target->items))->toBeTrue()
+        ->and($target->additionalProperties)->toBeInstanceOf(OA\AdditionalProperties::class)
+        ->and($target->additionalProperties->type)->toBe('integer')
+        ->and($target->propertyNames->enum)->toBe(['a', 'b']);
+});
+
+it('keeps a typed map already on the target over the wildcard value schema in merge mode', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $values;
+
+    $existing = new OA\AdditionalProperties(['type' => 'string']);
+    $target = new OA\Schema([]);
+    $target->type = 'object';
+    $target->additionalProperties = $existing;
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect($target->additionalProperties)
+        ->toBe($existing)
+        ->and(isUndefined($target->items))->toBeTrue()
+        ->and($target->propertyNames->enum)->toBe(['a']);
+});
+
+it('keeps the wildcard descriptor as items when the target is not an object', function (): void {
+    $element = new FieldDescriptor();
+    $element->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $element;
+
+    $target = new OA\Schema([]);
+    $target->type = 'array';
+    $target->items = new OA\Items([]);
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect($target->items->type)
+        ->toBe('integer')
+        ->and(isUndefined($target->additionalProperties))->toBeTrue();
+});
+
+it('emits key counts', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->minProperties = 1;
+    $descriptor->maxProperties = 2;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->minProperties)
+        ->toBe(1)
+        ->and($target->maxProperties)->toBe(2);
+});
+
+it('moves the value schema and key counts into the non-null branch of a nullable object', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->nullable = true;
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $values;
+    $descriptor->minProperties = 1;
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    $inner = nonNullBranch($target->oneOf);
+
+    expect($inner->additionalProperties->type)
+        ->toBe('integer')
+        ->and($inner->minProperties)->toBe(1)
+        ->and($inner->propertyNames->enum)->toBe(['a'])
+        ->and(isUndefined($target->additionalProperties))->toBeTrue()
+        ->and(isUndefined($target->minProperties))->toBeTrue();
+});
+
 // endregion
