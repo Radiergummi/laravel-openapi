@@ -17,6 +17,7 @@ use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\ThrowsErrorContributor;
 use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\ValidationErrorContributor;
 use Radiergummi\OpenApi\Plugins\Core\Lint\RequestBodySchemaDegraded;
 use Radiergummi\OpenApi\Plugins\Core\Lint\RuleInvalidEnumValue;
+use Radiergummi\OpenApi\Plugins\Core\Lint\RuleInvalidPropertyName;
 use Radiergummi\OpenApi\Plugins\Core\Lint\RuleUnknown;
 use Radiergummi\OpenApi\Plugins\Core\Lint\ThrowsUnmapped;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\CoreQueryParameterResolver;
@@ -49,6 +50,7 @@ final class CorePlugin implements Plugin
         ThrowsUnmapped::class,
         RuleUnknown::class,
         RuleInvalidEnumValue::class,
+        RuleInvalidPropertyName::class,
     ];
 
     #[Override]
