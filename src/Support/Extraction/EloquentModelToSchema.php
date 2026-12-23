@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
 use Illuminate\Database\Eloquent\Casts\AsStringable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PropertyTagValueNode;
@@ -58,13 +59,11 @@ use function Radiergummi\OpenApi\copy_schema_fields;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
-use function str_replace;
 use function str_starts_with;
 use function strtok;
 use function strtolower;
 use function substr;
 use function trim;
-use function ucwords;
 
 /**
  * Builds an OpenAPI schema for an Eloquent model from its metadata: cast keys, fillable fields,
@@ -522,13 +521,14 @@ final class EloquentModelToSchema
      * The method names Eloquent resolves an accessor for the attribute from: the `Attribute`-returning
      * form first, then the legacy `get…Attribute` form.
      *
+     * Derived with Eloquent's own helpers, which are multibyte-aware: PHP folds only ASCII case
+     * when it looks a method up, so any other derivation misses `getÜberAttribute()`.
+     *
      * @return array{string, string}
      */
     private function accessorMethodNames(string $name): array
     {
-        $studly = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $name)));
-
-        return [$studly, 'get' . $studly . 'Attribute'];
+        return [Str::camel($name), 'get' . Str::studly($name) . 'Attribute'];
     }
 
     /**

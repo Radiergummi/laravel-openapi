@@ -30,6 +30,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\DecimalCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\DescribedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\EncryptedCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\InheritedAsDecimalArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\JsonColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\NullableColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenAsDecimalArticle;
@@ -1204,22 +1205,31 @@ it('withholds the pattern from an attribute a get mutator serialises', function 
     'attribute accessor of a snake-case key' => ['unit_price'],
     'legacy accessor on a parent model' => ['parent_price'],
     'legacy accessor from a trait' => ['trait_price'],
+    // Eloquent derives the method name multibyte-aware, and PHP only folds ASCII case on lookup.
+    'legacy accessor of a non-ASCII key' => ['über_preis'],
     // Reflection cannot tell a set-only Attribute from one with a getter without invoking it.
     'set-only attribute' => ['stored_price'],
 ]);
 
-it('keeps the pattern on an attribute without a mutator beside mutated ones', function (): void {
-    foreach (decimalCastProperties(DecimalAccessorArticle::class, 'plain') as $property) {
+it('keeps the pattern on an attribute no get mutator serialises', function (string $name): void {
+    foreach (decimalCastProperties(DecimalAccessorArticle::class, $name) as $property) {
         expect($property->pattern)->toBe('^-?\d+\.\d{2}$');
     }
-});
+})->with([
+    'no method of that name' => ['plain'],
+    // Only a declared Attribute return type makes a method of the attribute's name an accessor.
+    'method returning a string' => ['amount'],
+    'method without a return type' => ['subtotal'],
+]);
 
 it('withholds the pattern from a model that replaces the decimal serialiser', function (): void {
-    // An asDecimal() override (declared or from a trait) and a castAttribute() override can each
-    // serve a decimal cast in a shape Eloquent's own formatter would not.
+    // An asDecimal() override (declared, from a trait or inherited from an application base model)
+    // and a castAttribute() override can each serve a decimal cast in a shape Eloquent's own
+    // formatter would not.
     $modelClasses = [
         OverriddenAsDecimalArticle::class,
         TraitAsDecimalArticle::class,
+        InheritedAsDecimalArticle::class,
         OverriddenCastAttributeArticle::class,
     ];
 
