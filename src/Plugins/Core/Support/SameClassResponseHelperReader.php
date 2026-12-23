@@ -14,6 +14,8 @@ use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
+use PhpParser\Node\Stmt;
+use PhpParser\Node\Stmt\Nop;
 use Radiergummi\OpenApi\Support\MethodBody\AstLiteralEvaluator;
 use Radiergummi\OpenApi\Support\MethodBody\CallArgumentResolver;
 use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
@@ -25,14 +27,20 @@ use ReflectionNamedType;
 use ReflectionProperty;
 use ReflectionType;
 
+use function array_filter;
+use function array_slice;
+use function array_values;
 use function count;
 use function in_array;
 use function is_a;
 use function is_int;
 use function method_exists;
 use function property_exists;
+use function sprintf;
 use function str_contains;
 use function strtolower;
+
+use const PHP_INT_MAX;
 
 /**
  * Reads a same-class controller response helper (`$this->empty()`) for the status it documents, one
@@ -43,6 +51,9 @@ use function strtolower;
  * to another same-class method, or a body-bearing construction all refuse — the reader never trusts
  * the single-assignment trace to prove body-safety, because that trace cannot see a later
  * `->setData()` mutation. It derives a *status* only; it never reads a body.
+ *
+ * Only the first {@see STATEMENT_LIMIT} top-level statements are read. A helper that goes on past
+ * them is never resolved, since a return out of sight could send something else.
  *
  * @internal
  */
@@ -95,7 +106,15 @@ final readonly class SameClassResponseHelperReader
             return SameClassHelperResult::skip();
         }
 
-        $statements = $this->scanner->firstStatements($method, self::STATEMENT_LIMIT);
+        // The whole top-level list is taken only to be counted; the window below is all that is
+        // read. A comment with no statement after it parses as a statement of its own, which
+        // holds no return and must not make a body look longer than it is.
+        $body = array_values(array_filter(
+            $this->scanner->firstStatements($method, PHP_INT_MAX),
+            static fn(Stmt $statement): bool => !$statement instanceof Nop,
+        ));
+        $overflows = count($body) > self::STATEMENT_LIMIT;
+        $statements = array_slice($body, 0, self::STATEMENT_LIMIT);
         $returns = $this->returnExpressionResolver->methodLevelReturns($statements);
 
         // A single unconditional return is the only shape we read; branching helpers are ambiguous.
@@ -145,6 +164,15 @@ final readonly class SameClassResponseHelperReader
             return SameClassHelperResult::refused(
                 'has no statically readable status code, so its response must not be documented under a guess',
             );
+        }
+
+        // "Exactly one return" was established for the window alone. Only this exit is gated, so
+        // a long method that was never going to resolve stays as silent as before.
+        if ($overflows) {
+            return SameClassHelperResult::refused(sprintf(
+                'is longer than the %d statements that are read, so a later return could not be ruled out',
+                self::STATEMENT_LIMIT,
+            ));
         }
 
         return SameClassHelperResult::resolved($status);

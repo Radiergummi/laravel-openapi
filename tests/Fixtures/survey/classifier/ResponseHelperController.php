@@ -41,6 +41,30 @@ abstract class ResponseHelperBaseController extends Controller
     {
         return response()->noContent(Status::HTTP_GONE);
     }
+
+    /**
+     * Longer than the library's statement window, with a body-bearing return out of its sight.
+     *
+     * @param null|array<string, mixed> $job
+     */
+    protected function acceptedUnlessFound(?array $job): Response|JsonResponse
+    {
+        if ($job === null) {
+            return response()->noContent(Status::HTTP_ACCEPTED);
+        }
+
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+
+        return response()->json($job + ['trace' => $trace]);
+    }
 }
 
 class ResponseHelperController extends ResponseHelperBaseController
@@ -86,6 +110,11 @@ class ResponseHelperController extends ResponseHelperBaseController
     public function queueThenMutated(): Response
     {
         return $this->accepted()->setContent('surprise');
+    }
+
+    public function queueUnlessFound(): Response|JsonResponse
+    {
+        return $this->acceptedUnlessFound(null);
     }
 
     public function retired(): Response
