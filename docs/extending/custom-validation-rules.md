@@ -110,7 +110,8 @@ dimensions:
   to such a key only when the key is declared before the wildcard, so for that order the key's
   schema is looser than the validation; it is never stricter.
 - **A bare `array` property of a Data class is read as an object too.** A property with a declared
-  element type (`@var list<string>`) stays a list, and gets no key constraints.
+  element type (`@var list<string>`) stays a list, and gets no key constraints. A nullable bare
+  array (`?array`) is not covered either: it keeps its `array | null` schema.
 - **Non-string names are dropped** and reported as `rule.invalid-property-name`; an allowlist left
   with no names is not emitted.
 
