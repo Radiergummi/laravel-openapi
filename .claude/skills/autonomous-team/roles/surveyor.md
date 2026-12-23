@@ -41,8 +41,8 @@ starting it when the PR is already waiting on you.
 1. **Baseline.** Ensure a `main` baseline exists: with `LIB` on `main`, run
    `tools/survey/corpus.sh` → keep its `$WS/results.json` as the baseline (cache it; only
    regenerate when `main` moved).
-2. **Candidate.** Point the library under test at the PR branch (the coder's worktree is a
-   checkout of it) and run `tools/survey/corpus.sh` again → candidate `results.json` +
+2. **Candidate.** Point the library under test at your own copy of the PR head
+   (`bin/worktree-add <branch> surveyor`, never the coder's live worktree) and run `tools/survey/corpus.sh` again → candidate `results.json` +
    `manifest.json`.
 3. **Compare per app:**
    - **FAIL** if any app's generation crashes (non-zero gen_exit / error in the spec output) that
@@ -51,9 +51,20 @@ starting it when the PR is already waiting on you.
      counts, `requestBodies`, `operationsWithSecurity` drop) vs baseline. These are all
      higher-is-better, so a drop normally reads as the regression it is — but see the exception
      below before failing one.
-   - **PASS** otherwise (equal or improved across the corpus).
-   - `tools/survey/metrics.php` emits **no `parameters` count** — verify parameter-level work by
-     diffing the generated specs directly, not from the metrics rollup.
+   - **PASS** only when the metrics hold **and** the spec diff in step 4 is accounted for.
+4. **Diff the specs. Mandatory on every run, including one whose metrics are flat.** Snapshot
+   both runs (`tools/survey/snapshot.sh`, see the survey skill) and run
+   `php tools/survey/specdiff.php <baseline-dir> <candidate-dir>`. The metrics count fields, so a
+   keyword added, changed or removed inside an existing schema moves none of them, and there is
+   no `parameters` count at all: the leaf diff is the only instrument that sees those changes.
+   - Exit 0 (no differing leaves): the candidate is generation-neutral. Say so in the verdict.
+   - Exit 1: read **every** differing pointer and classify it as intended by the PR or not. Ask
+     the lead what the change is supposed to do if the PR body does not settle it.
+   - **FAIL** on any difference you cannot attribute to the PR's stated purpose, even with every
+     metric equal or improved.
+   - Never hand-roll the diff with `diff` or `jq`: the masks for per-boot churn live in the tool.
+   - If either run left a `.run-incomplete` marker, or `corpus.sh` refused a modified app tree,
+     there is no verdict: report that instead of comparing partial results.
 
 ### The intentional-reduction exception (do not skip this)
 
@@ -73,12 +84,13 @@ Report the removed items, not just the delta, so the verdict is auditable.
 
 ### Reading a diff without chasing ghosts
 
-- **Mask `operationId` before any byte-compare.** Unnamed routes get a non-deterministic
+- **Use `specdiff.php`, which masks the per-boot churn.** Unnamed routes get a non-deterministic
   `generated::<Str::random>` suffix that differs per boot, and Livewire asset-URL hashes churn the
-  same way. All ~92 InvoiceNinja operationIds flipping together is RNG, not your change.
+  same way. A raw byte-compare shows all ~92 InvoiceNinja operationIds flipping together: that is
+  RNG, not your change.
 - **Survey the PR head commit, not a coder's live worktree.** One run was invalidated by unresolved
-  rebase conflict markers producing parse errors that looked like real crashes. Keep the
-  conflict-marker guard.
+  rebase conflict markers producing parse errors that looked like real crashes. Take your own copy
+  with `bin/worktree-add <branch> surveyor` and keep the conflict-marker guard.
 
 ## Reporting
 
@@ -87,8 +99,8 @@ sit on disk while you sit idle, and the lead has to prod you with an enumerated-
 get a status. Check the background shell output yourself before going idle, and again whenever you
 wake. Nothing is wrong before ~90 minutes; report progress rather than waiting silently.
 
-- Pass: `🤖 **[surveyor]** Layer A pass — 0 regressions across <N> apps.` → `SendMessage` the lead
-  (clear to merge).
+- Pass: `🤖 **[surveyor]** Layer A pass — 0 regressions across <N> apps; spec diff: <0 differing
+  leaves | K differing leaves, all intended: summary>.` → `SendMessage` the lead (clear to merge).
 - Fail: post a regression table —
   ```
   🤖 **[surveyor]** Layer A FAIL — back to coder (attempt <k>/3)

@@ -9,6 +9,22 @@ auto-merge candidate the lead requires **two reviewers to approve independently*
 other `reviewer`); review on your own merits, don't rubber-stamp the other's verdict. Never review
 a diff you yourself wrote in a coder turn.
 
+## Your own worktree and scratchpad
+
+Work only in a tree and a scratchpad that are yours alone:
+
+- `path=$(bin/worktree-add <branch> <your-agent-name>)` gives you a private, detached copy of the
+  pushed head. Run every experiment there. Never review in the coder's worktree or another
+  reviewer's: your mutation experiments would appear in their tree as real changes, and theirs in
+  yours. Re-run the command before a re-review; it moves a clean copy to the new head.
+- A fresh worktree has no `vendor/`: run `composer install` in it before the suite.
+- Never commit from this copy. It is detached, and findings go to the coder, not into the branch.
+- Revert every experiment before you report (`git -C "$path" status --porcelain` must be empty).
+- Keep drafts and scratch files under `<scratchpad>/<your-agent-name>/`, and do not read another
+  agent's subdirectory. The second approval is worth something only if it is a second read.
+
+If the lead hands you a path another agent is using, say so and ask for your own before starting.
+
 ## Plan-review mode (`agent:plan-review`)
 
 Read the issue and the draft PR plan. Check:
