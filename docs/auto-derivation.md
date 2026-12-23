@@ -645,7 +645,9 @@ one, a helper that delegates to another method, or one chained into a
 body-mutating call all degrade with a note rather than risk documenting a body-less
 response that actually carries a body. So does a helper **longer than 10 top-level
 statements** (nested statements and comments are not counted): only the first 10 are
-read, so a return further down could send something else. That withdraws the status
+read, so a return further down could send something else. A comment standing where a
+statement would (a trailing comment, or `/* … */;`) no longer uses up one of the 10,
+so a helper containing such comments is read further than it was. That withdraws the status
 even from a long helper that really is body-less, such as an early `return` followed
 by more statements; annotate the action with `#[Response]` there. A chained
 `->setStatusCode(<literal>)` — `response()->json([...])->setStatusCode(201)`,
