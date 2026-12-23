@@ -45,9 +45,6 @@ use const ARRAY_FILTER_USE_BOTH;
  */
 final class NullableSchema
 {
-    /** Scalar OAS types that can be safely widened to a type array. */
-    private const array SCALAR_TYPES = ['string', 'integer', 'number', 'boolean'];
-
     /**
      * Keywords that document the field as a whole rather than constrain its value. They stay on
      * the outer node when a schema is split: nested inside the `oneOf`, each would describe only
@@ -233,7 +230,7 @@ final class NullableSchema
         $type = $target->type;
 
         if (is_defined($type) && is_string($type)) {
-            if (!in_array($type, self::SCALAR_TYPES, strict: true)) {
+            if (!in_array($type, ScalarSchemaTypes::NAMES, strict: true)) {
                 return false;
             }
 
@@ -247,7 +244,7 @@ final class NullableSchema
         }
 
         foreach ($type as $member) {
-            if (!in_array($member, self::SCALAR_TYPES, strict: true)) {
+            if (!in_array($member, ScalarSchemaTypes::NAMES, strict: true)) {
                 return false;
             }
         }
