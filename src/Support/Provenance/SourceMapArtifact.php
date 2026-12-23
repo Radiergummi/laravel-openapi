@@ -132,10 +132,9 @@ final readonly class SourceMapArtifact
             }
         }
 
-        return json_encode(
-            $content,
-            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
-        ) . "\n";
+        $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+        return json_encode($content, $flags | JSON_THROW_ON_ERROR) . "\n";
     }
 
     /**

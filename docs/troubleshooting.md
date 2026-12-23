@@ -284,6 +284,9 @@ runs on the same code write the same bytes.
 - `--source-map` needs a file to write beside. If any document of the run goes
   to standard output (`--output=-`, or a spec whose `output_path` is `-`), the
   command fails before generating anything.
+- The map is written after its document. If the map cannot be written, the
+  command exits non-zero, but the document, and in a multi-spec run the files
+  of the specs before it, are already on disk.
 - A run *without* `--source-map` leaves an existing map file alone. After such
   a run the map describes an older document, and nothing in it says so.
   Regenerate with the flag whenever you rely on the map, or delete the map.

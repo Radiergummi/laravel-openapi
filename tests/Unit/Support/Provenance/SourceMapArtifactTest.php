@@ -154,6 +154,75 @@ it('describes every component schema of the document, with nulls where nothing w
     ]);
 });
 
+it('keys a component by its name as it is and its values by the escaped pointer', function (): void {
+    $map = artifact(new SourceMap(
+        document: ['components' => ['schemas' => [
+            'Hand/Made~Schema' => ['type' => 'object'],
+            // PHP turns a numeric name into an integer key.
+            '123' => ['type' => 'string'],
+            // Unescaped, the pointer of the second would be a node inside the first.
+            'Pet' => ['type' => 'object'],
+            'Pet/type' => ['type' => 'string'],
+        ]]],
+        leaves: [
+            '/components/schemas/Hand~1Made~0Schema/type' => 'object',
+            '/components/schemas/123/type' => 'string',
+            '/components/schemas/Pet/type' => 'object',
+            '/components/schemas/Pet~1type/type' => 'string',
+        ],
+        writers: [
+            '/components/schemas/Hand~1Made~0Schema/type' => [ComponentsStage::class],
+            '/components/schemas/123/type' => [ComponentsStage::class],
+            '/components/schemas/Pet/type' => [ComponentsStage::class],
+            '/components/schemas/Pet~1type/type' => [ComponentsStage::class],
+        ],
+        removals: [],
+        operations: [],
+        componentProvenance: [
+            'Hand/Made~Schema' => new SchemaProvenance(RootStage::class),
+            'Pet' => new SchemaProvenance(PathsStage::class),
+        ],
+        componentClasses: [],
+    ));
+
+    expect($map->toArray()['components'])->toBe([
+        'Hand/Made~Schema' => [
+            'key' => 'Hand/Made~Schema',
+            'class' => null,
+            'producer' => RootStage::class,
+            'degraded' => false,
+            'reason' => null,
+            'supersededBy' => [],
+        ],
+        '123' => [
+            'key' => '123',
+            'class' => null,
+            'producer' => null,
+            'degraded' => null,
+            'reason' => null,
+            'supersededBy' => [],
+        ],
+        'Pet' => [
+            'key' => 'Pet',
+            'class' => null,
+            'producer' => PathsStage::class,
+            'degraded' => false,
+            'reason' => null,
+            'supersededBy' => [],
+        ],
+        'Pet/type' => [
+            'key' => 'Pet/type',
+            'class' => null,
+            'producer' => null,
+            'degraded' => null,
+            'reason' => null,
+            'supersededBy' => [],
+        ],
+    ])->and($map->toJson())
+        ->toContain('"/components/schemas/Hand~1Made~0Schema/type": 0')
+        ->toContain('"key": "123"');
+});
+
 it('writes a file path relative to the project root, with forward slashes', function (
     ?string $file,
     string $root,

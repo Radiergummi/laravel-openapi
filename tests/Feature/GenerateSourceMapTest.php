@@ -9,6 +9,7 @@ use Illuminate\Routing\RouteCollection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route as RouteFacade;
+use LogicException;
 use Radiergummi\OpenApi\Attributes\Summary;
 use Radiergummi\OpenApi\Plugins\SpatieData\Support\SchemaFromDataClass;
 use Radiergummi\OpenApi\Support\Generator\Stages\OverridesStage;
@@ -18,12 +19,17 @@ use Radiergummi\OpenApi\Support\Provenance\JsonPointer;
 use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Tests\Fixtures\AddressFixtureData;
 use ReflectionMethod;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
+use Symfony\Component\Console\Output\ConsoleSectionOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Yaml\Yaml;
 
 use function array_filter;
 use function array_keys;
 use function array_search;
 use function array_values;
+use function error_reporting;
 use function file_exists;
 use function file_get_contents;
 use function is_array;
@@ -379,6 +385,56 @@ it('fails and names the file when the map cannot be written', function (): void 
     expect($result['exit'])->toBe(1)
         ->and($result['output'])->toContain('Failed to write the source map')
         ->toContain("{$path}.map.json");
+});
+
+it('fails when a write reports failure without raising a warning', function (string $target): void {
+    $path = "{$this->directory}/openapi.yaml";
+
+    // A target that cannot be written although its directory can.
+    mkdir($target === 'map' ? "{$path}.map.json" : $path);
+
+    // Where warnings are not turned into exceptions, the return value is all that tells.
+    $reporting = error_reporting(0);
+
+    try {
+        $result = generateWithOptions(['--output' => $path, '--source-map' => true]);
+    } finally {
+        error_reporting($reporting);
+    }
+
+    expect($result['exit'])->toBe(1)
+        ->and($result['output'])->toContain('Could not write to ' . ($target === 'map' ? "{$path}.map.json" : $path));
+})->with(['document', 'map']);
+
+it('prints the refusal on the error stream, leaving standard output to the document', function (): void {
+    $errors = new BufferedOutput();
+    $output = new class ($errors) extends BufferedOutput implements ConsoleOutputInterface {
+        public function __construct(private OutputInterface $errors)
+        {
+            parent::__construct();
+        }
+
+        public function getErrorOutput(): OutputInterface
+        {
+            return $this->errors;
+        }
+
+        public function setErrorOutput(OutputInterface $error): void
+        {
+            $this->errors = $error;
+        }
+
+        public function section(): ConsoleSectionOutput
+        {
+            throw new LogicException('Sections are not used by the command.');
+        }
+    };
+
+    $exit = Artisan::call('openapi:generate', ['--output' => '-', '--source-map' => true], $output);
+
+    expect($exit)->toBe(1)
+        ->and($output->fetch())->toBe('')
+        ->and($errors->fetch())->toContain('--source-map needs a file');
 });
 
 it('works together with the other flags', function (array $options): void {
