@@ -70,6 +70,14 @@ final readonly class FindingOrigin implements Arrayable
     }
 
     /**
+     * Name of the route the cited operation was built from, null when unnamed or not cited.
+     */
+    public function routeName(): ?string
+    {
+        return $this->entry->operation?->routeName;
+    }
+
+    /**
      * One plain-text line per known part, coarse to fine.
      *
      * @return list<string>

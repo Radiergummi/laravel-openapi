@@ -337,13 +337,19 @@ final readonly class LintRunner
 
         // endregion
 
-        // Only the findings that survived are looked up, each against its own spec's map.
+        // Only the findings that survived are looked up, each against its own spec's map. A
+        // pre-build finding has no spec of its own and is placed by the action it names instead.
         if ($sourceMaps !== []) {
             $resolver = new FindingOriginResolver();
             $findings = array_map(
-                static fn(Finding $finding): Finding => isset($sourceMaps[$finding->spec ?? ''])
-                    ? $finding->withOrigin($resolver->resolve($finding, $sourceMaps[$finding->spec]))
-                    : $finding,
+                static fn(Finding $finding): Finding => $finding->withOrigin(match (true) {
+                    $finding->spec === null => $resolver->resolveWithoutSpec($finding, $sourceMaps),
+                    isset($sourceMaps[$finding->spec]) => $resolver->resolve(
+                        $finding,
+                        $sourceMaps[$finding->spec],
+                    ),
+                    default => null,
+                }),
                 $findings,
             );
         }
