@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
+use LogicException;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /**
@@ -162,6 +163,249 @@ abstract class SameClassHelperBaseController extends Controller
     }
 
     // endregion
+
+    // region Helpers measured against the statement window
+
+    /**
+     * The window hides the second return: only the first ten statements are read, and the
+     * body-bearing return is the eleventh.
+     *
+     * @param null|array<string, mixed> $item
+     */
+    protected function longTerminal(?array $item): SymfonyResponse
+    {
+        if ($item === null) {
+            return response()->noContent();
+        }
+
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+
+        return response()->json($item + ['trace' => $trace]);
+    }
+
+    /**
+     * As {@see longTerminal()}, with a hidden return nested in a block at statement eleven and
+     * another after it.
+     *
+     * @param null|array<string, mixed> $item
+     */
+    protected function longNestedSecondReturn(?array $item): SymfonyResponse
+    {
+        if ($item === null) {
+            return response()->noContent();
+        }
+
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+
+        if ($item !== []) {
+            return response()->json($item + ['trace' => $trace]);
+        }
+
+        return response()->json($item);
+    }
+
+    /**
+     * As {@see longTerminal()}, with a comment-only statement after each assignment. Those are
+     * not counted, so a look-ahead of a fixed size would be spent on them and never reach the
+     * body-bearing return.
+     *
+     * @param null|array<string, mixed> $item
+     */
+    protected function longBehindCommentStatements(?array $item): SymfonyResponse
+    {
+        if ($item === null) {
+            return response()->noContent();
+        }
+
+        $trace = [];
+        /* checkpoint 0 */;
+        $trace[] = 'step 1';
+        /* checkpoint 1 */;
+        $trace[] = 'step 2';
+        /* checkpoint 2 */;
+        $trace[] = 'step 3';
+        /* checkpoint 3 */;
+        $trace[] = 'step 4';
+        /* checkpoint 4 */;
+        $trace[] = 'step 5';
+        /* checkpoint 5 */;
+        $trace[] = 'step 6';
+        /* checkpoint 6 */;
+        $trace[] = 'step 7';
+        /* checkpoint 7 */;
+        $trace[] = 'step 8';
+        /* checkpoint 8 */;
+
+        return response()->json($item + ['trace' => $trace]);
+    }
+
+    /** Eleven statements with the only return last: nothing to read inside the window. */
+    protected function longSingleReturn(): SymfonyResponse
+    {
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+        $trace[] = 'step 9';
+
+        return response()->noContent();
+    }
+
+    /** Body-less in fact, but the ten statements after the return put its end out of sight. */
+    protected function longEarlyReturn(): SymfonyResponse
+    {
+        return response()->noContent();
+
+        /** @phpstan-ignore deadCode.unreachable (deliberate: the body has to overflow the window) */
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+        $trace[] = 'step 9';
+    }
+
+    /** Body-less in fact as well: a wrapped return followed by statements that never run. */
+    protected function longTryFinally(): SymfonyResponse
+    {
+        try {
+            return response()->noContent();
+        } finally {
+            logger()->debug('responded');
+        }
+
+        /** @phpstan-ignore deadCode.unreachable (deliberate: the body has to overflow the window) */
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+        $trace[] = 'step 9';
+    }
+
+    /** Exactly ten statements, the return being the tenth: the whole body is inside the window. */
+    protected function windowSizedTerminal(): SymfonyResponse
+    {
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+
+        return response()->noContent();
+    }
+
+    /** Ten statements and a trailing comment, which the parser reports as an eleventh node. */
+    protected function windowSizedTrailingComment(): SymfonyResponse
+    {
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+
+        return response()->noContent();
+
+        // Nothing follows.
+    }
+
+    /** Two top-level statements, however much the first holds: nested statements are not counted. */
+    protected function windowSizedNestedBlock(bool $flag): SymfonyResponse
+    {
+        if ($flag) {
+            $trace = [];
+            $trace[] = 'step 1';
+            $trace[] = 'step 2';
+            $trace[] = 'step 3';
+            $trace[] = 'step 4';
+            $trace[] = 'step 5';
+            $trace[] = 'step 6';
+            $trace[] = 'step 7';
+            $trace[] = 'step 8';
+            $trace[] = 'step 9';
+            $trace[] = 'step 10';
+            $trace[] = 'step 11';
+
+            return response()->noContent();
+        }
+
+        throw new LogicException('Nothing to respond with.');
+    }
+
+    /** Two returns inside ten statements: ambiguous whatever the window. */
+    protected function windowSizedTwoReturns(bool $flag): SymfonyResponse
+    {
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+
+        if ($flag) {
+            return response()->noContent(SymfonyResponse::HTTP_OK);
+        }
+
+        return response()->noContent();
+    }
+
+    /** Longer than the window and body-bearing: not a status helper, so nothing to report. */
+    protected function longBodyBearing(): JsonResponse
+    {
+        $trace = [];
+        $trace[] = 'step 1';
+        $trace[] = 'step 2';
+        $trace[] = 'step 3';
+        $trace[] = 'step 4';
+        $trace[] = 'step 5';
+        $trace[] = 'step 6';
+        $trace[] = 'step 7';
+        $trace[] = 'step 8';
+        $trace[] = 'step 9';
+
+        return response()->json(['trace' => $trace]);
+    }
+
+    // endregion
 }
 
 /** A factory-shaped object that is deliberately NOT a Laravel ResponseFactory. */
@@ -297,6 +541,65 @@ class SameClassHelperController extends SameClassHelperBaseController
     public function viaNonFactoryMake(): SymfonyResponse
     {
         return $this->nonFactoryMake();
+    }
+
+    // endregion
+
+    // region Measured against the statement window
+
+    public function viaLongTerminal(): SymfonyResponse
+    {
+        return $this->longTerminal(['id' => 1]);
+    }
+
+    public function viaLongNestedSecondReturn(): SymfonyResponse
+    {
+        return $this->longNestedSecondReturn(['id' => 1]);
+    }
+
+    public function viaLongBehindCommentStatements(): SymfonyResponse
+    {
+        return $this->longBehindCommentStatements(['id' => 1]);
+    }
+
+    public function viaLongSingleReturn(): SymfonyResponse
+    {
+        return $this->longSingleReturn();
+    }
+
+    public function viaLongEarlyReturn(): SymfonyResponse
+    {
+        return $this->longEarlyReturn();
+    }
+
+    public function viaLongTryFinally(): SymfonyResponse
+    {
+        return $this->longTryFinally();
+    }
+
+    public function viaWindowSizedTerminal(): SymfonyResponse
+    {
+        return $this->windowSizedTerminal();
+    }
+
+    public function viaWindowSizedTrailingComment(): SymfonyResponse
+    {
+        return $this->windowSizedTrailingComment();
+    }
+
+    public function viaWindowSizedNestedBlock(): SymfonyResponse
+    {
+        return $this->windowSizedNestedBlock(true);
+    }
+
+    public function viaWindowSizedTwoReturns(): SymfonyResponse
+    {
+        return $this->windowSizedTwoReturns(true);
+    }
+
+    public function viaLongBodyBearing(): JsonResponse
+    {
+        return $this->longBodyBearing();
     }
 
     // endregion
