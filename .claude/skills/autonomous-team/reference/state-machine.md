@@ -57,6 +57,9 @@ Issues carrying any of `blocked`, `blocked:upstream`, `deferred`, `epic`, `human
 behaviour of the library — not *"planning-only issue"*. Nearly the whole backlog carries it, so
 excluding it would leave the team nothing to do. `bin/eligible-issues` is the source of truth.
 
+`priority:now` and `priority:next` are the **maintainer's worklist**. In unattended mode the team
+admits only issues carrying one of them (`bin/eligible-issues --priority`), `now` before `next`.
+
 ## Comment protocol (durable annotations)
 
 Post a comment on the issue (planning) or PR (everything after) at **every** transition and for

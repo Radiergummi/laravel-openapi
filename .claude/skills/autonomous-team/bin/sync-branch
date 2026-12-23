@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Rebase the current branch onto the latest origin/main and re-run the gate.
+# Bring the current branch up to date with origin/main and re-run the gate.
 # Run from inside the branch's worktree, after a sibling PR merged.
 #
-# Clean rebase  → runs `composer check`, exits 0.
-# Conflicts     → leaves the rebase in progress, lists conflicted files, exits 2
-#                 (resolve — usually CHANGELOG, keep both entries — then
-#                  `git rebase --continue` and re-run `composer check`).
+# It merges, it does not rebase: the branch is squash-merged in the end, so its own history does
+# not matter, and a merge needs no force-push (which an unattended run is not allowed to make).
+#
+# Clean merge → runs `composer check`, exits 0. Push afterwards.
+# Conflicts   → leaves the merge in progress, lists conflicted files, exits 2
+#               (resolve, usually CHANGELOG: keep both entries; then `git commit --no-edit`
+#                and re-run `composer check`).
 set -euo pipefail
 
 git fetch origin main
 
-if git rebase origin/main; then
+if git merge --no-edit origin/main; then
   composer check
-  echo "synced: clean rebase onto origin/main, gates green"
+  echo "synced: merged origin/main, gates green"
 else
   {
-    echo "conflict: resolve these, then 'git rebase --continue' and re-run 'composer check':"
+    echo "conflict: resolve these, then 'git commit --no-edit' and re-run 'composer check':"
     git diff --name-only --diff-filter=U
   } >&2
   exit 2
