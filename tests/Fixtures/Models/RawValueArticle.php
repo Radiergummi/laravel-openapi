@@ -19,9 +19,9 @@ use Radiergummi\OpenApi\Tests\Fixtures\Factories\RawValueArticleFactory;
  * values that already are what the schema describes. `plan`, `tier` and `note` have no cast and no
  * tag: the enum columns give the first two members but no type, and `note` has nothing at all.
  *
+ * @property list<string> $labels
  * @property string       $level
  * @property string       $mode
- * @property list<string> $labels
  *
  * @use HasFactory<RawValueArticleFactory>
  */
@@ -91,6 +91,7 @@ class RawValueArticle extends Model
         'labels' => [],
         // No JSON type can be named for an object, so it cannot be judged.
         'kind' => ArticleStatus::Draft,
+        'note' => 'n/a',
     ];
 
     protected static function newFactory(): Factory

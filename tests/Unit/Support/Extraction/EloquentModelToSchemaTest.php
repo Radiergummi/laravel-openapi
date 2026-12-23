@@ -1301,7 +1301,7 @@ function dropRejectedAnnotationsOn(OA\Property $property, ?LoggerInterface $logg
  *     level: mixed, message: string, context: array<string, mixed>
  * }>} $logger
  *
- * @return list<array{level: mixed, message: string, context: array<string, mixed>}>
+ * @return array<int, array{level: mixed, message: string, context: array<string, mixed>}>
  */
 function rejectedAnnotationRecords(AbstractLogger $logger): array
 {
@@ -1402,6 +1402,8 @@ it('keeps a default the property schema accepts', function (string $name, mixed 
     'member of an untyped enum column' => ['tier', 'paid'],
     // No JSON type can be named for an object, so it cannot be judged.
     'object' => ['kind', ArticleStatus::Draft],
+    // Nothing describes the property, so there is nothing for the value to contradict.
+    'any value on an undescribed property' => ['note', 'n/a'],
 ]);
 
 it('drops the example of an untyped enum column when it is no member', function (): void {
@@ -1421,12 +1423,8 @@ it('lets no lower-ranked default replace a rejected migration default', function
     }
 });
 
-it('leaves the default of an undescribed column alone', function (): void {
-    $schema = buildModelSchema(Widget::class);
-
-    expect(modelProperty($schema, 'label')->default)->toBe('unlabelled')
-        ->and(modelProperty($schema, 'nickname')->default)->toBeNull()
-        ->and(is_undefined(modelProperty($schema, 'nickname')->default))->toBeFalse();
+it('keeps the fitting default of an uncast, untagged column', function (): void {
+    expect(modelProperty(buildModelSchema(Widget::class), 'label')->default)->toBe('unlabelled');
 });
 
 it('leaves the default beside the oneOf of a composed property alone', function (): void {
@@ -1592,8 +1590,15 @@ it('judges a hand-built property by each rule on its own', function (
         true,
     ],
 
-    'reference' => [['ref' => '#/components/schemas/Status', 'example' => 5], true],
-    'composed' => [['oneOf' => [new OA\Schema(['type' => 'string'])], 'default' => 5], true],
+    // Both carry a type the value fails, so only the exemption can be what keeps it.
+    'reference' => [
+        ['ref' => '#/components/schemas/Status', 'type' => 'string', 'example' => 5],
+        true,
+    ],
+    'composed' => [
+        ['oneOf' => [new OA\Schema(['type' => 'integer'])], 'type' => 'string', 'default' => 5],
+        true,
+    ],
 ]);
 
 it('raises no PHP warning for a pattern that does not compile', function (): void {
@@ -1604,6 +1609,9 @@ it('raises no PHP warning for a pattern that does not compile', function (): voi
         'example' => 'anything',
     ]);
     $raised = [];
+
+    // A warning that bypasses the handler below still lands here.
+    error_clear_last();
 
     set_error_handler(static function (int $severity, string $message) use (&$raised): bool {
         $raised[] = $message;
@@ -1618,6 +1626,7 @@ it('raises no PHP warning for a pattern that does not compile', function (): voi
     }
 
     expect($raised)->toBe([])
+        ->and(error_get_last())->toBeNull()
         ->and($property->example)->toBe('anything');
 });
 

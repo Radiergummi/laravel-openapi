@@ -46,6 +46,7 @@ use function array_values;
 use function class_exists;
 use function enum_exists;
 use function explode;
+use function floor;
 use function in_array;
 use function is_a;
 use function is_array;
@@ -58,6 +59,8 @@ use function preg_match;
 use function Radiergummi\OpenApi\copy_schema_fields;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
+use function restore_error_handler;
+use function set_error_handler;
 use function sprintf;
 use function str_starts_with;
 use function strtok;
@@ -135,8 +138,25 @@ final class EloquentModelToSchema
     ];
 
     /**
-     * Discarded-keyword warnings already emitted, keyed `Model::property.keyword`. propertyFor() is
-     * not memoized, so a model reached from many routes would otherwise repeat the same warning.
+     * The RFC 3339 shapes of the two date formats an example or default is checked against. Shape
+     * only, so the fractional seconds Eloquent serialises by default are admitted.
+     *
+     * @var array<string, string>
+     */
+    private const array DATE_FORMAT_EXPRESSIONS = [
+        'date' => '/^\d{4}-\d{2}-\d{2}$/D',
+        'date-time' => '/^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/D',
+    ];
+
+    /**
+     * Delimits a schema `pattern` for PCRE. A control character, so that no pattern has to be
+     * escaped to fit between its delimiters.
+     */
+    private const string PATTERN_DELIMITER = "\x01";
+
+    /**
+     * Discarded keywords already reported, keyed `Model::property.keyword`. propertyFor() is not
+     * memoized, so a model reached from many routes would otherwise repeat the same record.
      *
      * @var array<string, true>
      */
@@ -207,6 +227,7 @@ final class EloquentModelToSchema
             $metadata['attributes'],
         );
         $this->dropInapplicableKeywords($modelClass, $property);
+        $this->dropRejectedAnnotations($modelClass, $property);
 
         return $property;
     }
@@ -1045,6 +1066,194 @@ final class EloquentModelToSchema
     }
 
     /**
+     * Removes an `example` or `default` the property's own schema rejects.
+     *
+     * Both arrive raw: a factory value, a migration default and a static `$attributes` entry are
+     * what is stored, while the schema describes what a cast serialises. Nothing is converted, so
+     * a value either already is what the schema describes or is not emitted.
+     *
+     * A `$ref` or composed property is left alone, since its constraints live in a schema this
+     * pass does not read.
+     *
+     * @param class-string<Model> $modelClass
+     */
+    private function dropRejectedAnnotations(string $modelClass, OA\Property $property): void
+    {
+        if (is_defined($property->ref) || $this->isComposed($property)) {
+            return;
+        }
+
+        foreach (['example', 'default'] as $keyword) {
+            $value = $property->{$keyword};
+
+            // The undefined sentinel is itself a string, so guard it before any rule reads it.
+            if (is_undefined($value)) {
+                continue;
+            }
+
+            $reason = $this->rejectionOf($property, $value);
+
+            if ($reason !== null) {
+                $this->discardRejectedAnnotation($modelClass, $property, $keyword, $reason);
+            }
+        }
+    }
+
+    /**
+     * Names the keyword of the property a value fails (`type`, `enum`, `pattern` or `format`), or
+     * null when the value fits or cannot be judged.
+     *
+     * Only the type rule needs a resolved type: an `enum()` column with no cast and no tag carries
+     * members but no type, and they reject a non-member all the same. Numeric and length bounds
+     * are not checked, since a value outside them is the factory and the migration disagreeing
+     * about the data rather than a stored value serialised differently.
+     */
+    private function rejectionOf(OA\Property $property, mixed $value): ?string
+    {
+        $valueTypes = $this->jsonTypesOf($value);
+
+        // A value no JSON type can be named for (an object) cannot be judged by any rule.
+        if ($valueTypes === []) {
+            return null;
+        }
+
+        $type = $property->type;
+
+        if (is_defined($type) && array_intersect($valueTypes, is_array($type) ? $type : [$type]) === []) {
+            return 'type';
+        }
+
+        $enum = $property->enum;
+
+        if (is_array($enum) && $enum !== [] && !$this->enumAdmits($enum, $value)) {
+            return 'enum';
+        }
+
+        if (!is_string($value)) {
+            return null;
+        }
+
+        if (is_string($property->pattern) && is_defined($property->pattern)) {
+            if ($this->matchesPattern($property->pattern, $value) === false) {
+                return 'pattern';
+            }
+        }
+
+        $expression = is_string($property->format)
+            ? self::DATE_FORMAT_EXPRESSIONS[$property->format] ?? null
+            : null;
+
+        return $expression !== null && preg_match($expression, $value) !== 1 ? 'format' : null;
+    }
+
+    /**
+     * Whether a string matches a schema `pattern`, or null when PCRE cannot compile the pattern
+     * and the question has no answer.
+     *
+     * The `D` modifier keeps `$` from matching ahead of a trailing line break, which it never does
+     * in the ECMA-262 dialect patterns are written in. Unicode mode lets `\d` match more digits
+     * than that dialect does, which can only keep a value, never drop one.
+     */
+    private function matchesPattern(string $pattern, string $value): ?bool
+    {
+        // A compilation failure is reported as a PHP warning, which Laravel would turn into an
+        // exception that aborts the run over an annotation.
+        set_error_handler(static fn(): bool => true);
+
+        try {
+            $matched = preg_match(
+                self::PATTERN_DELIMITER . $pattern . self::PATTERN_DELIMITER . 'uD',
+                $value,
+            );
+        } finally {
+            restore_error_handler();
+        }
+
+        return $matched === false ? null : $matched === 1;
+    }
+
+    /**
+     * The JSON Schema types a PHP value is an instance of, or an empty list when none can be named.
+     *
+     * Stricter than {@see enumMemberMatches()} for floats: only one without a fraction is an
+     * `integer`, where an enum member merely has to belong to a numeric type at all.
+     *
+     * @return list<string>
+     */
+    private function jsonTypesOf(mixed $value): array
+    {
+        return match (true) {
+            is_string($value) => ['string'],
+            is_bool($value) => ['boolean'],
+            is_int($value) => ['integer', 'number'],
+            is_float($value) => floor($value) === $value ? ['integer', 'number'] : ['number'],
+            $value === null => ['null'],
+
+            // An empty PHP array encodes as `[]`, so it is an array here as well.
+            is_array($value) => array_is_list($value) ? ['array'] : ['object'],
+            default => [],
+        };
+    }
+
+    /**
+     * Whether a value equals one of the `enum` members, as JSON Schema compares them: by type and
+     * value, except that `1` and `1.0` are the same number.
+     *
+     * @param array<array-key, mixed> $members
+     */
+    private function enumAdmits(array $members, mixed $value): bool
+    {
+        $isNumber = static fn(mixed $candidate): bool => is_int($candidate) || is_float($candidate);
+
+        return array_any(
+            $members,
+            static fn(mixed $member): bool => $member === $value
+                || ($isNumber($member) && $isNumber($value) && (float) $member === (float) $value),
+        );
+    }
+
+    /**
+     * Resets a rejected `example` or `default` to the undefined sentinel, recording it once per run.
+     *
+     * At debug level, unlike a discarded keyword: a `randomFloat()` factory value on a `decimal:2`
+     * column is ordinary Laravel, not a disagreement the user should hear about on every run.
+     *
+     * @param class-string<Model> $modelClass
+     */
+    private function discardRejectedAnnotation(
+        string $modelClass,
+        OA\Property $property,
+        string $keyword,
+        string $reason,
+    ): void {
+        $value = $property->{$keyword};
+        $property->{$keyword} = Generator::UNDEFINED;
+
+        $key = "{$modelClass}::{$property->property}.{$keyword}";
+
+        if (array_key_exists($key, $this->reportedKeywordConflicts)) {
+            return;
+        }
+
+        $this->reportedKeywordConflicts[$key] = true;
+
+        $this->logger->debug(
+            'EloquentModelToSchema: dropped an example or default the schema of its own property '
+            . 'rejects',
+            [
+                'model' => $modelClass,
+                'property' => $property->property,
+                'keyword' => $keyword,
+                'reason' => $reason,
+                'value' => $value,
+                'format' => is_string($property->format) && is_defined($property->format)
+                    ? $property->format
+                    : null,
+            ],
+        );
+    }
+
+    /**
      * Resets one keyword to the undefined sentinel, warning about it once per run. A discard means
      * the model and its migration genuinely disagree about a column, which the user should hear
      * rather than have papered over.
@@ -1241,6 +1450,7 @@ final class EloquentModelToSchema
                 $metadata['attributes'],
             );
             $this->dropInapplicableKeywords($modelClass, $property);
+            $this->dropRejectedAnnotations($modelClass, $property);
         }
 
         // Server-managed columns (primary key, timestamps, soft-delete) must never be sent by a
