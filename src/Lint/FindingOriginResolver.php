@@ -83,6 +83,45 @@ final readonly class FindingOriginResolver
     }
 
     /**
+     * Resolves a finding that names no spec, against the maps of every spec the run built.
+     *
+     * Such a finding comes from a rule that reads the routes before any spec is built. It is about
+     * an action, which no spec, one, or several may hold, so there is no map that is its own. An
+     * origin is cited only when the action proves the match: the finding must name a file and a
+     * line, which {@see self::resolve()} then requires to be those of the action the operation
+     * was built from. A pointer says nothing without the document it points into, so a finding
+     * carrying one is not placed, and neither is one that the maps place differently.
+     *
+     * @param iterable<SourceMap> $maps
+     */
+    public function resolveWithoutSpec(Finding $finding, iterable $maps): ?FindingOrigin
+    {
+        $location = $finding->location;
+
+        if ($location->jsonPointer !== null || $location->file === null || $location->line === null) {
+            return null;
+        }
+
+        $cited = null;
+
+        foreach ($maps as $map) {
+            $origin = $this->resolve($finding, $map);
+
+            if ($origin === null) {
+                continue;
+            }
+
+            if ($cited !== null && $cited->toArray() !== $origin->toArray()) {
+                return null;
+            }
+
+            $cited = $origin;
+        }
+
+        return $cited;
+    }
+
+    /**
      * Whether the finding names a source location other than the action the operation was built
      * from.
      *

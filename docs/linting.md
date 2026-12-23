@@ -149,6 +149,12 @@ What is cited depends on what the finding points at, and never goes beyond what 
   and the builder that produced it (marked `degraded` when the build was).
 - **Any other finding that carries a pointer the document resolves** cites the stage that wrote
   the value.
+- **A finding raised before any spec is built** (`response.contentless-status-has-body`,
+  `response.ref-unresolvable`, `spec.unknown-reference`) names a route but no spec, so its
+  `spec` stays `null`. It cites the controller action when a spec built in this run holds the
+  route's operation and built it from the action the finding names, by file and line. Where
+  several specs hold it, they must all cite the same thing. If the route is in no spec, or only
+  in one that `--spec` left out of the run, the finding gets no origin.
 - A finding the source map cannot place is printed as usual, with no origin. That includes
   configuration findings, which are not about a value in the document.
 
