@@ -382,9 +382,10 @@ jobs:
           key: ${{ steps.marker.outputs.cache-primary-key }}
 
   # Tests for the repo's own survey tooling (tools/survey, .claude/skills/survey), kept out of
-  # the library matrix so a tooling regression never reds the library gate. Framework-free pure
-  # PHP, so a single PHP 8.4 run is enough; the marker keys only on tooling inputs, so it skips
-  # on library-only changes.
+  # the library matrix so a tooling regression never reds the library gate. A single PHP 8.4 run
+  # is enough. The marker also keys on src/ and the library's fixtures: the classifier parity test
+  # compares the survey classifier against the library's response readers, so a library change
+  # has to re-run it.
   tooling:
     name: Tooling (survey)
     runs-on: ubuntu-latest
@@ -399,7 +400,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .ci-marker
-          key: tooling-${{ runner.os }}-${{ hashFiles('tools/survey/**', '.claude/skills/survey/**', 'tests/Tools/**', 'tests/Fixtures/survey/**', 'composer.json', 'composer.lock', 'phpunit.xml', '.github/workflows/**') }}
+          key: tooling-${{ runner.os }}-${{ hashFiles('tools/survey/**', '.claude/skills/survey/**', 'tests/Tools/**', 'tests/Fixtures/**', 'src/**', 'composer.json', 'composer.lock', 'phpunit.xml', '.github/workflows/**') }}
           lookup-only: true
       - name: Setup PHP
         if: steps.marker.outputs.cache-hit != 'true'

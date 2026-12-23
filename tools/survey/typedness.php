@@ -44,7 +44,11 @@ function typedness_shape_class(string $shape): string
 {
     $shape = strtolower($shape);
 
-    if ($shape === 'no return (void-like)' || $shape === 'response()->nocontent()') {
+    if (
+        $shape === 'no return (void-like)'
+        || $shape === 'response()->nocontent()'
+        || str_starts_with($shape, SURVEY_SAME_CLASS_HELPER_SHAPE_PREFIX)
+    ) {
         return 'no-content';
     }
 

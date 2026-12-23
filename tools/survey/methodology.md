@@ -133,7 +133,7 @@ and prefix yields identical output.
 | `crash.bootOutcome` | Bootstrap outcome written by the bootstrap script: `ok`, `blocked-compat`, or `unknown`. |
 | `crash.routesIntrospected` | Number of routes seen by the generator, if captured; `null` otherwise. |
 | `coverage` | Only present when the corpus entry provides a `publishedSpec`. Compares path×method keys (with `{param}` collapsed to `{}`) between the generated spec and the published one. Contains: `publishedOps` (keys in their spec), `ours` (keys in our spec), `intersection` (keys present in both), `covPercent` (`round(100 × intersection / publishedOps, 1)`). |
-| `responseCoverage` | Only present when the app dir has a `classify.json` (from `classify.php`). The honest three-way split of `apiOperations`, since `responseSchemas` alone is pessimistic (it counts a correct empty 2xx as a miss). Contains `substantive` (a real payload — today's `responseSchemas`), `correctlyEmpty` (the classification says the action is genuinely no-content — `void`/`never`, `return;`, `return null;`, `response()->noContent()` — **or** the operation documents an affirmative `204`/`205`; a contentless `200`/`201`/`202` is a give-up, not an affirmation), `genuinelyMissing` (the action returns a body the generator emitted empty/thin), and `genuinelyMissingByShape` (a rollup of the give-up shapes). The three counts partition `apiOperations` exactly; `genuinelyMissing` is the real denominator to size response-inference levers against. An op with no classification record counts conservatively as `genuinelyMissing` under the `unclassified` shape. |
+| `responseCoverage` | Only present when the app dir has a `classify.json` (from `classify.php`). The honest three-way split of `apiOperations`, since `responseSchemas` alone is pessimistic (it counts a correct empty 2xx as a miss). Contains `substantive` (a real payload — today's `responseSchemas`), `correctlyEmpty` (the classification says the action is genuinely no-content — `void`/`never`, `return;`, `return null;`, `response()->noContent()`, a same-class response helper the library read as body-less — **or** the operation documents an affirmative `204`/`205`; a contentless `200`/`201`/`202` is a give-up, not an affirmation), `genuinelyMissing` (the action returns a body the generator emitted empty/thin), and `genuinelyMissingByShape` (a rollup of the give-up shapes). The three counts partition `apiOperations` exactly; `genuinelyMissing` is the real denominator to size response-inference levers against. An op with no classification record counts conservatively as `genuinelyMissing` under the `unclassified` shape. |
 | `responseCoverageStackEnabled` | Only present when the app dir has both a `classify.json` and a `generated-spec.stack.json` (from `generate-stack.php`). The same three-way split measured against the spec generated with the app's **stack-implied** plugins additionally enabled (e.g. `FractalPlugin` when `league/fractal` is installed). Reported next to `responseCoverage` so a Fractal/QueryBuilder app's achievable coverage is not understated by the out-of-the-box default plugin set — enabling an opt-in plugin the stack obviously needs is a one-line config change. Measured: enabling Fractal on InvoiceNinja moves substantive 67 → 322 of 522. |
 
 ### `classify.php` (action source-shape classifier)
@@ -143,8 +143,28 @@ The correctly-empty vs give-up-empty split is not in the spec — it needs the a
 AST-classifies its return expression into a source-shape string, emitting `classify.json` (one record
 per route: `{uri, verb, action, returnType, shape}`). `metrics.php` reads `classify.json` from the app
 dir when present and joins it with spec substantive-ness; `completeness.php --classify=<classify.json>`
-prints the same three-way line. The classifier mirrors the library's reader whitelist — it labels
-refused shapes too, but never decides substantive-ness itself.
+prints the same three-way line. It labels refused shapes too, but never decides substantive-ness
+itself.
+
+The classifier is coupled to the library's response readers, and that coupling is kept honest two
+ways:
+
+- **Derived, not restated.** An action that directly returns a same-class response helper
+  (`return $this->accepted();`) is read with the library's own `SameClassResponseHelperReader`,
+  taken from the booted app's container, within the library's own statement window. When the
+  library resolves the helper to a body-less success status the shape is
+  `same-class helper (no content, <status>)`, which counts as correctly empty at any status, a `202`
+  included: the label is evidence the helper's body was read as body-less, which a bare contentless
+  `202` in the spec is not. A helper the library refuses (a delegation to another helper, a response
+  reached through a variable, a body-bearing construction, a non-2xx status) keeps its generic
+  `->name() chain` label and stays `genuinelyMissing`. An app whose library build predates the
+  reader gets the generic label throughout, with a line in `classify.log`.
+- **Checked, where it is matched by hand.** The other labels are pattern-matched in `classify.php`.
+  `tests/Tools/SurveyClassifierParityTest.php` replays every controller fixture under
+  `tests/Fixtures/` through the library's registered primary-response resolvers and through the
+  classifier, and fails when the library documents a contentless response for an action the
+  classifier would not label no-content. A library change that adds a contentless return shape
+  therefore fails the `Tooling (survey)` CI job until the classifier follows.
 
 ### `generate-stack.php` (stack-enabled spec)
 
