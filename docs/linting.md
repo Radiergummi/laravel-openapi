@@ -155,7 +155,9 @@ What is cited depends on what the finding points at, and never goes beyond what 
 The limits are those of the source map. A finding on a request-body property, a response-body
 field or a parameter cites the operation only. A rule that reports a *missing* field has no value
 to trace and cites the action only. A rule that checks more than the winning source of a field
-(`externaldocs.invalid-url`, `deprecated.attribute`) cites the action only as well.
+(`externaldocs.invalid-url`, `deprecated.attribute`) cites the action only as well. And where
+two routes share one operation in the document (the same path and method on two domains), a
+finding raised for the route the operation was *not* built from gets no origin.
 
 | Format | With `--explain` |
 |---|---|

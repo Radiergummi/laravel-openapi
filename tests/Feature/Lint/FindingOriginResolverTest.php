@@ -8,6 +8,7 @@ use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Route as RouteFacade;
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
+use Radiergummi\OpenApi\Attributes\Description;
 use Radiergummi\OpenApi\Attributes\Summary;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
 use Radiergummi\OpenApi\Contracts\Lint\Severity;
@@ -22,6 +23,7 @@ use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
 use Radiergummi\OpenApi\Support\Provenance\SourceMap;
 use Radiergummi\OpenApi\Tests\Fixtures\AddressFixtureData;
+use ReflectionMethod;
 
 use function array_keys;
 use function array_map;
@@ -40,6 +42,16 @@ class ResolverFixtureController extends Controller
         return AddressFixtureData::from(['street' => 'x', 'city' => 'y']);
     }
 
+    /**
+     * @deprecated
+     */
+    #[Summary('Every derived member')]
+    #[Description('An operation that has all of them.')]
+    public function complete(): AddressFixtureData
+    {
+        return AddressFixtureData::from(['street' => 'x', 'city' => 'y']);
+    }
+
     public function nested(): AddressFixtureData
     {
         return AddressFixtureData::from(['street' => 'x', 'city' => 'y']);
@@ -48,6 +60,8 @@ class ResolverFixtureController extends Controller
 
 beforeEach(function (): void {
     RouteFacade::get('/resolver/things', [ResolverFixtureController::class, 'index']);
+    RouteFacade::get('/resolver/complete', [ResolverFixtureController::class, 'complete'])
+        ->middleware('auth:sanctum');
     RouteFacade::get('/resolver/nested', [ResolverFixtureController::class, 'nested']);
     // No route exists at `/resolver/lone`: its `get` operation pointer, read as shorthand, is
     // this path item.
@@ -228,6 +242,52 @@ it('cites the action only for a rule that is not listed, whatever its name sugge
         ->and(data_get($origin, 'field'))->toBeNull()
         ->and(data_get($origin, 'stages'))->toBe([]);
 })->with(['deprecated.attribute', 'summary.some-later-rule', 'externaldocs.invalid-url']);
+
+it('cites nothing when the finding names a source location other than the operation\'s action', function (
+    ?string $file,
+    ?int $line,
+    bool $cited,
+): void {
+    $method = new ReflectionMethod(ResolverFixtureController::class, 'index');
+    $finding = new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: $file,
+            line: $line === null ? null : $method->getStartLine() + $line,
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/things',
+        ),
+    );
+
+    expect(new FindingOriginResolver()->resolve($finding, resolverMap()) !== null)->toBe($cited);
+})->with([
+    'the action itself' => [__FILE__, 0, true],
+    'another method of the file' => [__FILE__, 9, false],
+    'another file' => [__DIR__ . '/LintOriginTest.php', 0, false],
+    'a file without a line' => [__FILE__, null, true],
+    'no location' => [null, null, true],
+]);
+
+it('looks a listed rule up under the member it reports on', function (string $ruleId, string $member): void {
+    expect(data_get(resolveOrigin($ruleId, uri: '/resolver/complete'), 'pointer'))
+        ->toBe("/paths/~1resolver~1complete/get/{$member}");
+})->with([
+    ['summary.missing', 'summary'],
+    ['operation.summary-equals-description', 'summary'],
+    ['operation.description-missing', 'description'],
+    ['operation.id-missing', 'operationId'],
+    ['operation.id-invalid-chars', 'operationId'],
+    ['operation.id-naming-inconsistent', 'operationId'],
+    ['operation.id-duplicate', 'operationId'],
+    ['operation.tag-missing', 'tags'],
+    ['operation.security-missing', 'security'],
+    ['security.invalid-scope', 'security'],
+    ['security.scheme-undefined', 'security'],
+    ['deprecated.no-replacement', 'deprecated'],
+    ['deprecated.no-sunset-date', 'deprecated'],
+]);
 
 it('lists only registered operation rules, each under a derived operation field', function (): void {
     $operationRules = array_map(

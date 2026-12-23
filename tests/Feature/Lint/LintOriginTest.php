@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route as RouteFacade;
 use Radiergummi\OpenApi\Attributes\Description;
 use Radiergummi\OpenApi\Attributes\ExternalDocs;
+use Radiergummi\OpenApi\Attributes\Spec;
 use Radiergummi\OpenApi\Attributes\Summary;
 use Radiergummi\OpenApi\Attributes\Webhook;
 use Radiergummi\OpenApi\Lint\Finding;
@@ -24,9 +25,11 @@ use Radiergummi\OpenApi\Tests\Fixtures\AddressFixtureData;
 use ReflectionMethod;
 
 use function array_filter;
+use function array_keys;
 use function array_map;
 use function array_values;
 use function json_decode;
+use function ksort;
 
 use const JSON_THROW_ON_ERROR;
 
@@ -57,6 +60,17 @@ class OriginAddressController extends Controller
     }
 
     public function untyped(): mixed
+    {
+        return null;
+    }
+
+    public function untypedOnAnotherDomain(): mixed
+    {
+        return null;
+    }
+
+    #[Spec('pinned')]
+    public function pinned(): mixed
     {
         return null;
     }
@@ -319,28 +333,54 @@ it('handles webhook and closure operations without inventing an action', functio
 });
 
 it('resolves each finding against its own spec\'s map', function (): void {
-    config()->set('openapi.specs', [
-        'narrow' => ['match' => ['prefix' => 'api/origin/addresses/*']],
-    ]);
-    config()->set('openapi.overrides', [
-        'origin.overridden' => ['summary' => 'Summary from config'],
-    ]);
+    // `#[Spec]` takes the route out of the default spec, so each map lacks the other's route.
+    RouteFacade::get('/api/origin/pinned', [OriginAddressController::class, 'pinned']);
+    config()->set('openapi.specs', ['pinned' => ['match' => ['prefix' => 'no/such/prefix/*']]]);
     app()->forgetScopedInstances();
 
     $findings = lintFindingsAsJson(['--explain' => true]);
-    $specsOf = static fn(string $uri): array => array_values(array_unique(array_map(
-        static fn(array $finding): string => $finding['spec'],
-        array_filter(
-            $findings,
-            static fn(array $finding): bool => $finding['spec'] !== null
-                && ltrim((string) $finding['location']['routeUri'], '/') === $uri
-                && isset($finding['origin']['operation']),
-        ),
-    )));
+    $pinned = findingAt($findings, 'operation.return-type-missing', uri: 'api/origin/pinned');
+    $shared = findingAt($findings, 'operation.return-type-missing', uri: 'api/origin/a/b');
 
-    // The route outside the narrow spec has no operation there, so nothing cites one for it.
-    expect($specsOf('api/origin/addresses/{address}'))->toEqualCanonicalizing(['default', 'narrow'])
-        ->and($specsOf('api/origin/overridden'))->toBe(['default']);
+    expect($pinned['spec'])->toBe('pinned')
+        ->and($pinned['origin']['operation']['action'])
+        ->toBe(OriginAddressController::class . '::pinned')
+        ->and($shared['spec'])->toBe('default')
+        ->and($shared['origin']['operation']['action'])
+        ->toBe(OriginAddressController::class . '::untyped');
+});
+
+it('cites nothing for a route whose operation was built from another route', function (): void {
+    // Two domains, one path and method: the document holds one operation for both routes.
+    RouteFacade::domain('one.example.test')
+        ->get('/api/origin/domain', [OriginAddressController::class, 'untyped']);
+    RouteFacade::domain('two.example.test')
+        ->get('/api/origin/domain', [OriginAddressController::class, 'untypedOnAnotherDomain']);
+
+    $origins = [];
+
+    foreach (lintFindingsAsJson(['--explain' => true]) as $finding) {
+        if (
+            $finding['rule_id'] === 'operation.return-type-missing'
+            && $finding['location']['routeUri'] === 'api/origin/domain'
+        ) {
+            $action = $finding['location']['line']
+                === new ReflectionMethod(OriginAddressController::class, 'untyped')->getStartLine()
+                ? 'untyped'
+                : 'untypedOnAnotherDomain';
+            $origins[$action] = $finding['origin']['operation']['action'] ?? null;
+        }
+    }
+
+    ksort($origins);
+
+    // The route the operation was built from keeps its origin; the other one gets none of it.
+    expect(array_keys($origins))->toBe(['untyped', 'untypedOnAnotherDomain'])
+        ->and(array_values(array_filter($origins)))->toHaveCount(1)
+        ->and($origins['untyped'] ?? OriginAddressController::class . '::untyped')
+        ->toBe(OriginAddressController::class . '::untyped')
+        ->and($origins['untypedOnAnotherDomain'] ?? OriginAddressController::class . '::untypedOnAnotherDomain')
+        ->toBe(OriginAddressController::class . '::untypedOnAnotherDomain');
 });
 
 it('reports the same findings with and without origins', function (): void {

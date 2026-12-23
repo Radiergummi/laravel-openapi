@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint;
 
 use Illuminate\Support\Str;
 use Radiergummi\OpenApi\Support\Provenance\JsonPointer;
+use Radiergummi\OpenApi\Support\Provenance\OperationOrigin;
 use Radiergummi\OpenApi\Support\Provenance\SourceMap;
 use Radiergummi\OpenApi\Support\Provenance\SourceMapEntry;
 
@@ -65,7 +66,7 @@ final readonly class FindingOriginResolver
         $operation = ['paths', Str::start($location->routeUri, '/'), $location->routeMethod->value];
         $entry = self::exact($map, $operation);
 
-        if ($entry?->operation === null) {
+        if ($entry?->operation === null || self::declaredElsewhere($location, $entry->operation)) {
             return null;
         }
 
@@ -79,6 +80,22 @@ final readonly class FindingOriginResolver
         return $memberEntry?->exists === true
             ? FindingOrigin::fromEntry($memberEntry)
             : FindingOrigin::fromEntry($entry, operationOnly: true);
+    }
+
+    /**
+     * Whether the finding names a source location other than the action the operation was built
+     * from.
+     *
+     * Routes that differ only in what the document does not key on (their domain) share one
+     * operation, built from one of them. A finding raised for the other is not about that action.
+     */
+    private static function declaredElsewhere(FindingLocation $location, OperationOrigin $operation): bool
+    {
+        if ($location->file === null || $location->line === null) {
+            return false;
+        }
+
+        return $location->file !== $operation->file || $location->line !== $operation->line;
     }
 
     /**
