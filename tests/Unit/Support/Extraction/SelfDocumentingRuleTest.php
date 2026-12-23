@@ -351,4 +351,24 @@ it('still reads a wildcard rule as array elements without a key allowlist', func
         ->and($field->items?->type)->toBe('integer');
 });
 
+// `additionalProperties: false` exempts only keys named under `properties`, so beside an allowlist
+// it would reject the allowlisted keys as well: the pair accepts nothing but `{}`.
+it('emits the allowlist and no additionalProperties for a rule that returns both', function (): void {
+    $collector = new ArrayFindingsCollector();
+    $mapper = new ValidationRulesToSchema($collector);
+
+    $field = $mapper->process([
+        'meta' => [new FakeObjectShapeRule(propertyNames: ['a', 'b'], additionalProperties: false)],
+    ])['fields']['meta'];
+
+    $schema = new OpenApi\Annotations\Schema([]);
+    $field->applyTo($schema);
+
+    expect($schema->type)
+        ->toBe('object')
+        ->and($schema->propertyNames->enum)->toBe(['a', 'b'])
+        ->and(OpenApi\Generator::isDefault($schema->additionalProperties))->toBeTrue()
+        ->and($collector->all())->toBeEmpty();
+});
+
 // endregion
