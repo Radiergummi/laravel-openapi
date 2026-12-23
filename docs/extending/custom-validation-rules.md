@@ -101,7 +101,9 @@ dimensions:
   nothing else is needed to express "these keys, nothing else".
 - **The field becomes an `object` even beside Laravel's `array` rule**, which accepts a keyed array
   as readily as a list: only a keyed one can satisfy a key allowlist. A sibling scalar type
-  (`string`, `integer`, …) is left alone.
+  (`string`, `integer`, …) is left alone. One consequence: an empty value has to be sent as `{}`.
+  Laravel also accepts the empty JSON array `[]` on a field that is not `required`, which
+  `type: object` rejects.
 - **Sibling rules follow the object reading.** `min`, `max`, `between` and `size` beside the `array`
   rule become `minProperties` / `maxProperties`, since Laravel counts the keys of a keyed array.
   A wildcard rule (`'dimensions.*' => ['integer']`) describes the values and is emitted as

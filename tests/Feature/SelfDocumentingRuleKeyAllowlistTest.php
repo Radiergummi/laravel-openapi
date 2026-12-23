@@ -181,6 +181,23 @@ it('agrees with Laravel on which side of the wildcard merges', function (): void
         ->toBeTrue();
 });
 
+// Pins, against the installed framework, that `nullable` is the only wildcard rule that widens
+// what a key declared before it accepts. The others either restrict, or act only once the key's
+// own rules have already failed.
+it('finds no wildcard rule other than nullable that admits what a named key rejects', function (
+    string $wildcardRule,
+): void {
+    $validator = Validator::make(['meta' => ['key' => 'text']], [
+        'meta' => ['array'],
+        'meta.key' => ['integer'],
+        'meta.*' => [$wildcardRule],
+    ]);
+
+    expect($validator->getRules()['meta.key'])
+        ->toBe(['integer', $wildcardRule])
+        ->and($validator->fails())->toBeTrue();
+})->with(['sometimes', 'present', 'bail', 'exclude', 'exclude_if:other,1', 'filled']);
+
 it('reads a bare array property of a Data class as an object under a key allowlist', function (): void {
     Route::post('/oa-fixture/key-allowlist-data', [KeyAllowlistFixtureController::class, 'storeData']);
 
