@@ -537,6 +537,7 @@ visibility).
 | `openapi.response.duplicateStatus` | Two `#[Response]` attributes with the same status on one operation. | `response.duplicate-status` |
 | `openapi.responseHeader.duplicate` | Two `#[ResponseHeader]` attributes with the same name/status. | — |
 | `openapi.response.refAndSchema` | `#[Response]` sets both `ref` and `schema` (schema wins; `ref` is silently dropped). | — |
+| `openapi.response.contentlessStatusHasBody` | `#[Response]` sets `ref` or `schema` on a status that forbids content (204, 205, 304; literal or constant statuses only). The body is left out of the document. | `response.contentless-status-has-body` |
 | `openapi.field.rangeOrdering` | Field attribute has `min* > max*` for `minimum`/`maximum`, `minLength`/`maxLength`, or `minItems`/`maxItems` (literal numerics only). | — |
 | `openapi.queryParam.requiredWithDefault` | `#[QueryParam(required: true, default: …)]` — a default makes the parameter implicitly optional, contradicting `required: true`. | — |
 | `openapi.requestField.nameRequiredOnMethod` | `#[RequestField]` on a method or function omits `name:` — the name cannot be derived from a method target, so the field is silently dropped at generation time. | — |

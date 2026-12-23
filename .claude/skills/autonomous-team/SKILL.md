@@ -141,10 +141,10 @@ single-active-label / closing-keyword / footer invariants.
 | `eligible-issues` | lead | issues the team may admit (filters + tier sort) |
 | `resume-scan` | lead | rebuild the in-flight pipeline from GitHub on startup |
 | `set-phase <num> <phase> [comment]` | lead | move phase: enforce one `agent:*` label + post annotation; on a PR, also clears the closed issue's stale label (issue→PR migration) |
-| `finish-pr <pr> [comment]` | lead | un-draft + squash-merge + delete branch + remove worktree + comment; cleanup is best-effort and warns about leftovers |
+| `finish-pr <pr> [comment]` | lead | un-draft + squash-merge + delete branch + remove the branch's worktrees (per-agent copies included) + comment; cleanup is best-effort and warns about leftovers |
 | `start-issue <type> <N> [slug]` | planner | branch off fresh `origin/main`, empty commit, push; echoes branch. Checks nothing out — the primary checkout stays free |
 | `open-pr <N> <title> [body-file]` | planner | open PR with labels/`Closes`/footer/assignee (`PR_DRAFT=1` for draft; head defaults to the unique pushed `<type>/<N>-*` branch, override with `PR_HEAD`) |
-| `worktree-add <branch>` | coder / docs-writer | add/reuse a worktree under `.claude/worktrees/`; echoes path |
+| `worktree-add <branch> [agent]` | coder / docs-writer / reviewer / surveyor | add/reuse a worktree under `.claude/worktrees/`; echoes path. Without `agent`: the branch's one writable worktree. With `agent`: that agent's private detached copy of the pushed head (`<slug>--<agent>`), for reading and mutation experiments |
 | `sync-branch` | coder / docs-writer | from a worktree: fetch + rebase `origin/main` + `composer check` |
 
 Gates everywhere use **`composer check`** (= `format:check` + `lint` + `test`).
@@ -217,6 +217,14 @@ Auto-squash-merge **only when ALL hold**:
 - **Two independent reviewer approvals** with no open concerns (the two `reviewer` agents review
   separately; a coder's sibling reviewer alone is too thin for an unsupervised merge), **and** the
   diff did not deviate from the agreed plan.
+- **The two reviews were isolated from each other.** Never point two agents at one worktree or
+  one scratchpad directory, whether two reviewers or a reviewer beside a coder. Reviewers verify by
+  mutation (edit `src/`, run the suite, revert), so in a shared tree each can read the other's
+  half-applied experiment as real state, a commit can sweep up a staged revert, and a shared
+  scratchpad shows one reviewer the other's draft before its own verdict is written. When you
+  dispatch a reviewer, give it its agent name and tell it to work in
+  `bin/worktree-add <branch> <agent-name>` and in a scratchpad subdirectory of that same name. Two
+  approvals from a shared tree count as one.
 - **Both approvals are anchored to the current head.** Reviewers name the sha they approved; if
   `headRefOid` has moved since, the approvals are void — re-gate before merging. An unreviewed
   commit has slipped past two approvals this way before (the fix was to `git rebase --onto` back to
