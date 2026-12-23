@@ -128,3 +128,49 @@ it('skips a helper declared in a vendor class', function (): void {
     expect($result->status)->toBeNull()
         ->and($result->note)->toBeNull();
 });
+
+// region The statement window
+
+// Only the first ten statements are read, so "exactly one return" says nothing about a helper
+// that goes on past them.
+it('refuses a helper it would resolve when a later return could be out of sight', function (
+    string $method,
+): void {
+    $result = sameClassHelperReader()->read(SameClassHelperController::class, $method, []);
+
+    expect($result->status)->toBeNull()
+        ->and($result->note)->toContain('longer than the 10 statements');
+})->with([
+    'a body-bearing return as the eleventh statement' => 'longTerminal',
+    'returns nested in a block at the eleventh statement' => 'longNestedSecondReturn',
+    'a body-less early return followed by dead statements' => 'longEarlyReturn',
+    'a body-less try/finally followed by dead statements' => 'longTryFinally',
+]);
+
+it('reads a helper whose whole body is inside the window', function (string $method): void {
+    $result = sameClassHelperReader()->read(SameClassHelperController::class, $method, []);
+
+    expect($result->status)->toBe(204)
+        ->and($result->note)->toBeNull();
+})->with([
+    'ten statements, the return last' => 'windowSizedTerminal',
+    'ten statements and a trailing comment' => 'windowSizedTrailingComment',
+    'a statement holding more than ten nested ones' => 'windowSizedNestedBlock',
+]);
+
+// A long method that is no status helper must not start reporting: the overflow only withdraws
+// a status the reader was about to give.
+it('stays silent on a helper it would not have resolved, whatever its length', function (
+    string $method,
+): void {
+    $result = sameClassHelperReader()->read(SameClassHelperController::class, $method, []);
+
+    expect($result->status)->toBeNull()
+        ->and($result->note)->toBeNull();
+})->with([
+    'eleven statements, the only return last' => 'longSingleReturn',
+    'eleven statements, body-bearing' => 'longBodyBearing',
+    'ten statements, two returns' => 'windowSizedTwoReturns',
+]);
+
+// endregion

@@ -56,6 +56,7 @@ it('keeps the generic label for a helper the library refuses to read', function 
     'body-bearing helper' => ['queueWithBody', '->acceptedwithbody() chain'],
     'body-mutating chain at the call site' => ['queueThenMutated', '->setcontent() chain'],
     'non-success status' => ['retired', '->gone() chain'],
+    'helper longer than the statement window' => ['queueUnlessFound', '->acceptedunlessfound() chain'],
 ]);
 
 it('leaves the labels of other shapes untouched', function (): void {
@@ -81,6 +82,17 @@ it('scores an accepted-helper operation as correctly empty, not genuinely missin
     expect($classified['response'])->toBe('correctlyEmpty')
         ->and($stale['response'])->toBe('genuinelyMissing')
         ->and($unclassified['response'])->toBe('genuinelyMissing');
+});
+
+it('scores an operation whose helper is longer than the statement window as genuinely missing', function (): void {
+    // The library withdraws the status it cannot prove and falls back to a contentless 200.
+    $fallback = ['responses' => ['200' => ['description' => 'OK']]];
+    $noContent = ['responses' => ['204' => ['description' => 'No Content']]];
+
+    expect(survey_operationOutcome($fallback, 'post', [], survey_classifier_record('queueUnlessFound'))['response'])
+        ->toBe('genuinelyMissing')
+        ->and(survey_operationOutcome($noContent, 'delete', [], survey_classifier_record('destroy'))['response'])
+        ->toBe('correctlyEmpty');
 });
 
 it('moves accepted-helper operations out of genuinelyMissing in the metrics and the typedness split', function (): void {

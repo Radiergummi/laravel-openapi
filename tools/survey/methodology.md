@@ -156,7 +156,8 @@ ways:
   `same-class helper (no content, <status>)`, which counts as correctly empty at any status, a `202`
   included: the label is evidence the helper's body was read as body-less, which a bare contentless
   `202` in the spec is not. A helper the library refuses (a delegation to another helper, a response
-  reached through a variable, a body-bearing construction, a non-2xx status) keeps its generic
+  reached through a variable, a body-bearing construction, a non-2xx status, a helper longer than
+  the statement window) keeps its generic
   `->name() chain` label and stays `genuinelyMissing`. An app whose library build predates the
   reader gets the generic label throughout, with a line in `classify.log`.
 - **Checked, where it is matched by hand.** The other labels are pattern-matched in `classify.php`.

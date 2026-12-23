@@ -829,6 +829,62 @@ it('refuses a same-class helper whose derived status is non-2xx', function (): v
         ->and($logger->records[0]['message'])->toContain('500');
 });
 
+it('refuses a same-class helper longer than the statement window and logs one note', function (
+    string $action,
+    string $helper,
+): void {
+    $logger = recordingLogger();
+
+    $response = inlineJsonResolver($logger)->resolvePrimaryResponse(
+        inlineJsonActionDescriptor($action, SameClassHelperController::class),
+    );
+
+    expect($response)->toBeNull()
+        ->and($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['message'])->toContain(sprintf('$this->%s()', $helper))
+        ->and($logger->records[0]['message'])->toContain('longer than the 10 statements');
+})->with([
+    'a body-bearing return past the window' => ['viaLongTerminal', 'longTerminal'],
+    'returns nested in a block past the window' => ['viaLongNestedSecondReturn', 'longNestedSecondReturn'],
+    'a body-less early return' => ['viaLongEarlyReturn', 'longEarlyReturn'],
+    'a body-less try/finally' => ['viaLongTryFinally', 'longTryFinally'],
+]);
+
+it('resolves a same-class helper whose whole body is inside the statement window', function (
+    string $action,
+): void {
+    $logger = recordingLogger();
+
+    $result = inlineJsonResolver($logger)->resolvePrimaryResponse(
+        inlineJsonActionDescriptor($action, SameClassHelperController::class),
+    );
+
+    expect($result)->not->toBeNull()
+        ->and($result->statusIsExplicit)->toBeTrue()
+        ->and($result->response->response)->toBe('204')
+        ->and($logger->records)->toBeEmpty()
+        ->and(sameClassHelperSerialized($result->response))->not->toHaveKey('content');
+})->with([
+    'ten statements' => 'viaWindowSizedTerminal',
+    'ten statements and a trailing comment' => 'viaWindowSizedTrailingComment',
+    'a statement holding more than ten nested ones' => 'viaWindowSizedNestedBlock',
+]);
+
+it('skips a long same-class method that is not a status helper silently', function (string $action): void {
+    $logger = recordingLogger();
+
+    $response = inlineJsonResolver($logger)->resolvePrimaryResponse(
+        inlineJsonActionDescriptor($action, SameClassHelperController::class),
+    );
+
+    expect($response)->toBeNull()
+        ->and($logger->records)->toBeEmpty();
+})->with([
+    'the only return past the window' => 'viaLongSingleReturn',
+    'body-bearing' => 'viaLongBodyBearing',
+    'two returns inside the window' => 'viaWindowSizedTwoReturns',
+]);
+
 it('refuses a same-class helper whose body is chained into a body-mutating call', function (): void {
     $logger = recordingLogger();
 
