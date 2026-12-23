@@ -739,13 +739,56 @@ it('keeps a typed map already on the target over the wildcard value schema in me
         ->and($target->propertyNames->enum)->toBe(['a']);
 });
 
-it('keeps the wildcard descriptor as items when the target is not an object', function (): void {
+it('leaves a list with a declared element type alone in merge mode', function (): void {
     $element = new FieldDescriptor();
-    $element->type = 'integer';
+    $element->maxLength = 10;
 
     $descriptor = new FieldDescriptor();
     $descriptor->propertyNames = ['a'];
+    $descriptor->additionalProperties = true;
     $descriptor->items = $element;
+
+    $target = new OA\Schema([]);
+    $target->type = 'array';
+    $target->items = new OA\Items(['type' => 'string']);
+
+    $descriptor->applyTo($target, overwrite: false);
+
+    expect($target->type)
+        ->toBe('array')
+        ->and($target->items->type)->toBe('string')
+        ->and($target->items->maxLength)->toBe(10)
+        ->and(isUndefined($target->propertyNames))->toBeTrue()
+        ->and(isUndefined($target->additionalProperties))->toBeTrue();
+});
+
+// The type pass documents a bare PHP `array` as a list with a placeholder element schema.
+it('reads a bare array target as an object under a key allowlist', function (bool $overwrite): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->propertyNames = ['a', 'b'];
+    $descriptor->items = $values;
+    $descriptor->minProperties = 1;
+
+    $target = new OA\Schema([]);
+    $target->type = 'array';
+    $target->items = new OA\Items([]);
+
+    $descriptor->applyTo($target, $overwrite);
+
+    expect($target->type)
+        ->toBe('object')
+        ->and(isUndefined($target->items))->toBeTrue()
+        ->and($target->propertyNames->enum)->toBe(['a', 'b'])
+        ->and($target->additionalProperties->type)->toBe('integer')
+        ->and($target->minProperties)->toBe(1);
+})->with([true, false]);
+
+it('keeps a bare array target a list without a key allowlist', function (): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->additionalProperties = false;
 
     $target = new OA\Schema([]);
     $target->type = 'array';
@@ -753,10 +796,27 @@ it('keeps the wildcard descriptor as items when the target is not an object', fu
 
     $descriptor->applyTo($target, overwrite: false);
 
-    expect($target->items->type)
-        ->toBe('integer')
+    expect($target->type)
+        ->toBe('array')
+        ->and($target->items)->toBeInstanceOf(OA\Items::class)
         ->and(isUndefined($target->additionalProperties))->toBeTrue();
 });
+
+it('writes no key constraints onto a schema of another type', function (bool $overwrite): void {
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'string';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->additionalProperties = false;
+
+    $target = new OA\Schema([]);
+    $target->type = 'string';
+
+    $descriptor->applyTo($target, $overwrite);
+
+    expect(isUndefined($target->propertyNames))
+        ->toBeTrue()
+        ->and(isUndefined($target->additionalProperties))->toBeTrue();
+})->with([true, false]);
 
 it('emits key counts', function (): void {
     $descriptor = new FieldDescriptor();
@@ -798,7 +858,7 @@ it('moves the value schema and key counts into the non-null branch of a nullable
 
 // `additionalProperties` does not reach a key that `properties` names, so a named key would
 // otherwise escape the wildcard rule Laravel applies to every value.
-it('applies the wildcard descriptor of an allowlist object to its named properties', function (): void {
+it('restates the wildcard descriptor of an allowlist object on its named properties', function (): void {
     $values = new FieldDescriptor();
     $values->type = 'integer';
     $values->maximum = 10;
@@ -806,14 +866,15 @@ it('applies the wildcard descriptor of an allowlist object to its named properti
     $inheriting = new FieldDescriptor();
     $inheriting->required = true;
 
-    $overriding = new FieldDescriptor();
-    $overriding->maximum = 5;
+    $adding = new FieldDescriptor();
+    $adding->type = 'integer';
+    $adding->minimum = 1;
 
     $descriptor = new FieldDescriptor();
     $descriptor->type = 'object';
     $descriptor->propertyNames = ['a', 'b', 'c'];
     $descriptor->items = $values;
-    $descriptor->properties = ['a' => $inheriting, 'b' => $overriding];
+    $descriptor->properties = ['a' => $inheriting, 'b' => $adding];
 
     $target = new OA\Schema([]);
     $descriptor->applyTo($target);
@@ -823,10 +884,42 @@ it('applies the wildcard descriptor of an allowlist object to its named properti
     expect($first->type)
         ->toBe('integer')
         ->and($first->maximum)->toBe(10)
+        ->and($first->property)->toBe('a')
         ->and($second->type)->toBe('integer')
-        ->and($second->maximum)->toBe(5)
+        ->and($second->minimum)->toBe(1)
+        ->and($second->maximum)->toBe(10)
+        ->and(isUndefined($second->allOf))->toBeTrue()
         ->and($target->required)->toBe(['a'])
         ->and($target->additionalProperties->type)->toBe('integer');
+});
+
+// Laravel applies both rule lists to the key, so neither bound may replace the other.
+it('holds a named property to both schemas where it disagrees with the wildcard', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+    $values->maximum = 5;
+
+    $own = new FieldDescriptor();
+    $own->type = 'integer';
+    $own->maximum = 10;
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $values;
+    $descriptor->properties = ['a' => $own];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    $property = $target->properties[0];
+
+    expect($property->property)
+        ->toBe('a')
+        ->and(isUndefined($property->type))->toBeTrue()
+        ->and($property->allOf)->toHaveCount(2)
+        ->and($property->allOf[0]->maximum)->toBe(5)
+        ->and($property->allOf[1]->maximum)->toBe(10);
 });
 
 it('does not apply array element rules to the named properties of a plain object', function (): void {

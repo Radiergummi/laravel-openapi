@@ -15,4 +15,12 @@ final class KeyAllowlistFixtureController extends Controller
     {
         return [];
     }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function storeData(KeyAllowlistFixtureData $data): array
+    {
+        return [];
+    }
 }

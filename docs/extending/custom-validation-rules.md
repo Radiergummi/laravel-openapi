@@ -106,7 +106,10 @@ dimensions:
   rule become `minProperties` / `maxProperties`, since Laravel counts the keys of a keyed array.
   A wildcard rule (`'dimensions.*' => ['integer']`) describes the values and is emitted as
   `additionalProperties: { type: integer }`, not as array `items`. A key that also has rules of its
-  own (`dimensions.width`) starts from the wildcard's constraints and writes its own over them.
+  own (`dimensions.width`) is held to both, as Laravel does: the two are merged, or kept apart
+  under `allOf` where they set the same keyword differently.
+- **A bare `array` property of a Data class is read as an object too.** A property with a declared
+  element type (`@var list<string>`) stays a list, and gets no key constraints.
 - **Non-string names are dropped** and reported as `rule.invalid-property-name`; an allowlist left
   with no names is not emitted.
 

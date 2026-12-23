@@ -94,21 +94,59 @@ it('emits an allowlist schema that enforces the value type and the key count', f
         ->and(acceptsInstance($weights, [1, 2]))->toBeFalse();
 });
 
-it('applies a wildcard rule under a key allowlist to a key with rules of its own', function (): void {
+it('holds a key with rules of its own to the wildcard rule under a key allowlist as well', function (): void {
     $limits = keyAllowlistProperties()['limits'];
 
     expect($limits)->toEqual([
         'type' => 'object',
         'required' => ['daily'],
-        'properties' => ['daily' => ['type' => 'integer']],
+        'properties' => [
+            'daily' => ['type' => 'integer', 'maximum' => 100],
+            'monthly' => [
+                'allOf' => [
+                    ['type' => 'integer', 'maximum' => 100],
+                    ['type' => 'integer', 'maximum' => 500],
+                ],
+            ],
+        ],
         'propertyNames' => ['enum' => ['daily', 'monthly']],
-        'additionalProperties' => ['type' => 'integer'],
+        'additionalProperties' => ['type' => 'integer', 'maximum' => 100],
     ]);
 
     expect(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 30]))
         ->toBeTrue()
         ->and(acceptsInstance($limits, (object) ['daily' => 'one']))->toBeFalse()
-        ->and(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 'thirty']))->toBeFalse()
+        ->and(acceptsInstance($limits, (object) ['daily' => 101]))->toBeFalse()
+        ->and(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 200]))->toBeFalse()
         ->and(acceptsInstance($limits, (object) ['monthly' => 30]))->toBeFalse()
         ->and(acceptsInstance($limits, (object) ['daily' => 1, 'yearly' => 365]))->toBeFalse();
+});
+
+it('reads a bare array property of a Data class as an object under a key allowlist', function (): void {
+    Route::post('/oa-fixture/key-allowlist-data', [KeyAllowlistFixtureController::class, 'storeData']);
+
+    $properties = generateSpec()['components']['schemas']['KeyAllowlistFixtureData']['properties'];
+
+    expect($properties['dimensions']['type'])
+        ->toBe('object')
+        ->and($properties['dimensions']['propertyNames'])->toBe(['enum' => ['width', 'height']])
+        ->and($properties['dimensions'])->not->toHaveKey('items')
+        ->and($properties['weights']['type'])->toBe('object')
+        ->and($properties['weights']['additionalProperties'])->toBe(['type' => 'integer'])
+        ->and($properties['weights']['minProperties'])->toBe(1)
+        ->and($properties['weights'])->not->toHaveKey('items')
+        ->and($properties['weights'])->not->toHaveKey('minItems')
+        ->and(acceptsInstance($properties['dimensions'], (object) ['width' => 1]))->toBeTrue()
+        ->and(acceptsInstance($properties['dimensions'], (object) ['depth' => 1]))->toBeFalse();
+});
+
+it('leaves a Data class property with a declared element type a list', function (): void {
+    Route::post('/oa-fixture/key-allowlist-data', [KeyAllowlistFixtureController::class, 'storeData']);
+
+    $tags = generateSpec()['components']['schemas']['KeyAllowlistFixtureData']['properties']['tags'];
+
+    expect($tags['type'])
+        ->toBe('array')
+        ->and($tags['items'])->toBe(['type' => 'string'])
+        ->and($tags)->not->toHaveKey('propertyNames');
 });

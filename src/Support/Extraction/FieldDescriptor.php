@@ -8,7 +8,11 @@ use OpenApi\Annotations as OA;
 use OpenApi\Generator;
 use Radiergummi\OpenApi\Support\Generator\NullableSchema;
 
+use function get_object_vars;
+use function Radiergummi\OpenApi\copy_schema_fields;
 use function Radiergummi\OpenApi\is_defined;
+use function Radiergummi\OpenApi\is_schema_field;
+use function Radiergummi\OpenApi\is_unconstrained_schema;
 use function Radiergummi\OpenApi\is_undefined;
 
 /**
@@ -141,6 +145,18 @@ final class FieldDescriptor
                 || is_defined($target->allOf)
                 || is_defined($target->anyOf));
 
+        // A bare PHP `array` is typed as a list only for want of evidence, and a key allowlist is
+        // evidence that it is keyed. A declared element type is left to stand.
+        if (
+            $this->propertyNames !== null
+            && $target->type === 'array'
+            && (is_undefined($target->items) || is_unconstrained_schema($target->items))
+        ) {
+            $target->type = 'object';
+            // @phpstan-ignore assign.propertyType (upstream types the field without its unset sentinel)
+            $target->items = Generator::UNDEFINED;
+        }
+
         if (!$alreadyComposed && $this->type !== null && ($overwrite || is_undefined($target->type))) {
             $target->type = $this->type;
 
@@ -222,13 +238,14 @@ final class FieldDescriptor
             foreach ($this->properties as $name => $childDescriptor) {
                 $childProperty = new OA\Property(['property' => $name]);
 
-                // `additionalProperties` passes over a named key, so the wildcard's constraints
-                // are laid down here first and the key's own rules written over them.
-                if ($itemsAreValues) {
-                    $this->items?->applyTo($childProperty);
+                // `additionalProperties` passes over a named key, so the wildcard has to be
+                // restated on it.
+                if ($itemsAreValues && $this->items !== null) {
+                    self::applyBoth($this->items, $childDescriptor, $childProperty);
+                } else {
+                    $childDescriptor->applyTo($childProperty);
                 }
 
-                $childDescriptor->applyTo($childProperty);
                 $childProperties[] = $childProperty;
 
                 if ($childDescriptor->required === true) {
@@ -272,8 +289,40 @@ final class FieldDescriptor
     }
 
     /**
-     * Writes the object key constraints. In merge mode, only onto a plain schema: beside a `$ref`
-     * or a composition they would apply to members declared elsewhere.
+     * Writes onto `$target` a schema that holds a value to both descriptors, as Laravel holds a
+     * key to its own rules and to the wildcard's.
+     */
+    private static function applyBoth(
+        FieldDescriptor $wildcard,
+        FieldDescriptor $own,
+        OA\Schema $target,
+    ): void {
+        $shared = new OA\Schema([]);
+        $wildcard->applyTo($shared);
+
+        $specific = new OA\Schema([]);
+        $own->applyTo($specific);
+
+        foreach (get_object_vars($specific) as $field => $value) {
+            $other = $shared->{$field};
+
+            // Keywords of one schema are already a conjunction. Only a keyword both sides set,
+            // each to its own value, needs the two kept apart.
+            if (is_schema_field($field, $value) && is_defined($other) && $other !== $value) {
+                $target->allOf = [$shared, $specific];
+
+                return;
+            }
+        }
+
+        copy_schema_fields($shared, $target);
+        copy_schema_fields($specific, $target);
+    }
+
+    /**
+     * Writes the object key constraints, onto an object schema only: no other type has keys. In
+     * merge mode a `$ref` or a composition is left alone as well, since beside either they would
+     * apply to members declared elsewhere.
      */
     private function applyKeyConstraints(
         OA\Schema $target,
@@ -282,6 +331,10 @@ final class FieldDescriptor
         ?FieldDescriptor $values,
     ): void {
         if (!$overwrite && ($alreadyComposed || is_defined($target->ref))) {
+            return;
+        }
+
+        if (is_defined($target->type) && $target->type !== 'object') {
             return;
         }
 
