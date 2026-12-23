@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Squash-merge a green, approved, non-controversial PR and clean up after it:
 # merge + delete remote branch (the PR's `Closes #N` auto-closes the issue),
-# remove the branch's worktree, prune, and post the closing annotation.
+# remove the branch's worktrees (per-agent copies included), prune, and post the closing
+# annotation.
 #
 # Usage: finish-pr <pr-number> [comment...]
 # Run from the primary checkout (not from inside the worktree being removed).
@@ -30,9 +31,12 @@ leftovers=()
 root=$(git rev-parse --show-toplevel)
 slug=$(printf '%s' "$branch" | tr '/' '-')
 path="${root}/.claude/worktrees/${slug}"
-if [ -d "$path" ]; then
-  git worktree remove "$path" --force 2>/dev/null || leftovers+=("worktree ${path}")
-fi
+# The branch's own worktree, then every per-agent copy of it (<slug>--<agent>).
+for candidate in "$path" "$path"--*; do
+  if [ -d "$candidate" ]; then
+    git worktree remove "$candidate" --force 2>/dev/null || leftovers+=("worktree ${candidate}")
+  fi
+done
 git worktree prune 2>/dev/null || true
 
 # Branch is now unreferenced — delete it locally and on the remote.
