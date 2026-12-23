@@ -25,6 +25,9 @@ use Radiergummi\OpenApi\Support\Generator\OperationIdDeriver;
 use Radiergummi\OpenApi\Support\Generator\OverrideMatcher;
 use Radiergummi\OpenApi\Support\Generator\TagDeriver;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
+use Radiergummi\OpenApi\Support\Provenance\JsonPointer;
+use Radiergummi\OpenApi\Support\Provenance\OperationOrigin;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
 use ReflectionClass;
 use ReflectionException;
@@ -54,6 +57,7 @@ final readonly class PathsStage implements SpecStage
         private InclusionEvaluator $evaluator,
         private Dispatcher $events,
         private FindingsCollector $findings,
+        private SourceMapRecorder $sourceMap,
         private TagDeriver $tagDeriver = new TagDeriver(),
         private OperationIdDeriver $operationIdDeriver = new OperationIdDeriver(),
     ) {}
@@ -153,6 +157,15 @@ final readonly class PathsStage implements SpecStage
             }
 
             $context->bindAction($operationSchema, $verbAction);
+
+            if ($this->sourceMap->recording) {
+                $this->sourceMap->recordOperation(
+                    JsonPointer::fromTokens($pathItem instanceof OA\Webhook
+                        ? ['webhooks', (string) $pathItem->webhook, $method->value]
+                        : ['paths', (string) $pathItem->path, $method->value]),
+                    OperationOrigin::fromDescriptor($verbAction, $resolved->provenance),
+                );
+            }
 
             OpenApiExtensions::applyOperationTransformers(
                 $operationSchema,

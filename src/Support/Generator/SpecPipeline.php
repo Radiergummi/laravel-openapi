@@ -13,7 +13,9 @@ use OpenApi\Generator;
 use Radiergummi\OpenApi\Contracts\Generator\SpecStage;
 use Radiergummi\OpenApi\Generator\GenerationContext;
 use Radiergummi\OpenApi\Registry\OpenApiRegistry;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Support\Spec\SpecDefinition;
+use RuntimeException;
 
 use function assert;
 
@@ -33,12 +35,14 @@ final readonly class SpecPipeline
     public function __construct(
         private OpenApiRegistry $registry,
         private Container $container,
+        private SourceMapRecorder $sourceMap,
     ) {}
 
     /**
      * Runs the pipeline against the given spec.
      *
      * @throws BindingResolutionException
+     * @throws RuntimeException
      */
     public function run(SpecDefinition $spec, string $environment): OpenApi
     {
@@ -55,6 +59,7 @@ final readonly class SpecPipeline
                 $stage = $this->container->make($stageClass);
                 assert($stage instanceof SpecStage);
                 $stage->apply($document, $context);
+                $this->sourceMap->recordStage($stageClass, $document);
             }
 
             return $document;

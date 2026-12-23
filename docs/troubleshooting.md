@@ -134,6 +134,53 @@ field it produced — `summary`, `description`, success `status`, `tags`,
 attribute shown winning over the convention it superseded. See
 [Explaining derived fields with `--fields`](multi-spec.md#explaining-derived-fields-with---fields).
 
+## Where does this value in the spec come from?
+
+`openapi:why` starts from a route. When you start from the document instead, a
+value you are looking at in the YAML or in the playground, ask for it by its
+JSON Pointer:
+
+```bash
+php artisan openapi:explain /paths/api/flights/{flight}/get/summary
+php artisan openapi:explain '#/components/schemas/FlightData/properties/status'
+php artisan openapi:explain /info --spec=public --json
+```
+
+Path keys may be typed with plain slashes, as above; the escaped form
+(`/paths/~1api~1flights~1{flight}/get`) and the `#/` fragment form work too.
+The command generates the spec once with attribution switched on and reports,
+from coarse to fine:
+
+- **The pipeline stage that last wrote the value**, and any earlier stage it
+  passed through. A summary rewritten by `config('openapi.overrides')` shows
+  `OverridesStage`, with `PathsStage` as the earlier writer; a value changed by
+  a registered transformer shows `TransformersStage`.
+- **For anything inside an operation**, the controller action it was built
+  from, with file and line, and the route name.
+- **For a derived operation field** (`summary`, `description`, `tags`,
+  `operationId`, `deprecated`, `externalDocs`, `security`, and the primary
+  response's status), the source that won and the candidates it superseded,
+  the same record `openapi:why --fields` prints. If a later stage rewrote the
+  field, the record is labelled as describing the value *as built*.
+- **For anything inside a component schema**, the builder that produced the
+  schema, the class it was built from, and whether the build was degraded.
+
+Pointing at an object or a list summarises the values below it by stage. A
+pointer the document does not have exits non-zero and names the nearest node
+that does exist, plus the stage that removed the value if an earlier stage had
+written it. When the pointer runs through a `$ref`, the output names the
+target to explain next.
+
+Two limits are worth knowing. Stage attribution means *the last stage that
+changed the value at that pointer*, so a stage that reorders a list is
+reported as the writer of every element whose position moved. And below the
+operation fields listed above, the finest answer is the stage and the action:
+a single request-body property or parameter is not yet traced to the
+validation rule or type that produced it.
+
+Attribution is recorded only for this command. `openapi:generate`, the served
+spec, and `openapi:lint` do not pay for it.
+
 ## I changed a Data/FormRequest and the spec still shows the old shape
 
 Run `php artisan openapi:clear` to drop the cached spec. Until you regenerate

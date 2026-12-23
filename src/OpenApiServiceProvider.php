@@ -14,6 +14,7 @@ use Override;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Console\ClearCommand;
 use Radiergummi\OpenApi\Console\DiffConfigCommand;
+use Radiergummi\OpenApi\Console\ExplainCommand;
 use Radiergummi\OpenApi\Console\GenerateCommand;
 use Radiergummi\OpenApi\Console\LintCommand;
 use Radiergummi\OpenApi\Console\WhyCommand;
@@ -98,6 +99,7 @@ class OpenApiServiceProvider extends ServiceProvider
                 ClearCommand::class,
                 WhyCommand::class,
                 DiffConfigCommand::class,
+                ExplainCommand::class,
             ]);
         }
 
