@@ -471,7 +471,7 @@ it('keeps style/explode on an array parameter independent of nullable/enum item 
     $tags = queryParameterNamed($parameters, 'tags[]');
 
     expect($tags?->schema->type)->toBe('array')
-        ->and($tags?->schema->items->enum)->toBe(['red', 'green', 'blue'])
+        ->and($tags?->schema->items->enum)->toBe(['red', 'green', 'blue', null])
         ->and($tags?->style)->toBe('form')
         ->and($tags?->explode)->toBeTrue();
 });
