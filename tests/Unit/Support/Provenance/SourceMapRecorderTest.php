@@ -296,6 +296,37 @@ it('names the stage that removed a value an earlier stage wrote', function (): v
         ->and($entry->removedBy)->toBe(TransformersStage::class);
 });
 
+it('still finds the operation behind a plain-slash pointer once its whole path item is gone', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+
+    $recorder->recordOperation('/paths/~1api~1users/get', sourceMapOrigin(), $operation);
+    $recorder->recordTransformedOperation('/paths/~1api~1users/get', $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    $document->paths = [];
+    $recorder->recordStage(TransformersStage::class, $document);
+
+    $map = $recorder->build([], []);
+    $plain = $map->explain('/paths/api/users/get/summary');
+    $escaped = $map->explain('/paths/~1api~1users/get/summary');
+    $pathItem = $map->explain('/paths/api/users');
+
+    expect($plain->pointer)->toBe('/paths/~1api~1users/get/summary')
+        ->and($plain->exists)->toBeFalse()
+        ->and($plain->removedBy)->toBe(TransformersStage::class)
+        ->and($plain->operation?->routeName)->toBe('users.index')
+        ->and($plain->field?->source)->toBe('convention')
+        ->and($plain->fieldChangedBy)->toBe(TransformersStage::class)
+        ->and($plain)->toEqual($escaped)
+        ->and($pathItem->pointer)->toBe('/paths/~1api~1users')
+        ->and($pathItem->removedBy)->toBe(TransformersStage::class);
+});
+
 it('reports the nearest existing ancestor of an absent pointer', function (): void {
     $entry = recordedSourceMap()->explain('/paths/api/users/get/requestBody/content');
 

@@ -164,6 +164,13 @@ final readonly class SourceMap
         }
 
         $tokens = [...$ancestor, ...($remainder ?? $asked)];
+
+        // With the whole path item gone there is no key left to resolve a plain-slash path against,
+        // so the canonical tokens are recovered from what was recorded about it instead.
+        if ($this->operationFor($tokens) === null) {
+            $tokens = $this->recoverTokens($asked) ?? $tokens;
+        }
+
         $canonical = JsonPointer::fromTokens($tokens);
 
         // A derived field that is gone still has its record: something removed what was built.
@@ -251,6 +258,45 @@ final readonly class SourceMap
 
             if ($candidate === $asked || str_starts_with($candidate, $asked . '/')) {
                 return $stage;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Rebuilds the canonical tokens of a pointer the document no longer resolves, from the
+     * operations and removals recorded while it still did.
+     *
+     * @param list<string> $asked
+     *
+     * @return ?list<string>
+     */
+    private function recoverTokens(array $asked): ?array
+    {
+        $askedForm = self::looseForm($asked);
+
+        foreach (array_keys($this->operations) as $pointer) {
+            $operation = JsonPointer::tokens($pointer);
+
+            // The pointer asked for is the operation or lies inside it.
+            for ($length = count($operation); $length <= count($asked); $length++) {
+                if (self::looseForm(array_slice($asked, 0, $length)) === self::looseForm($operation)) {
+                    return [...$operation, ...array_slice($asked, $length)];
+                }
+            }
+        }
+
+        foreach (array_keys($this->removals) as $pointer) {
+            $removed = JsonPointer::tokens($pointer);
+
+            // The pointer asked for is the removed value or one of its ancestors.
+            for ($length = 1; $length <= count($removed); $length++) {
+                $prefix = array_slice($removed, 0, $length);
+
+                if (self::looseForm($prefix) === $askedForm) {
+                    return $prefix;
+                }
             }
         }
 
