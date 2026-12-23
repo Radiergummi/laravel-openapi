@@ -173,6 +173,7 @@ it('refuses a lone throw it cannot map soundly, and says so', function (
         'a response of its own',
         ['400', 'default'],
     ],
+    'a mapped validation subclass with a response' => ['validationSubclassWithResponse', 'a response of its own'],
     'a validation exception with a named argument' => ['validationNamedArgument', 'a response of its own'],
     'a validation exception with unpacked arguments' => ['validationUnpacked', 'a response of its own'],
 ]);
@@ -191,6 +192,10 @@ it('leaves a body that is not a lone throw as it was, without a note', function 
     'the throw, a comment, a statement' => ['throwCommentStatement', ['default']],
     // A two-node window with no-ops dropped would see a lone throw in each of these.
     'the throw, a commented empty statement, a statement' => ['throwEmptyStatementStatement', ['default']],
+    'the throw, ten commented empty statements, a statement' => [
+        'throwManyEmptyStatementsStatement',
+        ['default'],
+    ],
     'a commented empty statement, the throw, a statement' => ['emptyStatementThrowStatement', ['default']],
     'a statement, a comment, the throw' => ['statementCommentThrow', ['default']],
     'a conditional throw before another' => ['conditional', ['default']],

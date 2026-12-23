@@ -9,6 +9,8 @@ use Radiergummi\OpenApi\Plugins\Core\Support\SoleThrowReader;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
 use Radiergummi\OpenApi\Support\Routing\ThrowsExtractor;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\GoneFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrowFixtureController;
 use Radiergummi\OpenApi\Tests\Fixtures\TeapotException;
 
 uses()->group('openapi');
@@ -171,6 +173,37 @@ it('resolves the descriptor but sets exceptionClass to null for a non-loadable c
     expect($result[0]->status)->toBe(503);
     expect($result[0]->description)->toBe('Unavailable');
     expect($result[0]->exceptionClass)->toBeNull();
+});
+
+// endregion
+
+// region Implicit throw of a never action
+
+it('describes the lone throw of a never action with the class it throws', function (): void {
+    $method = new ReflectionMethod(NeverThrowFixtureController::class, 'attributed');
+    $descriptor = new ActionDescriptor(
+        route: new Route(['GET'], '/test', [NeverThrowFixtureController::class, 'attributed']),
+        controller: $method->getDeclaringClass(),
+        method: $method,
+        summary: null,
+        description: null,
+        throws: [],
+    );
+    $collector = new ArrayFindingsCollector();
+    $contributor = new ThrowsErrorContributor(
+        findings: $collector,
+        throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
+    );
+
+    $result = $contributor->contribute($descriptor);
+
+    expect($result)->toHaveCount(1)
+        ->and($result[0]->status)->toBe(410)
+        ->and($result[0]->description)->toBe('The resource is gone for good.')
+        ->and($result[0]->exceptionClass)->toBe(GoneFixtureException::class)
+        ->and($result[0]->action)->toBe($descriptor)
+        ->and($collector->all())->toBe([]);
 });
 
 // endregion

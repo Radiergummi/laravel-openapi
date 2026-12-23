@@ -328,8 +328,11 @@ type alone (Tier-0, no body parsing). App subclasses of each are matched too:
 
   Limits shared with `@throws`: the mapping is taken at its word. A class
   mapped to one status whose own `render()` method or constructor serves
-  another is documented as mapped; so is an exception whose response an
-  exception handler registered in the application rewrites. And an argument
+  another is documented as mapped: with `#[ExceptionResponse(status: 451)]`
+  on an `HttpException` subclass whose own constructor passes a status on,
+  `throw new Legal(503)` is documented as 451 and served as 503. So is an
+  exception whose response an exception handler registered in the application
+  rewrites. And an argument
   that itself never returns (`new X(abort(403))`) makes the documented status
   unreachable.
 - **`RedirectResponse`** — a `302 Found` with a `Location` response header

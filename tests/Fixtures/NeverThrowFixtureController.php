@@ -16,6 +16,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\GoneFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\ShortNameFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\StatusArgumentFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\TeapotFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\ValidationFixtureException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -219,6 +220,11 @@ class NeverThrowFixtureController extends Controller
         throw new ValidationException($this->validator, response()->json(['message' => 'x'], 400));
     }
 
+    public function validationSubclassWithResponse(): never
+    {
+        throw new ValidationFixtureException($this->validator, response()->noContent(400));
+    }
+
     public function validationNamedArgument(): never
     {
         throw new ValidationException(validator: $this->validator);
@@ -263,6 +269,26 @@ class NeverThrowFixtureController extends Controller
     {
         throw new NotFoundHttpException();
         /* a commented empty statement leaves a no-op node between the two */ ;
+        $unreachable = 1;
+    }
+
+    /**
+     * Ten no-op nodes between the throw and the statement that ends the claim to a lone throw:
+     * only a count over the whole body sees it.
+     */
+    public function throwManyEmptyStatementsStatement(): never
+    {
+        throw new NotFoundHttpException();
+        /* 1 */ ;
+        /* 2 */ ;
+        /* 3 */ ;
+        /* 4 */ ;
+        /* 5 */ ;
+        /* 6 */ ;
+        /* 7 */ ;
+        /* 8 */ ;
+        /* 9 */ ;
+        /* 10 */ ;
         $unreachable = 1;
     }
 

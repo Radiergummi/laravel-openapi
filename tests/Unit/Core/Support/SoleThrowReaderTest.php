@@ -78,6 +78,7 @@ it('refuses a lone throw with one note naming the action and the reason', functi
     ['bareHttpException', 'HttpException takes its status as a constructor argument'],
     ['statusArgument', 'StatusArgumentFixtureException takes its status as a constructor argument'],
     ['validationWithResponse', 'ValidationException can be given a response of its own'],
+    ['validationSubclassWithResponse', 'ValidationFixtureException can be given a response of its own'],
     ['validationNamedArgument', 'ValidationException can be given a response of its own'],
     ['validationUnpacked', 'ValidationException can be given a response of its own'],
 ]);
@@ -90,6 +91,7 @@ it('reads nothing and logs nothing where the body is not a lone throw', function
     'commentThrowStatement',
     'throwCommentStatement',
     'throwEmptyStatementStatement',
+    'throwManyEmptyStatementsStatement',
     'emptyStatementThrowStatement',
     'statementCommentThrow',
     'conditional',
