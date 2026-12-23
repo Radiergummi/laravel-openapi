@@ -21,6 +21,7 @@ use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
+use Radiergummi\OpenApi\Support\Generator\NullableSchema;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use Radiergummi\OpenApi\Support\Types\TypeNodeResolver;
@@ -654,8 +655,8 @@ final class EloquentModelToSchema
     /**
      * Enriches a property with migration-declared signals, but only where the cast / `@property` /
      * attribute left the field undefined. The migration is authored and never-wrong, yet ranks below
-     * those richer sources, so every write is guarded by `is_undefined`. Nullability only relaxes a
-     * scalar type to include `null`; it never touches the `required` derivation.
+     * those richer sources, so every write is guarded by `is_undefined`. Nullability only makes the
+     * property admit `null`; it never touches the `required` derivation.
      *
      * The model's static `$attributes` is the lowest-precedence `default` source: it fills only where
      * the cast / `@property` / attribute and the migration `->default()` all left `default` undefined.
@@ -754,15 +755,21 @@ final class EloquentModelToSchema
     }
 
     /**
-     * Widens a property's scalar type to admit null (`string` → `['string', 'null']`), the OAS 3.1
-     * nullable idiom. A property with no resolved type or an already-nullable union is left alone.
+     * Makes a property admit null, the OAS 3.1 way. A resolved type is widened in place (`string` →
+     * `['string', 'null']`), and an already-nullable union is left alone.
+     *
+     * A property with no resolved type goes through the shared nullability rule instead. That
+     * leaves it untouched unless it carries a keyword that rejects null, which for a migration
+     * column means the members of an `enum()`: those are split into a `oneOf` beside a null branch.
      */
     private function relaxToNullable(OA\Property $property): void
     {
         $type = $property->type;
 
-        // No resolved type to widen (the undefined sentinel is itself a string, so guard it first).
+        // The undefined sentinel is itself a string, so guard it first.
         if (is_undefined($type)) {
+            NullableSchema::applyTo($property);
+
             return;
         }
 
@@ -791,10 +798,12 @@ final class EloquentModelToSchema
      * `format` is defined per format, and `enum` is a value-level constraint whose applicability
      * depends on its members' own types.
      *
-     * Only the outer node is read, which is complete solely because the nullability split runs
+     * Only the outer node is read, which is complete solely because a typed property is split
      * before the migration writes, and those skip a property that is already split: no migration
-     * keyword ever sits inside a branch. Move the split downstream of them and a split property
-     * would carry an inapplicable keyword inside its branch, where this pass cannot see it.
+     * keyword ever sits inside a typed branch. Move that split downstream of them and a split
+     * property would carry an inapplicable keyword inside its branch, where this pass cannot see
+     * it. The one split that does run after the writes is a nullable column with no resolved
+     * type, and a branch without a type has no keyword that is inapplicable to it.
      *
      * @param class-string<Model> $modelClass
      */
