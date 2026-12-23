@@ -23,6 +23,8 @@ final readonly class Finding implements Arrayable, JsonSerializable
 
     /**
      * @param array<string, mixed> $context
+     * @param ?FindingOrigin       $origin  Where the reported value came from. Set only by
+     *                                      `openapi:lint --explain`, after the rules have run.
      */
     public function __construct(
         public string $ruleId,
@@ -32,6 +34,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
         public ?string $fixHint = null,
         public array $context = [],
         public ?string $spec = null,
+        public ?FindingOrigin $origin = null,
     ) {}
 
     /**
@@ -47,6 +50,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
             fixHint: $this->fixHint,
             context: $this->context,
             spec: $this->spec,
+            origin: $this->origin,
         );
     }
 
@@ -63,6 +67,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
             fixHint: $this->fixHint,
             context: $this->context,
             spec: $this->spec,
+            origin: $this->origin,
         );
     }
 
@@ -81,6 +86,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
             fixHint: $this->fixHint,
             context: [...$this->context, ...$extra],
             spec: $this->spec,
+            origin: $this->origin,
         );
     }
 
@@ -94,6 +100,28 @@ final readonly class Finding implements Arrayable, JsonSerializable
             fixHint: $this->fixHint,
             context: $this->context,
             spec: $spec,
+            origin: $this->origin,
+        );
+    }
+
+    /**
+     * Return a copy citing where the reported value came from; null leaves the finding as it is.
+     */
+    public function withOrigin(?FindingOrigin $origin): self
+    {
+        if ($origin === null) {
+            return $this;
+        }
+
+        return new self(
+            ruleId: $this->ruleId,
+            severity: $this->severity,
+            message: $this->message,
+            location: $this->location,
+            fixHint: $this->fixHint,
+            context: $this->context,
+            spec: $this->spec,
+            origin: $origin,
         );
     }
 
@@ -109,7 +137,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
     #[Override]
     public function toArray(): array
     {
-        return [
+        $finding = [
             'rule_id' => $this->ruleId,
             'level' => $this->severity->value,
             'message' => $this->message,
@@ -118,5 +146,12 @@ final readonly class Finding implements Arrayable, JsonSerializable
             'context' => $this->context,
             'spec' => $this->spec,
         ];
+
+        // Absent, not null, without an origin: the payload of an ordinary run does not change.
+        if ($this->origin !== null) {
+            $finding['origin'] = $this->origin->toArray();
+        }
+
+        return $finding;
     }
 }

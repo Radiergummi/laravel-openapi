@@ -113,6 +113,10 @@ final class GithubFormatter implements Formatter
             }
         }
 
+        if ($finding->origin !== null) {
+            $body .= ' Origin: ' . implode('; ', $finding->origin->lines());
+        }
+
         return $this->encodeBody($body);
     }
 }
