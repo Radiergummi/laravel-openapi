@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Resources\Json\JsonResource;
 use OpenApi\Annotations as OA;
 use Override;
+use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
@@ -26,6 +27,7 @@ use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Routing\ResourceTarget;
 use Radiergummi\OpenApi\Support\Extraction\EloquentModelToSchema;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use ReflectionClass;
 use ReflectionException;
 use Symfony\Component\HttpFoundation\Response as HttpFoundationResponse;
@@ -38,20 +40,30 @@ use function sprintf;
  *
  * Returns null when the action is not a resource endpoint, when it returns a collection type whose
  * item class is undeclared (the latter is reported by the `resource.response-ambiguous` lint rule),
- * or when the authored status cannot carry a resource body at all.
+ * or when the authored status is not a success. A success that forbids content (`204`, `205`) is
+ * documented under its own status, without the envelope.
  */
 #[Scoped]
-final readonly class ResourceResponseResolver implements PrimaryResponseResolver
+final class ResourceResponseResolver implements PrimaryResponseResolver
 {
+    /**
+     * Actions whose refused resource has been noted this run, so an action reached through several
+     * routes or verbs is reported once.
+     *
+     * @var array<string, true>
+     */
+    private array $notedRefusals = [];
+
     public function __construct(
-        private ResourceTargetLocator $locator,
-        private SchemaFromResource $schemaFromResource,
-        private ResourceEnvelopeFactory $envelopeFactory,
-        private EloquentModelToSchema $modelToSchema,
-        private ComponentSchemaRegistry $componentRegistry,
-        private FindingsCollector $findings,
-        private ResourceToArrayReader $toArrayReader,
-        private WrappedModelLocator $wrappedModelLocator,
+        private readonly ResourceTargetLocator $locator,
+        private readonly SchemaFromResource $schemaFromResource,
+        private readonly ResourceEnvelopeFactory $envelopeFactory,
+        private readonly EloquentModelToSchema $modelToSchema,
+        private readonly ComponentSchemaRegistry $componentRegistry,
+        private readonly FindingsCollector $findings,
+        private readonly ResourceToArrayReader $toArrayReader,
+        private readonly WrappedModelLocator $wrappedModelLocator,
+        private readonly LoggerInterface $logger,
     ) {}
 
     /**
@@ -68,10 +80,10 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
 
         // Ahead of every other step on purpose: an authored status that cannot carry the envelope
         // means this response does not exist, so nothing may be emitted or registered for it.
-        // With the Core plugin enabled the inline-JSON resolver claims a `204` first, so only a
-        // registry assembled without Core reaches this guard with one.
-        if (!$target->carriesBody) {
-            return null;
+        if ($target->authoredStatus !== null && !$target->carriesBody) {
+            $this->noteRefusedResource($descriptor, $target->authoredStatus);
+
+            return $this->contentlessResponse($target->authoredStatus);
         }
 
         $this->emitEmptyResourceFinding($descriptor, $target);
@@ -91,6 +103,75 @@ final readonly class ResourceResponseResolver implements PrimaryResponseResolver
             'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
             'content' => [MediaType::Json->schema($envelope)],
         ]), statusIsExplicit: $target->authoredStatus !== null);
+    }
+
+    /**
+     * The response for an authored status that cannot carry the envelope: the status alone when it
+     * is a success RFC 9110 forbids content on, nothing otherwise.
+     *
+     * The status is certain even though the body is refused, so yielding it would let the route
+     * convention document a success the action never returns. A non-2xx is an error response and
+     * must not claim the primary slot. With the Core plugin enabled the inline-JSON resolver has
+     * already claimed an unattributed action, so this is reached with one only on an action
+     * carrying `#[ResponseResource]`, or in a registry assembled without Core.
+     */
+    private function contentlessResponse(int $status): ?PrimaryResponse
+    {
+        if (!HttpStatus::forbidsContent($status) || $status < 200 || $status >= 300) {
+            return null;
+        }
+
+        return PrimaryResponse::of(new OA\Response([
+            'response' => (string) $status,
+            'description' => HttpFoundationResponse::$statusTexts[$status] ?? sprintf('HTTP %d', $status),
+        ]), statusIsExplicit: true);
+    }
+
+    /**
+     * Notes, once per action and run, that a resource went undocumented because of the status it
+     * is returned under.
+     *
+     * The wording has to hold on an action that already carries `#[ResponseResource]`, so unlike
+     * the return-expression reader's notice it never advises adding that attribute: the resource is
+     * known here, and it is the status that needs the author's attention.
+     */
+    private function noteRefusedResource(ActionDescriptor $descriptor, int $status): void
+    {
+        $method = $descriptor->method;
+
+        if ($method === null) {
+            return;
+        }
+
+        $action = sprintf('%s::%s', $method->getDeclaringClass()->getName(), $method->getName());
+
+        if (isset($this->notedRefusals[$action])) {
+            return;
+        }
+
+        $this->notedRefusals[$action] = true;
+
+        $this->logger->notice(match (true) {
+            !HttpStatus::forbidsContent($status) => sprintf(
+                '%s returns a resource under an authored %d, which is not a success status; no '
+                . 'resource response is documented.',
+                $action,
+                $status,
+            ),
+            HttpStatus::bodyIsStrippedBeforeSending($status) => sprintf(
+                '%s returns a resource under an authored %d, which cannot carry a response body; '
+                . 'the status is documented without the resource.',
+                $action,
+                $status,
+            ),
+            default => sprintf(
+                '%s returns a resource under an authored %d, which cannot carry a response body; '
+                . 'the status is documented without the resource. The application still sends '
+                . 'it at runtime.',
+                $action,
+                $status,
+            ),
+        });
     }
 
     /**

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Routing;
 
-/**
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
+
+/*
  * The resource an action returns: its class and cardinality. When no concrete resource is named
  * but the wrapped model is knowable, `modelClass` is set instead. A target with neither is
  * ambiguous: the collection item class cannot be derived.
@@ -24,8 +26,7 @@ final class ResourceTarget
         get => $this->authoredStatus === null || (
             $this->authoredStatus >= 200
             && $this->authoredStatus < 300
-            && $this->authoredStatus !== 204
-            && $this->authoredStatus !== 205
+            && !HttpStatus::forbidsContent($this->authoredStatus)
         );
     }
 

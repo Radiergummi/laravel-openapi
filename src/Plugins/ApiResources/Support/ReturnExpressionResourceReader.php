@@ -104,6 +104,20 @@ final class ReturnExpressionResourceReader
     private const array RESOURCE_PRESERVING_CHAIN_METHODS = ['additional'];
 
     /**
+     * Chain methods that cannot change the status of the response they are called on. Independent
+     * of the list above, and neither contains the other: `->header()` keeps the status and says
+     * nothing about the resource, while `->setStatusCode()` keeps the resource and rewrites the
+     * status. Each entry is a claim about the framework method of that name.
+     */
+    private const array STATUS_PRESERVING_CHAIN_METHODS = [
+        'header',
+        'withheaders',
+        'cookie',
+        'withcookie',
+        'additional',
+    ];
+
+    /**
      * Eloquent static methods that return a model instance (not a query builder), so a
      * `Model::x(...)->toResource()` receiver names the model. Query entrypoints (`query`, `where`,
      * …) are absent: they return a builder, whose element type is not statically knowable here.
@@ -230,11 +244,10 @@ final class ReturnExpressionResourceReader
      * action with `#[ResponseResource]`, which is nonsense advice on an action that already carries
      * it.
      *
-     * Only a **bare** `response()->json(...)` is read, never a chained form: the status is taken from
-     * the outer node, so any trailing link (`->header(...)`, `->additional(...)`) hides the call and
-     * the status reads back null. This is a known divergence from {@see targetFromExpression()},
-     * which unwraps {@see self::RESOURCE_PRESERVING_CHAIN_METHODS} and retries. Closing it means
-     * whitelisting the links that cannot change a status, not extending that list.
+     * Trailing links that cannot change a status ({@see self::STATUS_PRESERVING_CHAIN_METHODS}) are
+     * looked through to reach the call. Any other link (`->setStatusCode(...)`, an unrecognised
+     * method) hides it and the status reads back null. Unlike {@see targetFromExpression()}, which
+     * must refuse a link that may transform the body, nothing here depends on the body at all.
      *
      * @throws ReflectionException
      */
@@ -266,11 +279,15 @@ final class ReturnExpressionResourceReader
                 continue;
             }
 
+            $expression = $this->withoutStatusPreservingLinks($expression);
+
             if ($expression instanceof Variable) {
                 $expression = $this->expressionAssignedTo($expression, $statements, $method, log: false);
             }
 
-            $status = $expression === null ? null : $this->authoredStatus($expression);
+            $status = $expression === null
+                ? null
+                : $this->authoredStatus($this->withoutStatusPreservingLinks($expression));
 
             // Two branches that author different statuses say nothing certain, so the claim is
             // dropped rather than guessed. A branch authoring *no* status counts as a disagreement:
@@ -284,6 +301,20 @@ final class ReturnExpressionResourceReader
         }
 
         return $agreed;
+    }
+
+    /** The expression under any trailing links that cannot change a response status. */
+    private function withoutStatusPreservingLinks(Expr $expression): Expr
+    {
+        while (
+            $expression instanceof MethodCall
+            && $expression->name instanceof Identifier
+            && in_array($expression->name->toLowerString(), self::STATUS_PRESERVING_CHAIN_METHODS, true)
+        ) {
+            $expression = $expression->var;
+        }
+
+        return $expression;
     }
 
     /**

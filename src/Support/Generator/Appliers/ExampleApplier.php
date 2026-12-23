@@ -13,9 +13,9 @@ use Radiergummi\OpenApi\Attributes\ResponseExampleFile as ResponseExampleFileAtt
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\Generator\ExampleFileLoader;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use RuntimeException;
 
-use function in_array;
 use function is_array;
 
 /**
@@ -166,10 +166,8 @@ final readonly class ExampleApplier
             $content = $response->content;
 
             if (!is_array($content) || $content === []) {
-                // A bodyless status must not gain a JSON body just to carry an example. The set is
-                // inlined deliberately: the canonical list is a private Lint-layer detail, and
-                // Support must not depend on Lint.
-                if (in_array((int) $response->response, [204, 205, 304], true)) {
+                // A bodyless status must not gain a JSON body just to carry an example.
+                if (HttpStatus::forbidsContent((int) $response->response)) {
                     continue;
                 }
 
