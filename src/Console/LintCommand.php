@@ -92,6 +92,7 @@ class LintCommand extends Command
         {--no-suppress : Ignore #[IgnoreLint] attributes}
         {--no-validate : Skip the OAS 3.1 meta-schema validation (the spec.invalid rule); faster on large specs}
         {--list : Print the rule catalog instead of linting}
+        {--explain : Cite where the value each finding reports on comes from (records a source map; slower)}
         {--allow-dirty : Allow destructive fixes (--fix=dangerous) to write to an unclean working tree}
         {--spec= : Restrict per-spec rules to this spec; pre-build rules still run}
         {--min-coverage= : Fail when documentation coverage % falls below this threshold (gate-driven exit)}
@@ -290,7 +291,8 @@ class LintCommand extends Command
     {
         $dryRun = $this->input->hasParameterOption('--check');
         $applyDestructive = $this->resolveFixLevelIsDangerous($dryRun ? 'check' : 'fix');
-        $options = $this->buildOptions();
+        // A fix run reports what it changed, not findings, so there is nothing to cite an origin on.
+        $options = $this->buildOptions(explainOrigins: false);
 
         if ($options->minCoverage !== null || $options->maxFindings !== null) {
             $this->warn(
@@ -416,7 +418,7 @@ class LintCommand extends Command
     /**
      * @throws InvalidArgumentException
      */
-    private function buildOptions(): LintOptions
+    private function buildOptions(bool $explainOrigins = true): LintOptions
     {
         $uriGlob = $this->option('uri');
 
@@ -434,6 +436,7 @@ class LintCommand extends Command
             spec: $this->option('spec') ?: null,
             minCoverage: $this->parseMinCoverage(),
             maxFindings: $this->parseMaxFindings(),
+            explainOrigins: $explainOrigins && (bool) $this->option('explain'),
         );
     }
 

@@ -8,6 +8,7 @@ use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\Formatters\GithubFormatter;
 use Radiergummi\OpenApi\Lint\LintResult;
+use Radiergummi\OpenApi\Tests\Support\FindingOriginFactory;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 uses()->group('openapi', 'lint');
@@ -149,4 +150,26 @@ it('omits the coverage notice when coverage is null', function (): void {
     );
 
     expect(trim($output->fetch()))->toBe('');
+});
+
+it('appends the origin to the annotation body on one line', function (): void {
+    $output = new BufferedOutput();
+    new GithubFormatter()->render(
+        new LintResult(findings: [new Finding(
+            ruleId: 'operation.summary-equals-description',
+            severity: Severity::Improvable,
+            message: 'msg',
+            location: new FindingLocation(file: 'F.php', line: 10),
+            fixHint: 'fix it',
+            origin: FindingOriginFactory::staleSummary(),
+        )], level: 4, exitCode: 1),
+        $output,
+    );
+
+    expect($output->fetch())->toBe(
+        '::notice file=F.php,line=10,title=operation.summary-equals-description::msg. Fix: fix it.'
+        . ' Origin: App\\Http\\UserController::index, app/Http/UserController.php:12;'
+        . ' summary from #[Summary] (method) (author override), as built, before OverridesStage changed it;'
+        . ' written by OverridesStage' . "\n",
+    );
 });

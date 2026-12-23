@@ -11,6 +11,7 @@ use Radiergummi\OpenApi\Lint\CoverageSummary;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LinterSummary;
 use Radiergummi\OpenApi\Lint\LintResult;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
 
 use function array_map;
@@ -215,6 +216,15 @@ final class CliFormatter implements Formatter
                 $output->writeln(
                     $this->wrapText(
                         sprintf('<fg=gray>at %s</>', $locationDetail),
+                        "{$continuation}   ",
+                    ),
+                );
+            }
+
+            foreach ($finding->origin?->lines() ?? [] as $originLine) {
+                $output->writeln(
+                    $this->wrapText(
+                        sprintf('<fg=gray>origin: %s</>', OutputFormatter::escape($originLine)),
                         "{$continuation}   ",
                     ),
                 );

@@ -9,6 +9,7 @@ use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\Formatters\MarkdownFormatter;
 use Radiergummi\OpenApi\Lint\LintResult;
+use Radiergummi\OpenApi\Tests\Support\FindingOriginFactory;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 uses()->group('openapi', 'lint');
@@ -178,4 +179,25 @@ it('renders "No findings." and no table when there are no findings', function ()
     expect($output->fetch())
         ->toContain('No findings.')
         ->not->toContain('| Severity |');
+});
+
+it('appends the origin to the message cell without adding a column', function (): void {
+    $output = new BufferedOutput();
+    new MarkdownFormatter()->render(
+        new LintResult(findings: [new Finding(
+            ruleId: 'operation.summary-equals-description',
+            severity: Severity::Improvable,
+            message: 'msg',
+            location: new FindingLocation(file: 'F.php', line: 10),
+            origin: FindingOriginFactory::staleSummary(),
+        )], level: 4, exitCode: 1),
+        $output,
+    );
+
+    expect($output->fetch())->toContain(
+        '| Notice | `operation.summary-equals-description` | `F.php:10` | msg'
+        . ' Origin: App\\Http\\UserController::index, app/Http/UserController.php:12;'
+        . ' summary from #[Summary] (method) (author override), as built, before OverridesStage changed it;'
+        . ' written by OverridesStage |' . "\n",
+    );
 });

@@ -42,6 +42,11 @@ final readonly class OpenApiGenerationOrchestrator
     ) {}
 
     /**
+     * @param bool $recordSourceMap Switches attribution on for this run, so that
+     *                              {@see recordedSourceMap()} can be read afterwards. Recording
+     *                              serialises the document after every stage: it is for a caller
+     *                              answering "where does this come from", never for a normal run.
+     *
      * @throws BindingResolutionException
      * @throws InvalidArgumentException   if the named spec is not defined
      * @throws ReflectionException
@@ -53,19 +58,18 @@ final readonly class OpenApiGenerationOrchestrator
         string $name,
         ?string $environment = null,
         bool $retainInferredView = false,
+        bool $recordSourceMap = false,
     ): OA\OpenApi {
         return $this->generateForSpec(
             $this->registry->get($name),
             $environment ?? $this->environment,
             $retainInferredView,
+            $recordSourceMap,
         );
     }
 
     /**
      * Generates one spec with attribution switched on and returns the resulting source map.
-     *
-     * Kept apart from {@see generateOne()} because recording serialises the document after every
-     * stage: it is for a command answering "where does this come from", never for a normal run.
      *
      * @throws BindingResolutionException
      * @throws InvalidArgumentException   if the named spec is not defined
@@ -76,21 +80,23 @@ final readonly class OpenApiGenerationOrchestrator
      */
     public function explainOne(string $name, ?string $environment = null): SourceMap
     {
-        $spec = $this->registry->get($name);
+        $this->generateOne($name, $environment, recordSourceMap: true);
 
-        return $this->withFreshScopedState(function () use ($spec, $environment): SourceMap {
-            // Enabled after the reset, so it is this run's fresh recorder that listens.
-            $recorder = $this->container->make(SourceMapRecorder::class);
-            $recorder->enable();
+        return $this->recordedSourceMap();
+    }
 
-            $this->container
-                ->make(OpenApiGenerator::class)
-                ->generate($spec, $environment ?? $this->environment);
+    /**
+     * The source map of the last run made with `recordSourceMap`, read from that run's state.
+     *
+     * @throws BindingResolutionException
+     */
+    public function recordedSourceMap(): SourceMap
+    {
+        $components = $this->container->make(ComponentSchemaRegistry::class);
 
-            $components = $this->container->make(ComponentSchemaRegistry::class);
-
-            return $recorder->build($components->allProvenance(), $components->componentClassMap());
-        });
+        return $this->container
+            ->make(SourceMapRecorder::class)
+            ->build($components->allProvenance(), $components->componentClassMap());
     }
 
     /**
@@ -104,13 +110,19 @@ final readonly class OpenApiGenerationOrchestrator
         SpecDefinition $spec,
         string $environment,
         bool $retainInferredView = false,
+        bool $recordSourceMap = false,
     ): OA\OpenApi {
         return $this->withFreshScopedState(
-            function () use ($spec, $environment, $retainInferredView): OA\OpenApi {
+            function () use ($spec, $environment, $retainInferredView, $recordSourceMap): OA\OpenApi {
                 // Flip retention on after the reset, so the fresh scoped store records the inferred
                 // view during this run; an ordinary generation leaves it disabled and pays nothing.
                 if ($retainInferredView) {
                     $this->container->make(InferenceRetention::class)->enable();
+                }
+
+                // Likewise for attribution: it is this run's fresh recorder that listens.
+                if ($recordSourceMap) {
+                    $this->container->make(SourceMapRecorder::class)->enable();
                 }
 
                 return $this->container->make(OpenApiGenerator::class)->generate($spec, $environment);

@@ -238,28 +238,9 @@ class ExplainCommand extends Command
             'removedBy' => $entry->removedBy,
             'nearestPointer' => $entry->nearestPointer,
             'reference' => $entry->reference,
-            'operation' => $entry->operation === null ? null : [
-                'action' => $entry->operation->action,
-                'file' => $entry->operation->file,
-                'line' => $entry->operation->line,
-                'route' => $entry->operation->routeName,
-            ],
-            'field' => $entry->field === null ? null : [
-                'field' => $entry->field->field,
-                'value' => $entry->field->value,
-                'source' => $entry->field->source,
-                'reason' => $entry->field->reason,
-                'supersededBy' => $entry->field->supersededBy,
-                'changedBy' => $entry->fieldChangedBy,
-            ],
-            'component' => $entry->componentKey === null ? null : [
-                'key' => $entry->componentKey,
-                'class' => $entry->componentClass,
-                'producer' => $entry->component?->producer,
-                'degraded' => $entry->component?->degraded,
-                'reason' => $entry->component?->reason,
-                'supersededBy' => $entry->component->supersededBy ?? [],
-            ],
+            'operation' => $entry->operationRecord(),
+            'field' => $entry->fieldRecord(),
+            'component' => $entry->componentRecord(),
         ];
     }
 
