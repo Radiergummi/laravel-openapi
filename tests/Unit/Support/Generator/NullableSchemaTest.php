@@ -359,7 +359,9 @@ it('leaves a typeless schema whose constraints are all type-scoped unwrapped', f
 
     // Every keyword here ignores a null instance, so the schema already admits null. Inside a
     // wrapper null would match that branch and the null branch, and exactly-one would reject it.
-    expect(json_encode($target))->toBe($rendered);
+    // Compared as decoded values: the order swagger-php serialises keywords in differs by version.
+    expect(json_decode((string) json_encode($target), associative: true))
+        ->toEqualCanonicalizing(json_decode($rendered, associative: true));
 })->with('type-scoped constraints');
 
 it('wraps a typeless schema mixing a type-scoped constraint with one that rejects null', function (): void {
