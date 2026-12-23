@@ -226,6 +226,19 @@ final readonly class ValidationRulesToSchema
             $this->applyQuantifierRule($rule['name'], $rule['arg'], $descriptor);
         }
 
+        // Laravel's `array` rule accepts a keyed array as readily as a list, and only a keyed one
+        // can satisfy a key allowlist. Decided last, since the rules come in any order.
+        if ($descriptor->type === 'array' && $descriptor->propertyNames !== null) {
+            $descriptor->type = 'object';
+
+            // The quantifiers were read against the array type; on a keyed array Laravel
+            // counts the keys.
+            $descriptor->minProperties = $descriptor->minItems;
+            $descriptor->maxProperties = $descriptor->maxItems;
+            $descriptor->minItems = null;
+            $descriptor->maxItems = null;
+        }
+
         return $descriptor;
     }
 
@@ -970,10 +983,60 @@ final readonly class ValidationRulesToSchema
             $field->example = $doc->example;
         }
 
+        if ($doc->additionalProperties !== null && $field->additionalProperties === null) {
+            $field->additionalProperties = $doc->additionalProperties;
+        }
+
+        if ($doc->propertyNames !== null && $field->propertyNames === null) {
+            $this->applyPropertyNames($rule, $doc->propertyNames, $field, $sourceClass);
+        }
+
         if ($doc->description !== null) {
             $field->description = $field->description === null
                 ? $doc->description
                 : $field->description . PHP_EOL . PHP_EOL . $doc->description;
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $propertyNames
+     */
+    private function applyPropertyNames(
+        SelfDocumentingRule $rule,
+        array $propertyNames,
+        FieldDescriptor $field,
+        ?string $sourceClass,
+    ): void {
+        // User code may ignore the PHPStan type, and an object key is always a string in JSON.
+        $sanitised = [];
+        $rejected = false;
+
+        foreach ($propertyNames as $propertyName) {
+            if (is_string($propertyName)) {
+                $sanitised[] = $propertyName;
+            } else {
+                $rejected = true;
+            }
+        }
+
+        if ($rejected) {
+            $this->findings->emit(
+                new Finding(
+                    ruleId: 'rule.invalid-property-name',
+                    severity: Severity::Underspecified,
+                    message: sprintf(
+                        'SelfDocumentingRule %s returned a non-string property name; '
+                        . 'only strings are allowed.',
+                        $rule::class,
+                    ),
+                    fixHint: 'Return property names as strings from RuleDocumentation::$propertyNames.',
+                    context: ['rule_class' => $rule::class, Finding::CONTEXT_SOURCE_CLASS => $sourceClass],
+                ),
+            );
+        }
+
+        if ($sanitised !== []) {
+            $field->propertyNames = array_values(array_unique($sanitised));
         }
     }
 
@@ -1118,7 +1181,8 @@ final readonly class ValidationRulesToSchema
     /**
      * Converts a {@see RuleTreeNode} into a {@see FieldDescriptor}. A node with children is an
      * `object`; a wildcard element forces `type = 'array'` even when a conflicting scalar rule
-     * is also present on the same key.
+     * is also present on the same key. Under a key allowlist the wildcard describes the values of
+     * a keyed array instead, so the node is an `object`.
      */
     private function nodeToDescriptor(RuleTreeNode $node, string $name, ?string $sourceClass): FieldDescriptor
     {
@@ -1137,7 +1201,7 @@ final readonly class ValidationRulesToSchema
         }
 
         if ($node->items !== null) {
-            $descriptor->type = 'array';
+            $descriptor->type = $descriptor->propertyNames === null ? 'array' : 'object';
             $descriptor->items = $this->nodeToDescriptor($node->items, $name, $sourceClass);
         }
 
