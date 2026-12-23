@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Support\Provenance;
 
 use JsonException;
-use stdClass;
 
 use function array_filter;
 use function array_flip;
@@ -125,11 +124,10 @@ final readonly class SourceMapArtifact
     {
         $content = $this->toArray();
 
-        // An empty PHP array would be written as a JSON list; these three are objects.
+        // These three are objects whatever their keys. Left as arrays, an empty one would be
+        // written as a JSON list, and so would schemas named "0", "1", ...
         foreach (['values', 'operations', 'components'] as $member) {
-            if ($content[$member] === []) {
-                $content[$member] = new stdClass();
-            }
+            $content[$member] = (object) $content[$member];
         }
 
         $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;

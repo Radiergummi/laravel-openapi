@@ -269,6 +269,28 @@ it('writes empty maps as JSON objects and ends the file with one newline', funct
         JSON);
 });
 
+it('writes components as a JSON object even when the schema names read as list indexes', function (): void {
+    // PHP makes `"0"` and `"1"` the integer keys 0 and 1, which is what a list has.
+    $json = artifact(new SourceMap(
+        document: ['components' => ['schemas' => ['0' => ['type' => 'object'], '1' => ['type' => 'string']]]],
+        leaves: ['/components/schemas/0/type' => 'object', '/components/schemas/1/type' => 'string'],
+        writers: [
+            '/components/schemas/0/type' => [ComponentsStage::class],
+            '/components/schemas/1/type' => [ComponentsStage::class],
+        ],
+        removals: [],
+        operations: [],
+        componentProvenance: [],
+        componentClasses: [],
+    ))->toJson();
+
+    $components = json_decode($json, flags: JSON_THROW_ON_ERROR)->components;
+
+    expect($components)->toBeObject()
+        ->and(array_keys((array) $components))->toEqual(['0', '1'])
+        ->and($components->{'1'}->key)->toBe('1');
+});
+
 it('leaves slashes and non-ASCII text unescaped', function (): void {
     expect(artifact(artifactSourceMap())->toJson())
         ->toContain('"/paths/~1users/get/summary": 1')
