@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Support\Provenance;
 use Radiergummi\OpenApi\Contracts\Generator\SpecStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
 
+use function array_filter;
 use function array_find;
 use function array_key_exists;
 use function array_key_last;
@@ -14,6 +15,7 @@ use function array_keys;
 use function array_map;
 use function array_slice;
 use function array_sum;
+use function array_values;
 use function arsort;
 use function count;
 use function implode;
@@ -21,6 +23,7 @@ use function in_array;
 use function is_array;
 use function is_string;
 use function str_starts_with;
+use function strval;
 use function trim;
 
 /**
@@ -104,6 +107,97 @@ final readonly class SourceMap
             component: $this->componentProvenance[$this->componentKeyFor($tokens) ?? ''] ?? null,
         );
     }
+
+    // region Whole-document reads
+
+    /**
+     * The stage that last wrote each value of the document, keyed by pointer in document order.
+     *
+     * @return array<string, class-string<SpecStage>>
+     */
+    public function lastWriters(): array
+    {
+        $lastWriters = [];
+
+        foreach ($this->leaves as $pointer => $_) {
+            $writers = $this->writers[$pointer] ?? [];
+
+            if ($writers !== []) {
+                $lastWriters[$pointer] = $writers[array_key_last($writers)];
+            }
+        }
+
+        return $lastWriters;
+    }
+
+    /**
+     * Pointers of the operations the document has and an action was recorded for.
+     *
+     * @return list<string>
+     */
+    public function operationPointers(): array
+    {
+        return array_values(array_filter(
+            array_keys($this->operations),
+            fn(string $pointer): bool => $this->has(JsonPointer::tokens($pointer)),
+        ));
+    }
+
+    /**
+     * One entry per derived-field record of an operation, each at the pointer the record explains.
+     *
+     * A field that was built and then removed keeps its entry, which names what removed it.
+     *
+     * @return list<SourceMapEntry>
+     */
+    public function fieldEntries(string $operationPointer): array
+    {
+        $operation = JsonPointer::tokens($operationPointer);
+        $entries = [];
+
+        foreach ($this->operations[$operationPointer]->fields ?? [] as $field) {
+            // The status record explains the response entry of the status it names.
+            $tokens = $field->field === 'status'
+                ? [...$operation, 'responses', $field->value]
+                : [...$operation, $field->field];
+
+            // Never through the shorthand reading: the tokens are exact, and a field that is gone
+            // must not resolve to some other node.
+            $entry = $this->has($tokens)
+                ? $this->explain(JsonPointer::fromTokens($tokens))
+                : $this->explainAbsent($tokens);
+
+            if ($entry->field === $field) {
+                $entries[] = $entry;
+            }
+        }
+
+        return $entries;
+    }
+
+    /**
+     * Names of the document's component schemas, in document order.
+     *
+     * @return list<string>
+     */
+    public function componentKeys(): array
+    {
+        $schemas = $this->nodeAt(['components', 'schemas']);
+
+        return is_array($schemas) ? array_map(strval(...), array_keys($schemas)) : [];
+    }
+
+    /**
+     * Whether the document has a node at exactly these tokens.
+     *
+     * @param list<string> $tokens
+     */
+    private function has(array $tokens): bool
+    {
+        return JsonPointer::resolve($this->document, $tokens) === $tokens;
+    }
+
+    // endregion
 
     /**
      * What rewrote a derived field after its record was taken, if anything did.
