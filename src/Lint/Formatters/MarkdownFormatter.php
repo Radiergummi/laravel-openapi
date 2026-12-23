@@ -10,6 +10,7 @@ use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintResult;
 use Symfony\Component\Console\Output\OutputInterface;
 
+use function implode;
 use function rtrim;
 use function sprintf;
 use function str_ends_with;
@@ -116,6 +117,10 @@ final class MarkdownFormatter implements Formatter
             if (!str_ends_with($message, '.')) {
                 $message .= '.';
             }
+        }
+
+        if ($finding->origin !== null) {
+            $message .= ' Origin: ' . implode('; ', $finding->origin->lines());
         }
 
         return $message;

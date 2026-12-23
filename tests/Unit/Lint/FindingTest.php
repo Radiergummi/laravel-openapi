@@ -6,6 +6,7 @@ use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
+use Radiergummi\OpenApi\Tests\Support\FindingOriginFactory;
 
 uses()->group('openapi', 'lint');
 
@@ -77,4 +78,19 @@ it('withSeverity returns a copy with the new severity and all other fields prese
         ->and($remapped->fixHint)->toBe('fix it')
         ->and($remapped->context)->toBe(['key' => 'value'])
         ->and($remapped)->not->toBe($original);
+});
+
+it('carries an origin through every copy and serialises it only when set', function (): void {
+    $origin = FindingOriginFactory::staleSummary();
+    $plain = new Finding(ruleId: 'x.y', severity: Severity::Degraded, message: 'msg');
+    $cited = $plain->withOrigin($origin);
+
+    expect($plain->origin)->toBeNull()
+        ->and($plain->toArray())->not->toHaveKey('origin')
+        ->and($plain->withOrigin(null))->toBe($plain)
+        ->and($cited->toArray()['origin'])->toBe($origin->toArray())
+        ->and($cited->withSeverity(Severity::Broken)->origin)->toBe($origin)
+        ->and($cited->withSpec('v1')->origin)->toBe($origin)
+        ->and($cited->withMergedContext(['a' => 1])->origin)->toBe($origin)
+        ->and($cited->withLocationDefaults(new FindingLocation(file: 'F.php'))->origin)->toBe($origin);
 });

@@ -29,6 +29,7 @@ use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Generator\InferenceRetention;
 use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
+use Radiergummi\OpenApi\Support\Provenance\SourceMap;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use ReflectionException;
@@ -43,6 +44,7 @@ use UnexpectedValueException;
 
 use function array_filter;
 use function array_keys;
+use function array_map;
 use function array_merge;
 use function array_pop;
 use function array_unique;
@@ -241,13 +243,25 @@ final readonly class LintRunner
         /** @var array<string, array{file: ?string, line: ?int}> $operationLocations */
         $operationLocations = [];
 
+        /** @var array<string, SourceMap> $sourceMaps */
+        $sourceMaps = [];
+
         foreach ($targets as $spec) {
             // Spec-local collector survives forgetScopedInstances(); drained via $emit below.
             $specLocal = new ArrayFindingsCollector();
             $this->container->forgetInstance(FindingsCollector::class);
             $this->container->instance(FindingsCollector::class, $specLocal);
 
-            $document = $this->orchestrator->generateOne($spec->name, retainInferredView: $retainInferredView);
+            $document = $this->orchestrator->generateOne(
+                $spec->name,
+                retainInferredView: $retainInferredView,
+                recordSourceMap: $options->explainOrigins,
+            );
+
+            // Built from the run that was just linted, so origins describe the same document.
+            if ($options->explainOrigins) {
+                $sourceMaps[$spec->name] = $this->orchestrator->recordedSourceMap();
+            }
 
             // Re-resolve so the class map reflects schemas registered during this run.
             $liveRegistry = $this->container->make(ComponentSchemaRegistry::class);
@@ -322,6 +336,17 @@ final readonly class LintRunner
         );
 
         // endregion
+
+        // Only the findings that survived are looked up, each against its own spec's map.
+        if ($sourceMaps !== []) {
+            $resolver = new FindingOriginResolver();
+            $findings = array_map(
+                static fn(Finding $finding): Finding => isset($sourceMaps[$finding->spec ?? ''])
+                    ? $finding->withOrigin($resolver->resolve($finding, $sourceMaps[$finding->spec]))
+                    : $finding,
+                $findings,
+            );
+        }
 
         $coverage = new CoverageCalculator()->calculate(
             $operationTags,
