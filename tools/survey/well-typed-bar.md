@@ -48,7 +48,8 @@ and the per-route return-shape distribution in `classify.json` (below).
 - `generated-spec.json` — the generated document (substantive test, shared with `metrics.php`).
 - `classify.json` — per-route reflected return type + shape, produced by the **#413 classifier**.
   Each route's `shape` buckets into `typed` (Resource/Data construction, `resource::` helpers,
-  static Resource factories, literals), `no-content` (`void`/`noContent`), or `dynamic` (everything
+  static Resource factories, literals), `no-content` (`void`/`noContent`, or a same-class response
+  helper the library read as body-less), or `dynamic` (everything
   else: `json()` bodies, Fractal chains, multi/conditional returns, closures, reflection failures).
 
 It emits, per app and per tier:
