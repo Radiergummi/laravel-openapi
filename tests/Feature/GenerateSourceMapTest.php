@@ -29,6 +29,7 @@ use function array_filter;
 use function array_keys;
 use function array_search;
 use function array_values;
+use function dirname;
 use function error_reporting;
 use function file_exists;
 use function file_get_contents;
@@ -331,6 +332,19 @@ it('writes null for the name Laravel generates for an unnamed route', function (
         ->and(readSourceMap($path)['operations']['/paths/~1api~1unnamed/get'])
         ->toMatchArray(['action' => SourceMapAddressController::class . '::unnamed', 'route' => null])
         ->and((string) file_get_contents("{$path}.map.json"))->not->toContain('generated::');
+});
+
+it('writes the file of an action below the project root relative to it', function (): void {
+    // Testbench's project root is its skeleton, which holds none of these fixtures. Move it to
+    // the package, so that this file lies below it.
+    app()->setBasePath(dirname(__DIR__, 2));
+
+    $path = "{$this->directory}/openapi.yaml";
+    generateWithOptions(['--output' => $path, '--source-map' => true]);
+
+    expect(readSourceMap($path)['operations']['/paths/~1api~1addresses/get']['file'])
+        ->toBe('tests/Feature/GenerateSourceMapTest.php')
+        ->and((string) file_get_contents("{$path}.map.json"))->not->toContain(dirname(__DIR__, 2));
 });
 
 it('writes the same map bytes on every run', function (): void {
