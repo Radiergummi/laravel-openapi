@@ -1,0 +1,13 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Foundation\Application;
+use Symfony\Component\Console\Input\ArgvInput;
+
+require (string) getenv('OPENAPI_TEST_AUTOLOADER');
+
+$application = require __DIR__ . '/bootstrap/app.php';
+assert($application instanceof Application);
+
+exit($application->handleCommand(new ArgvInput()));

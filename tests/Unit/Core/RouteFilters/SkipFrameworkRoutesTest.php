@@ -2,13 +2,39 @@
 
 declare(strict_types=1);
 
+use Illuminate\Filesystem\FilesystemServiceProvider;
+use Illuminate\Foundation\Configuration\ApplicationBuilder;
 use Illuminate\Foundation\Http\HealthCheck;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\RouteFileRegistrar;
 use Illuminate\Routing\ViewController;
+use Illuminate\Support\Facades\Route as RouteFacade;
+use Illuminate\Support\ServiceProvider;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipFrameworkRoutes;
+use Radiergummi\OpenApi\Support\Routing\CachedRouteClosure;
+use Radiergummi\OpenApi\Tests\Fixtures\CachedRoutes\UnserializeProbe;
+use Radiergummi\OpenApi\Tests\Fixtures\CachedRoutes\WakeupProbe;
+use Radiergummi\OpenApi\Tests\Support\CachedRoutes;
 
 uses()->group('routing', 'openapi');
+
+afterEach(fn() => CachedRoutes::removeRouteFiles());
+
+/**
+ * A closure declared outside any class, so it carries no scope class.
+ */
+function closureWithoutScopeClass(): Closure
+{
+    return static fn() => null;
+}
+
+function cachedScopeClass(Route $route): ?string
+{
+    $closure = CachedRouteClosure::restore($route);
+    assert($closure instanceof Closure);
+
+    return new ReflectionFunction($closure)->getClosureScopeClass()?->getName();
+}
 
 it('skips a closure route written inside the framework', function (): void {
     // Any closure the framework itself declares stands in for its health and file-serving routes.
@@ -75,3 +101,164 @@ it('keeps an application route that points at a framework controller', function 
 
     expect(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
 });
+
+// region Cached routes
+
+it('skips the cached file-serving routes', function (string $method): void {
+    CachedRoutes::registerStorageRoutes();
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('storage/{path}', $method);
+
+    expect($route->getAction('uses'))->toBeString()
+        ->and(cachedScopeClass($route))->toBe(FilesystemServiceProvider::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
+})->with(['GET', 'PUT']);
+
+it('skips the cached health check closure', function (): void {
+    CachedRoutes::registerThroughApplicationBuilder(health: '/up');
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('up');
+
+    expect($route->getAction('uses'))->toBeString()
+        ->and(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
+})->skip(class_exists(HealthCheck::class), 'This Laravel version registers the health check as a controller.');
+
+it('skips the cached health check closure at a custom URI only', function (string $health): void {
+    CachedRoutes::registerThroughApplicationBuilder(
+        health: $health,
+        channels: CachedRoutes::routeFile("Route::get('/channel-closure', static fn() => null);"),
+    );
+    CachedRoutes::cache();
+
+    $healthRoute = CachedRoutes::route('status/up');
+    $channelRoute = CachedRoutes::route('channel-closure');
+
+    expect(cachedScopeClass($healthRoute))->toBe(ApplicationBuilder::class)
+        ->and(cachedScopeClass($channelRoute))->toBe(ApplicationBuilder::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($healthRoute))->toBeTrue()
+        ->and(new SkipFrameworkRoutes()->shouldSkip($channelRoute))->toBeFalse();
+})
+    ->with(['/status/up', 'status/up', '/status/up/'])
+    ->skip(class_exists(HealthCheck::class), 'This Laravel version registers the health check as a controller.');
+
+it('skips the cached health check controller', function (): void {
+    CachedRoutes::registerThroughApplicationBuilder(health: '/status/up');
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('status/up');
+
+    expect($route->getControllerClass())->toBe(HealthCheck::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
+})->skip(!class_exists(HealthCheck::class), 'This Laravel version registers the health check as a closure.');
+
+it('keeps a cached closure at the health URI where the health check is a controller', function (): void {
+    // Declared in `routes/channels.php`, it replaces the health route and shares its URI and scope.
+    CachedRoutes::registerThroughApplicationBuilder(
+        health: '/status/up',
+        channels: CachedRoutes::routeFile("Route::get('/status/up', static fn() => null);"),
+    );
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('status/up');
+
+    expect(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+})->skip(!class_exists(HealthCheck::class), 'This Laravel version registers the health check as a closure.');
+
+it('keeps a cached closure declared in the broadcasting channels file', function (): void {
+    CachedRoutes::registerThroughApplicationBuilder(
+        channels: CachedRoutes::routeFile("Route::get('/channel-closure', static fn() => null);"),
+    );
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('channel-closure');
+
+    // The builder includes the file itself, so the closure shares the health route's scope.
+    expect(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+});
+
+it('keeps a cached closure declared in an application route file', function (): void {
+    new RouteFileRegistrar(app('router'))->register(
+        CachedRoutes::routeFile("Route::get('/route-file-closure', static fn() => null);"),
+    );
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('route-file-closure');
+
+    expect(cachedScopeClass($route))->toBe(RouteFileRegistrar::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+});
+
+it('keeps a cached closure declared in a file a service provider loads', function (): void {
+    $routeFile = CachedRoutes::routeFile("Route::get('/provider-closure', static fn() => null);");
+
+    new class (app(), $routeFile) extends ServiceProvider {
+        public function __construct($app, private readonly string $routeFile)
+        {
+            parent::__construct($app);
+        }
+
+        public function boot(): void
+        {
+            $this->loadRoutesFrom($this->routeFile);
+        }
+    }->boot();
+
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('provider-closure');
+
+    expect(cachedScopeClass($route))->toBe(ServiceProvider::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+});
+
+it('keeps a cached closure without a scope class', function (): void {
+    RouteFacade::get('/unscoped', closureWithoutScopeClass());
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('unscoped');
+
+    expect(cachedScopeClass($route))->toBeNull()
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+});
+
+it('keeps a cached closure bound to an application object without reviving it', function (
+    WakeupProbe|UnserializeProbe $probe,
+): void {
+    $probe::$restorations = 0;
+
+    RouteFacade::get('/bound', $probe->handler());
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('bound');
+
+    expect(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse()
+        ->and($probe::$restorations)->toBe(0)
+        ->and(cachedScopeClass($route))->toBe($probe::class);
+})->with([
+    '__wakeup' => [fn() => new WakeupProbe()],
+    '__unserialize' => [fn() => new UnserializeProbe()],
+]);
+
+it('keeps cached application controller and view routes', function (): void {
+    RouteFacade::get('/flights', [SkipFrameworkRoutes::class, 'shouldSkip']);
+    RouteFacade::view('/welcome', 'welcome');
+    CachedRoutes::cache();
+
+    expect(new SkipFrameworkRoutes()->shouldSkip(CachedRoutes::route('flights')))->toBeFalse()
+        ->and(new SkipFrameworkRoutes()->shouldSkip(CachedRoutes::route('welcome')))->toBeFalse();
+});
+
+it('keeps a cached closure route whose payload cannot be restored', function (): void {
+    $route = new Route(['GET'], 'broken', [
+        'uses' => 'O:55:"Laravel\\SerializableClosure\\UnsignedSerializableClosure":1:{s:12:"seri',
+    ]);
+
+    expect(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+});
+
+// endregion
