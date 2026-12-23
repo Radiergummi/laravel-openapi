@@ -846,6 +846,10 @@ it('refuses a same-class helper longer than the statement window and logs one no
 })->with([
     'a body-bearing return past the window' => ['viaLongTerminal', 'longTerminal'],
     'returns nested in a block past the window' => ['viaLongNestedSecondReturn', 'longNestedSecondReturn'],
+    'a body-bearing return behind comment-only statements' => [
+        'viaLongBehindCommentStatements',
+        'longBehindCommentStatements',
+    ],
     'a body-less early return' => ['viaLongEarlyReturn', 'longEarlyReturn'],
     'a body-less try/finally' => ['viaLongTryFinally', 'longTryFinally'],
 ]);

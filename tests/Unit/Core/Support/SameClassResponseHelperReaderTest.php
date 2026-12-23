@@ -143,6 +143,9 @@ it('refuses a helper it would resolve when a later return could be out of sight'
 })->with([
     'a body-bearing return as the eleventh statement' => 'longTerminal',
     'returns nested in a block at the eleventh statement' => 'longNestedSecondReturn',
+    // Comment-only statements are not counted, so the body has to be counted in full: a fixed
+    // look-ahead would be spent on them before reaching the eleventh real statement.
+    'a body-bearing return behind comment-only statements' => 'longBehindCommentStatements',
     'a body-less early return followed by dead statements' => 'longEarlyReturn',
     'a body-less try/finally followed by dead statements' => 'longTryFinally',
 ]);

@@ -220,6 +220,41 @@ abstract class SameClassHelperBaseController extends Controller
         return response()->json($item);
     }
 
+    /**
+     * As {@see longTerminal()}, with a comment-only statement after each assignment. Those are
+     * not counted, so a look-ahead of a fixed size would be spent on them and never reach the
+     * body-bearing return.
+     *
+     * @param null|array<string, mixed> $item
+     */
+    protected function longBehindCommentStatements(?array $item): SymfonyResponse
+    {
+        if ($item === null) {
+            return response()->noContent();
+        }
+
+        $trace = [];
+        /* checkpoint 0 */;
+        $trace[] = 'step 1';
+        /* checkpoint 1 */;
+        $trace[] = 'step 2';
+        /* checkpoint 2 */;
+        $trace[] = 'step 3';
+        /* checkpoint 3 */;
+        $trace[] = 'step 4';
+        /* checkpoint 4 */;
+        $trace[] = 'step 5';
+        /* checkpoint 5 */;
+        $trace[] = 'step 6';
+        /* checkpoint 6 */;
+        $trace[] = 'step 7';
+        /* checkpoint 7 */;
+        $trace[] = 'step 8';
+        /* checkpoint 8 */;
+
+        return response()->json($item + ['trace' => $trace]);
+    }
+
     /** Eleven statements with the only return last: nothing to read inside the window. */
     protected function longSingleReturn(): SymfonyResponse
     {
@@ -520,6 +555,11 @@ class SameClassHelperController extends SameClassHelperBaseController
     public function viaLongNestedSecondReturn(): SymfonyResponse
     {
         return $this->longNestedSecondReturn(['id' => 1]);
+    }
+
+    public function viaLongBehindCommentStatements(): SymfonyResponse
+    {
+        return $this->longBehindCommentStatements(['id' => 1]);
     }
 
     public function viaLongSingleReturn(): SymfonyResponse
