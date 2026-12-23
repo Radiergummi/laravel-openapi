@@ -283,21 +283,19 @@ it('still degrades a literal 304 to a body-less conventional 200', function (): 
         ->and($responses)->not->toHaveKey('304');
 });
 
-// The three rows below are the 205 shapes this change deliberately leaves degrading to a
-// conventional 200, because no body was read and an unreadable body is unknown rather than empty.
-// #614 owns the widening that would turn them into body-less 205s, so pinning them here makes that
-// movement visible instead of silent.
-it('leaves a 205 whose body could not be read degrading to a conventional 200', function (
+// No body was read on these three shapes, but the status is certain and forbids content whatever
+// the body is, so it is documented rather than traded for a conventional 200 the action never returns.
+it('documents a 205 under its own status even when the body could not be read', function (
     string $action,
 ): void {
-    Route::get('/oa-fixture/reset-degrade', [InlineJsonFixtureController::class, $action]);
+    Route::get('/oa-fixture/reset-unread', [InlineJsonFixtureController::class, $action]);
 
     $spec = generateSpec();
-    $responses = $spec['paths']['/oa-fixture/reset-degrade']['get']['responses'];
+    $responses = $spec['paths']['/oa-fixture/reset-unread']['get']['responses'];
 
-    expect($responses)->toHaveKey('200')
-        ->and($responses['200'])->not->toHaveKey('content')
-        ->and($responses)->not->toHaveKey('205');
+    expect($responses)->toHaveKey('205')
+        ->and($responses['205'])->not->toHaveKey('content')
+        ->and($responses)->not->toHaveKey('200');
 })->with([
     'empty literal body' => ['emptyResetContent'],
     'unreadable variable body' => ['variableBodyResetContent'],

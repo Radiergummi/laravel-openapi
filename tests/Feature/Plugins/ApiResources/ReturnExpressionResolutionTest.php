@@ -456,6 +456,65 @@ class ReturnExpressionController extends Controller
     }
 
     #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedWithHeadersChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->withHeaders(['X-Author' => 'yes']);
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedCookieChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->header('X-Author', 'yes')
+            ->cookie('seen', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedAdditionalChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            // @phpstan-ignore method.notFound (resolves only through a JsonResponse macro; the scan reads the name, never the call)
+            ->additional(['meta' => ['seen' => true]]);
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedVariableHeaderChain(): JsonResponse
+    {
+        $response = response()->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403);
+
+        return $response->header('X-Author', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedSetStatusCodeChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->setStatusCode(200);
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedUnknownLinkBeforeHeaderChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 403)
+            ->setStatusCode(200)
+            ->header('X-Author', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
+    public function attributedAcceptedHeaderChain(): JsonResponse
+    {
+        return response()
+            ->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 202)
+            ->header('X-Author', 'yes');
+    }
+
+    #[ResponseResource(NestedAuthorResource::class)]
     public function attributedNoContentStatus(): JsonResponse
     {
         return response()->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 204);
@@ -589,8 +648,8 @@ class AttributedAcceptedStoreController extends Controller
 }
 
 /**
- * Fixture controller whose attributed `destroy()` authors a `204`: the resource path yields, and the
- * resourceful-route convention then names `204` anyway, restoring the authored status.
+ * Fixture controller whose attributed `destroy()` authors a `204`, the status the resourceful-route
+ * convention names too.
  */
 class AttributedNoContentDestroyController extends Controller
 {
@@ -602,8 +661,8 @@ class AttributedNoContentDestroyController extends Controller
 }
 
 /**
- * Fixture controller whose attributed `destroy()` authors a `205`: the convention that fills the gap
- * names `204`, so the documented status is neither the authored one nor a body-bearing success.
+ * Fixture controller whose attributed `destroy()` authors a `205`, which the resourceful-route
+ * convention would otherwise rename to its `204`.
  */
 class AttributedResetContentDestroyController extends Controller
 {
@@ -612,6 +671,22 @@ class AttributedResetContentDestroyController extends Controller
     {
         return response()->json(NestedAuthorResource::make(Author::query()->firstOrFail()), 205);
     }
+}
+
+/**
+ * The resource resolver's refusal notes about one action, told apart from other resolvers' notes
+ * about it by their wording.
+ *
+ * @param list<array{level: mixed, message: string, context: array<string, mixed>}> $records
+ *
+ * @return list<string>
+ */
+function refusalNotesFor(array $records, string $action): array
+{
+    return array_values(array_filter(
+        array_map(static fn(array $record): string => $record['message'], $records),
+        static fn(string $message): bool => str_contains($message, '::' . $action . ' returns a resource under'),
+    ));
 }
 
 /**
@@ -1180,17 +1255,16 @@ it('yields for a non-2xx class constant, not only a bare integer literal', funct
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 });
 
-it('yields for a 205, which may no more carry a body than a 204', function (): void {
+it('documents a 205 under its own status without the envelope, as it does a 204', function (): void {
     Route::get('/json-reset-content', [ReturnExpressionController::class, 'jsonWrappedResetContentStatus']);
 
     $spec = generateSpec();
     $responses = $spec['paths']['/json-reset-content']['get']['responses'];
 
-    // Unlike a 204, nothing downstream claims the call: Core's inline-JSON resolver yields for a
-    // resource argument, so the operation keeps only its body-less default. Losing the status is
-    // the lesser error, since a 205 carrying a resource envelope is invalid either way.
-    expect(successStatuses($responses))->toBe([200])
-        ->and($responses['200'])->not->toHaveKey('content')
+    // The status is statically certain even though the envelope is refused, so it must not be
+    // traded for a conventional 200 the action never returns.
+    expect(successStatuses($responses))->toBe([205])
+        ->and($responses['205'])->not->toHaveKey('content')
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 });
 
@@ -1430,58 +1504,97 @@ it('yields when every branch of an attributed action agrees on the same non-2xx 
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 });
 
-it('pins a residual: any chain after json() still leaves the envelope on a phantom 200', function (): void {
-    Route::get('/attributed-header-chain', [ReturnExpressionController::class, 'attributedHeaderChain']);
+it('reads the attributed status through a chain link that cannot change it', function (string $action): void {
+    Route::get('/attributed-status-chain', [ReturnExpressionController::class, $action]);
 
     $spec = generateSpec();
-    $responses = $spec['paths']['/attributed-header-chain']['get']['responses'];
-    $schema = successSchema($spec, '/attributed-header-chain');
+    $responses = $spec['paths']['/attributed-status-chain']['get']['responses'];
 
-    // Known-bad output, pinned so it cannot change unnoticed, not correct output. Only a bare
-    // response()->json(...) is read for the status here, so *any* trailing link hides it, including
-    // the ->additional() the inference path does unwrap. And the consequence is worse than there:
-    // that path loses the resource with the status, so nothing is documented, whereas the attribute
-    // names the resource regardless, leaving the envelope and its component on a 200 beside the
-    // authored 403 the action actually returns. This bug's own shape, one chain link away.
-    expect($schema['properties']['data']['$ref'])->toBe('#/components/schemas/NestedAuthorResource')
-        ->and(successStatuses($responses))->toBe([200])
-        ->and($responses)->toHaveKey('403')
-        ->and($spec['components']['schemas'])->toHaveKey('NestedAuthorResource');
+    // The attribute names the resource regardless of the chain, so a status left unread would put
+    // its envelope on a 200 the action never returns.
+    expect(successStatuses($responses))->toBe([200])
+        ->and($responses['200'])->not->toHaveKey('content')
+        ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
+})->with([
+    '->header()' => ['attributedHeaderChain'],
+    '->withHeaders()' => ['attributedWithHeadersChain'],
+    '->header()->cookie()' => ['attributedCookieChain'],
+    '->additional()' => ['attributedAdditionalChain'],
+    '->header() on the assigned variable' => ['attributedVariableHeaderChain'],
+]);
+
+it('documents the authored 403 beside the body-less default when the chain is a header', function (): void {
+    Route::get('/attributed-header-chain', [ReturnExpressionController::class, 'attributedHeaderChain']);
+
+    $responses = generateSpec()['paths']['/attributed-header-chain']['get']['responses'];
+
+    expect($responses)->toHaveKey('403')
+        ->and($responses['200'])->not->toHaveKey('content');
 });
 
-it('drops a content-less attributed status on a non-resourceful route, leaving a body-less 200', function (string $action): void {
+it('leaves the attributed status unread behind a link that may rewrite it', function (string $action): void {
+    Route::get('/attributed-status-rewrite', [ReturnExpressionController::class, $action]);
+
+    $spec = generateSpec();
+    $responses = $spec['paths']['/attributed-status-rewrite']['get']['responses'];
+    $schema = successSchema($spec, '/attributed-status-rewrite');
+
+    // ->setStatusCode() replaces the very thing being read, so the 403 inside it proves nothing and
+    // the resource keeps the conventional status.
+    expect($schema['properties']['data']['$ref'])->toBe('#/components/schemas/NestedAuthorResource')
+        ->and(successStatuses($responses))->toBe([200]);
+})->with([
+    '->setStatusCode()' => ['attributedSetStatusCodeChain'],
+    '->setStatusCode()->header()' => ['attributedUnknownLinkBeforeHeaderChain'],
+]);
+
+it('honours an attributed 2xx status read through a header chain', function (): void {
+    Route::get('/attributed-accepted-chain', [ReturnExpressionController::class, 'attributedAcceptedHeaderChain']);
+
+    $spec = generateSpec();
+    $responses = $spec['paths']['/attributed-accepted-chain']['get']['responses'];
+
+    // The positive direction: looking through the chain must read the status, not merely yield.
+    expect(successStatuses($responses))->toBe([202])
+        ->and($responses['202']['content']['application/json']['schema']['properties']['data']['$ref'])
+        ->toBe('#/components/schemas/NestedAuthorResource');
+});
+
+it('documents a content-less attributed status under its own code, without the envelope', function (
+    string $action,
+    int $status,
+): void {
     Route::get('/attributed-content-less', [ReturnExpressionController::class, $action]);
 
     $spec = generateSpec();
     $responses = $spec['paths']['/attributed-content-less']['get']['responses'];
 
     // Core never sees the call (it skips actions carrying a primary-response authoring attribute),
-    // so the authored status is dropped and the conventional 200 is all that is left. Losing the
-    // status beats an envelope RFC 9110 forbids on either code.
-    expect(successStatuses($responses))->toBe([200])
-        ->and($responses['200'])->not->toHaveKey('content')
+    // so the resource resolver is the only reader of the status and has to keep it itself.
+    expect(successStatuses($responses))->toBe([$status])
+        ->and($responses[(string) $status])->not->toHaveKey('content')
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 })->with([
-    'authored 204' => ['attributedNoContentStatus'],
-    'authored 205' => ['attributedResetContentStatus'],
+    'authored 204' => ['attributedNoContentStatus', 204],
+    'authored 205' => ['attributedResetContentStatus', 205],
 ]);
 
-it('lets the resourceful destroy() convention supply 204 for a dropped content-less status', function (string $controller): void {
+it('keeps a content-less attributed status on a resourceful destroy()', function (
+    string $controller,
+    int $status,
+): void {
     Route::delete('/attributed-widgets/{widget}', [$controller, 'destroy']);
 
     $spec = generateSpec();
     $responses = $spec['paths']['/attributed-widgets/{widget}']['delete']['responses'];
 
-    // The route shape decides the outcome, so both halves of the matrix are pinned: on a DELETE the
-    // convention names 204, which restores the authored 204 — and renames an authored 205 to it, a
-    // status that action never returns. That mismatch is the convention's, not the attribute's: an
-    // unattributed destroy() authoring 205 documents 204 today too.
-    expect(successStatuses($responses))->toBe([204])
-        ->and($responses['204'])->not->toHaveKey('content')
+    // The authored status is explicit, so the route convention must not rename a 205 to its 204.
+    expect(successStatuses($responses))->toBe([$status])
+        ->and($responses[(string) $status])->not->toHaveKey('content')
         ->and($spec['components']['schemas'] ?? [])->not->toHaveKey('NestedAuthorResource');
 })->with([
-    'authored 204 (restored)' => [AttributedNoContentDestroyController::class],
-    'authored 205 (renamed to 204)' => [AttributedResetContentDestroyController::class],
+    'authored 204' => [AttributedNoContentDestroyController::class, 204],
+    'authored 205' => [AttributedResetContentDestroyController::class, 205],
 ]);
 
 it('does not resurrect the resourceful 201 for a class-attributed store() wrapped in a 403', function (): void {
@@ -1532,7 +1645,7 @@ it('leaves neither a lint finding nor a component behind for a refused attribute
         ->and($schemas)->not->toHaveKey('FieldlessForbiddenResource');
 });
 
-it('stays silent about an attributed action whose body it cannot read', function (): void {
+it('never advises #[ResponseResource] on an attributed action whose body it cannot read', function (): void {
     Route::get('/attributed-opaque-log', [ReturnExpressionController::class, 'attributedOpaqueForbiddenStatus']);
 
     $logger = recordingLogger();
@@ -1541,13 +1654,54 @@ it('stays silent about an attributed action whose body it cannot read', function
     generateSpec();
 
     // The reader's refusal notice advises annotating the action with #[ResponseResource], which is
-    // nonsense on an action that already carries it. The status-only read never notes.
-    $noted = array_any(
-        $logger->records,
-        static fn(array $record): bool => str_contains($record['message'], 'attributedOpaqueForbiddenStatus'),
-    );
+    // nonsense on an action that already carries it. Only the resolver's own note may name it.
+    $notes = refusalNotesFor($logger->records, 'attributedOpaqueForbiddenStatus');
 
-    expect($noted)->toBeFalse();
+    expect($notes)->toHaveCount(1)
+        ->and($notes[0])->toContain('authored 403')
+        ->and($notes[0])->not->toContain('#[ResponseResource]');
 });
+
+it('notes a refused resource once per action and run, naming the action and the reason', function (
+    string $action,
+    string $reason,
+): void {
+    // Two verbs on one action: the note is about the action, so it must not repeat per operation.
+    Route::get('/refused-resource-note', [ReturnExpressionController::class, $action]);
+    Route::post('/refused-resource-note', [ReturnExpressionController::class, $action]);
+
+    $logger = recordingLogger();
+    app()->instance(LoggerInterface::class, $logger);
+
+    generateSpec();
+
+    $notes = refusalNotesFor($logger->records, $action);
+
+    expect($notes)->toHaveCount(1)
+        ->and($notes[0])->toContain(ReturnExpressionController::class . '::' . $action)
+        ->and($notes[0])->toContain($reason)
+        // Advice the author of an attributed action has already taken.
+        ->and($notes[0])->not->toContain('#[ResponseResource]');
+})->with([
+    'unattributed 403' => ['jsonWrappedForbiddenStatus', 'authored 403, which is not a success status'],
+    'attributed 403' => ['attributedForbiddenStatus', 'authored 403, which is not a success status'],
+    'attributed 403 behind a header chain' => ['attributedHeaderChain', 'authored 403'],
+    'attributed 204' => ['attributedNoContentStatus', 'authored 204, which cannot carry a response body'],
+    'attributed 205' => ['attributedResetContentStatus', 'still sends it at runtime'],
+]);
+
+it('does not note a resource it documents normally', function (string $action): void {
+    Route::get('/documented-resource-note', [ReturnExpressionController::class, $action]);
+
+    $logger = recordingLogger();
+    app()->instance(LoggerInterface::class, $logger);
+
+    generateSpec();
+
+    expect(refusalNotesFor($logger->records, $action))->toBe([]);
+})->with([
+    'attributed 202 behind a header chain' => ['attributedAcceptedHeaderChain'],
+    'attributed, status unread' => ['attributedSetStatusCodeChain'],
+]);
 
 // endregion

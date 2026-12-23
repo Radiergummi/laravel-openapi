@@ -72,6 +72,7 @@ use Radiergummi\OpenApi\Lint\Rules\RequestBodyExampleMissing;
 use Radiergummi\OpenApi\Lint\Rules\RequestBodyNoContent;
 use Radiergummi\OpenApi\Lint\Rules\RequestBodyOnGetOrDelete;
 use Radiergummi\OpenApi\Lint\Rules\RequestEmpty;
+use Radiergummi\OpenApi\Lint\Rules\ResponseContentlessStatusHasBody;
 use Radiergummi\OpenApi\Lint\Rules\ResponseDescriptionMissing;
 use Radiergummi\OpenApi\Lint\Rules\ResponseDuplicateStatus;
 use Radiergummi\OpenApi\Lint\Rules\ResponseExampleMissing;
@@ -169,6 +170,7 @@ final class BaselineRegistration
         PublicEndpointContradictsMiddleware::class,
         ResponseNoSuccess::class,
         ResponseSuccessEmptyBody::class,
+        ResponseContentlessStatusHasBody::class,
         OperationResponseTypeAbstract::class,
         ResponseRedirectWithoutLocation::class,
         OperationIdMissing::class,

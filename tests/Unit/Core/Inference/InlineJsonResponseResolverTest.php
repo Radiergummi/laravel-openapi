@@ -397,6 +397,32 @@ it('notes the discarded 205 body once, without advising an authoring attribute',
         ->and($logger->records[0]['message'])->not->toContain('#[Response]');
 });
 
+it('claims a 205 whose body it could not read, and notes the body the application still sends', function (
+    string $action,
+): void {
+    $logger = recordingLogger();
+
+    $result = inlineJsonResolver($logger)->resolvePrimaryResponse(inlineJsonActionDescriptor($action));
+    $response = primaryResponseAnnotation($result);
+
+    expect($response)->not->toBeNull()
+        ->and($response->response)->toBe('205')
+        ->and($result?->statusIsExplicit)->toBeTrue()
+        ->and($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['message'])->toContain($action)
+        ->and($logger->records[0]['message'])->toContain('still sends')
+        ->and($logger->records[0]['message'])->not->toContain('no response inferred');
+
+    /** @var array<string, mixed> $serialized */
+    $serialized = json_decode(json_encode($response, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+
+    expect($serialized)->not->toHaveKey('content');
+})->with([
+    'empty literal body' => ['emptyResetContent'],
+    'unreadable variable body' => ['variableBodyResetContent'],
+    'resource argument' => ['resourceResetContent'],
+]);
+
 it('keeps the untouched 204 path silent', function (): void {
     // The discarded-body note must not start firing on the gate this change does not move.
     $logger = recordingLogger();
