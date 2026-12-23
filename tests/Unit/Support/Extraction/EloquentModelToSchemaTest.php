@@ -25,14 +25,19 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\ClassFormCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ConflictedMetadataArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\CustomTimestampColumnsArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\DateCastArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\DecimalAccessorArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\DecimalCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\DescribedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\EncryptedCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\JsonColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\NullableColumnArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenAsDecimalArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenCastAttributeArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenTimestampsArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ShapedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\SplitPropertyArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\TraitAsDecimalArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\UntimestampedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\VisibleArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\Widget;
@@ -1018,6 +1023,223 @@ it('keeps a format the applicability table does not list', function (): void {
 
     expect($property->type)->toBe('integer')
         ->and($property->format)->toBe('int64');
+});
+
+// endregion
+
+// region The scale of a decimal cast, expressed as a pattern
+
+/**
+ * The named property through both entry points: the whole-model build and the single-property
+ * lookup resolve a cast on separate code paths.
+ *
+ * @param class-string<Model> $modelClass
+ *
+ * @return array{OA\Property, OA\Property}
+ */
+function decimalCastProperties(string $modelClass, string $name, ?LoggerInterface $logger = null): array
+{
+    $single = modelSchemaReader(new ComponentSchemaRegistry(), logger: $logger)
+        ->propertyFor($modelClass, $name);
+
+    expect($single)->not->toBeNull();
+
+    /** @var OA\Property $single */
+    return [modelProperty(buildModelSchema($modelClass, logger: $logger), $name), $single];
+}
+
+/**
+ * The pattern generated for a `DecimalCastArticle` attribute, delimited for `preg_match()`.
+ */
+function decimalCastRegularExpression(string $name): string
+{
+    $pattern = modelProperty(buildModelSchema(DecimalCastArticle::class), $name)->pattern;
+
+    expect($pattern)->toBeString();
+
+    return '/' . $pattern . '/';
+}
+
+it('expresses the scale of a decimal cast as a string pattern', function (
+    string $name,
+    string $pattern,
+): void {
+    foreach (decimalCastProperties(DecimalCastArticle::class, $name) as $property) {
+        expect($property->type)->toBe('string')
+            ->and($property->pattern)->toBe($pattern)
+            ->and(is_undefined($property->format))->toBeTrue();
+    }
+})->with([
+    'two places' => ['amount', '^-?\d+\.\d{2}$'],
+    'no fraction' => ['whole', '^-?\d+$'],
+    'multi-digit scale' => ['precise', '^-?\d+\.\d{10}$'],
+    'zero-padded scale' => ['padded', '^-?\d+\.\d{2}$'],
+]);
+
+it('generates a pattern every value Eloquent serialises under the cast matches', function (
+    string $name,
+    float|int|string $raw,
+    string $served,
+): void {
+    // The expected string is asserted as well, so the pattern is pinned to the serialiser rather
+    // than to a literal: a framework release formatting differently fails here first.
+    $value = (new DecimalCastArticle())->setRawAttributes([$name => $raw])->toArray()[$name];
+
+    expect($value)->toBe($served)
+        ->and(preg_match(decimalCastRegularExpression($name), $value))->toBe(1);
+})->with([
+    'float' => ['amount', 12.3, '12.30'],
+    'float rounding half up' => ['amount', -12.345, '-12.35'],
+    'negative rounding to zero' => ['amount', -0.001, '0.00'],
+    'exponent float' => ['amount', 1e3, '1000.00'],
+    'integer zero' => ['amount', 0, '0.00'],
+    'float with a half' => ['amount', 12.5, '12.50'],
+    'float zero' => ['amount', 0.0, '0.00'],
+    'negative float zero' => ['amount', -0.0, '0.00'],
+    'float beyond integer range' => ['amount', 1.0E+25, '10000000000000000000000000.00'],
+    'float below the scale' => ['amount', 1.5e-7, '0.00'],
+    'string' => ['amount', '12.3', '12.30'],
+    'string with a plus sign' => ['amount', '+5', '5.00'],
+    'string without an integer part' => ['amount', '.5', '0.50'],
+    'negative string rounding away from zero' => ['amount', '-0.005', '-0.01'],
+    'negative string without an integer part' => ['amount', '-.5', '-0.50'],
+    'string without a fraction part' => ['amount', '5.', '5.00'],
+    'zero-padded scale' => ['padded', '12.3456', '12.35'],
+    'no fraction, rounding to zero' => ['whole', '-0.4', '0'],
+    'no fraction, rounding away from zero' => ['whole', '-0.5', '-1'],
+    'no fraction, float' => ['whole', 12.5, '13'],
+]);
+
+it('generates a pattern that rejects what the cast never serialises', function (
+    string $name,
+    string $value,
+): void {
+    expect(preg_match(decimalCastRegularExpression($name), $value))->toBe(0);
+})->with([
+    'too few fraction digits' => ['amount', '12.3'],
+    'no fraction' => ['amount', '12'],
+    'plus sign' => ['amount', '+12.30'],
+    'exponent' => ['amount', '1.2e3'],
+    'no integer part' => ['amount', '.50'],
+    'too many fraction digits' => ['amount', '12.300'],
+    'trailing line break' => ['amount', "12.30\n"],
+    'fraction under a zero scale' => ['whole', '12.0'],
+    'dangling point under a zero scale' => ['whole', '12.'],
+]);
+
+it('keeps the pattern beside a decimal column whose multipleOf is discarded', function (): void {
+    $logger = recordingLogger();
+
+    foreach (decimalCastProperties(Widget::class, 'price', $logger) as $property) {
+        expect($property->type)->toBe('string')
+            ->and($property->pattern)->toBe('^-?\d+\.\d{2}$')
+            ->and(is_undefined($property->multipleOf))->toBeTrue();
+    }
+
+    // The pattern constrains the string the cast resolves to, so only multipleOf is reported.
+    expect(collect(discardedKeywordWarnings($logger))->where('property', 'price')->values()->all())
+        ->toBe([
+            [
+                'model' => Widget::class,
+                'property' => 'price',
+                'keyword' => 'multipleOf',
+                'type' => ['string'],
+            ],
+        ]);
+});
+
+it('takes the scale from the cast when the column declares another', function (): void {
+    // decimal:2 over decimal(10, 4): the cast is what formats the value, so it serves two places.
+    foreach (decimalCastProperties(DecimalCastArticle::class, 'rate') as $property) {
+        expect($property->pattern)->toBe('^-?\d+\.\d{2}$')
+            ->and(is_undefined($property->multipleOf))->toBeTrue();
+    }
+});
+
+it('keeps the pattern as a sibling of the widened type of a nullable column', function (): void {
+    foreach (decimalCastProperties(DecimalCastArticle::class, 'discount') as $property) {
+        expect($property->type)->toBe(['string', 'null'])
+            ->and($property->pattern)->toBe('^-?\d+\.\d{2}$')
+            ->and(is_undefined($property->oneOf))->toBeTrue();
+    }
+});
+
+it('keeps the pattern beside an unsigned decimal column', function (): void {
+    $logger = recordingLogger();
+
+    foreach (decimalCastProperties(ConflictedMetadataArticle::class, 'rate', $logger) as $property) {
+        expect($property->type)->toBe('string')
+            ->and($property->pattern)->toBe('^-?\d+\.\d{2}$')
+            ->and(is_undefined($property->minimum))->toBeTrue()
+            ->and(is_undefined($property->multipleOf))->toBeTrue();
+    }
+
+    expect(collect(discardedKeywordWarnings($logger))->where('property', 'rate')->pluck('keyword')->all())
+        ->toEqualCanonicalizing(['minimum', 'multipleOf']);
+});
+
+it('withholds the pattern from an attribute a get mutator serialises', function (string $name): void {
+    // Eloquent skips the cast for a mutated attribute, so the mutator's return value is served.
+    foreach (decimalCastProperties(DecimalAccessorArticle::class, $name) as $property) {
+        expect($property->type)->toBe('string')
+            ->and(is_undefined($property->pattern))->toBeTrue();
+    }
+})->with([
+    'legacy accessor' => ['price'],
+    'attribute accessor' => ['total'],
+    'attribute accessor of a snake-case key' => ['unit_price'],
+    'legacy accessor on a parent model' => ['parent_price'],
+    'legacy accessor from a trait' => ['trait_price'],
+    // Reflection cannot tell a set-only Attribute from one with a getter without invoking it.
+    'set-only attribute' => ['stored_price'],
+]);
+
+it('keeps the pattern on an attribute without a mutator beside mutated ones', function (): void {
+    foreach (decimalCastProperties(DecimalAccessorArticle::class, 'plain') as $property) {
+        expect($property->pattern)->toBe('^-?\d+\.\d{2}$');
+    }
+});
+
+it('withholds the pattern from a model that replaces the decimal serialiser', function (
+    string $modelClass,
+): void {
+    foreach (decimalCastProperties($modelClass, 'price') as $property) {
+        expect($property->type)->toBe('string')
+            ->and(is_undefined($property->pattern))->toBeTrue();
+    }
+})->with([
+    'asDecimal() override' => [OverriddenAsDecimalArticle::class],
+    'asDecimal() override from a trait' => [TraitAsDecimalArticle::class],
+    'castAttribute() override' => [OverriddenCastAttributeArticle::class],
+]);
+
+it('withholds the pattern from a cast not spelled exactly decimal:<digits>', function (
+    string $name,
+): void {
+    foreach (decimalCastProperties(DecimalCastArticle::class, $name) as $property) {
+        expect($property->type)->toBe('string')
+            ->and(is_undefined($property->pattern))->toBeTrue();
+    }
+})->with([
+    'no scale' => ['bare'],
+    'empty scale' => ['empty'],
+    'non-numeric scale' => ['worded'],
+    'negative scale' => ['negative'],
+    'capitalised keyword' => ['capitalised'],
+    'encrypted wrapper' => ['encrypted'],
+    'two arguments' => ['paired'],
+    'space before the scale' => ['spaced'],
+    'signed scale' => ['signed'],
+    'fractional scale' => ['fractional'],
+    'trailing line break' => ['trailing'],
+]);
+
+it('leaves an uncast decimal column a number with multipleOf and no pattern', function (): void {
+    foreach (decimalCastProperties(DecimalCastArticle::class, 'weight') as $property) {
+        expect($property->type)->toBe('number')
+            ->and($property->multipleOf)->toBe(0.001)
+            ->and(is_undefined($property->pattern))->toBeTrue();
+    }
 });
 
 // endregion
