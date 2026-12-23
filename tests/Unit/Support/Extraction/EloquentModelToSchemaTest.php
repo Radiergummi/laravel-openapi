@@ -962,8 +962,9 @@ it('keeps an enum while one union member matches its members', function (): void
     // rule would strip the enum from every nullable enum column in an app.
     $property = modelProperty(buildModelSchema(ConflictedMetadataArticle::class), 'tier');
 
+    // The kept list also names null: the type admits it, and a closed list would reject it again.
     expect($property->type)->toBe(['string', 'null'])
-        ->and($property->enum)->toBe(['free', 'paid']);
+        ->and($property->enum)->toBe(['free', 'paid', null]);
 });
 
 it('keeps a uuid format the resolved type does carry', function (): void {

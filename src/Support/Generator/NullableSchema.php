@@ -24,7 +24,9 @@ use const ARRAY_FILTER_USE_BOTH;
  * of that rule: {@see wrap()} is {@see applyTo()} on a copy, so the two cannot drift apart.
  *
  * - Scalar type (`string`/`integer`/`number`/`boolean`), or a type array of nothing but scalars:
- *   widened to a type array including `'null'`.
+ *   widened to a type array including `'null'`. A listed `enum` beside it gains a `null` member,
+ *   since it would otherwise go on rejecting null. A `const`, or any other keyword that rejects
+ *   null and cannot be relaxed in place, sends the schema to the split below instead.
  * - Anything else that carries constraints (structured type, mixed type array, `$ref`, composed
  *   schema): split into `oneOf: [<inner>, {type: 'null'}]`, with the constraint keywords moved to
  *   the inner schema and the documentation keywords left on the outer node. Splitting rather than
@@ -39,7 +41,8 @@ use const ARRAY_FILTER_USE_BOTH;
  *   least one member), so it is dropped before anything else is decided. It can then neither be
  *   widened into `type: ['null']`, which admits only null, nor carried into a wrapper, nor emitted.
  * - A schema that already permits null (a `'null'` type, or a `oneOf`/`anyOf` branch typed `null`)
- *   is likewise left untouched, so applying the rule twice is the same as applying it once.
+ *   is likewise left untouched, so applying the rule twice is the same as applying it once. The
+ *   one repair made there is the same `null` member on a listed `enum` beside a `'null'` type.
  *
  * @internal
  */
@@ -152,6 +155,11 @@ final class NullableSchema
         // Applying the rule twice would nest the wrapper, and null then matches both outer
         // branches: `oneOf` demands exactly one, so the schema would accept nothing at all.
         if (self::isAlreadyNullable($target)) {
+            // A type that arrived nullable can still sit beside a list that leaves null out.
+            if (self::isNullType($target->type)) {
+                self::admitNullInEnum($target);
+            }
+
             return;
         }
 
@@ -222,21 +230,16 @@ final class NullableSchema
     /**
      * Widens a `type` consisting of nothing but scalars to include `'null'`, in place.
      *
-     * Returns false when the type is structured, mixed, or absent, meaning the schema needs
-     * the `oneOf` split instead.
+     * Returns false when the type is structured, mixed, or absent, or when another keyword would
+     * go on rejecting null beside the widened type, meaning the schema needs the `oneOf` split
+     * instead.
      */
     private static function widenType(OA\Schema $target): bool
     {
         $type = $target->type;
 
         if (is_defined($type) && is_string($type)) {
-            if (!in_array($type, ScalarSchemaTypes::NAMES, strict: true)) {
-                return false;
-            }
-
-            $target->type = [$type, 'null'];
-
-            return true;
+            $type = [$type];
         }
 
         if (!is_defined($type) || !is_array($type)) {
@@ -249,9 +252,68 @@ final class NullableSchema
             }
         }
 
+        if (!self::admitsNullOnceWidened($target)) {
+            return false;
+        }
+
         $target->type = [...$type, 'null'];
+        self::admitNullInEnum($target);
 
         return true;
+    }
+
+    /**
+     * Names null in a listed `enum` beside a type that admits null.
+     *
+     * An enum is a closed list, so it has to name null itself: the type alone would leave null
+     * rejected by the very next keyword.
+     */
+    private static function admitNullInEnum(OA\Schema $target): void
+    {
+        if (is_array($target->enum) && !in_array(null, $target->enum, strict: true)) {
+            // @phpstan-ignore assign.propertyType (upstream types the list without null, which JSON Schema allows)
+            $target->enum = [...$target->enum, null];
+        }
+    }
+
+    /**
+     * Reports whether adding `'null'` to the type, and to a listed enum, is enough to admit null.
+     *
+     * Any other keyword able to reject null (`const`, `not`, a composition, an enum given as a
+     * class name instead of a list) cannot be relaxed in place, so it has to move into a branch.
+     */
+    private static function admitsNullOnceWidened(OA\Schema $target): bool
+    {
+        foreach (self::constraintsOf($target) as $field => $value) {
+            if ($field === 'type' || ($field === 'enum' && is_array($value))) {
+                continue;
+            }
+
+            if (self::canRejectNull($field, $value)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Returns the keywords that constrain the value, leaving out documentation and carriers.
+     *
+     * The set is derived from the annotation object itself and not enumerated, so a keyword added
+     * upstream is covered without anyone maintaining a list.
+     *
+     * @return array<string, mixed>
+     */
+    private static function constraintsOf(OA\Schema $target): array
+    {
+        return array_filter(
+            get_object_vars($target),
+            static fn(mixed $value, string $field): bool => is_schema_field($field, $value)
+                && !in_array($field, self::DOCUMENTATION_KEYWORDS, strict: true)
+                && !in_array($field, self::ANNOTATION_CARRIERS, strict: true),
+            ARRAY_FILTER_USE_BOTH,
+        );
     }
 
     /**
@@ -280,19 +342,10 @@ final class NullableSchema
     /**
      * Moves every constraint keyword off `$target` into a fresh inner schema, then replaces them
      * with `oneOf: [<inner>, {type: 'null'}]`.
-     *
-     * The keyword set is derived from the annotation object itself rather than enumerated, so a
-     * keyword added upstream lands inside the wrapper without anyone maintaining a list.
      */
     private static function split(OA\Schema $target): void
     {
-        $constraints = array_filter(
-            get_object_vars($target),
-            static fn(mixed $value, string $field): bool => is_schema_field($field, $value)
-                && !in_array($field, self::DOCUMENTATION_KEYWORDS, strict: true)
-                && !in_array($field, self::ANNOTATION_CARRIERS, strict: true),
-            ARRAY_FILTER_USE_BOTH,
-        );
+        $constraints = self::constraintsOf($target);
 
         $justified = array_any(
             $constraints,

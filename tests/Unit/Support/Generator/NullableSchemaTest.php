@@ -559,6 +559,75 @@ it('emits a null-only wrapper when an empty enum sits beside an empty type array
 
 // region Type-array boundaries either side of the widening predicate
 
+it('names null in a listed enum beside a widened scalar type', function (): void {
+    $target = new OA\Schema([
+        'type' => 'string',
+        'enum' => ['free', 'paid'],
+        '_context' => new Context(['version' => '3.1.0']),
+    ]);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)->toBe(['string', 'null'])
+        ->and($target->enum)->toBe(['free', 'paid', null])
+        ->and($target->oneOf)->toBe(Generator::UNDEFINED)
+        ->and(json_decode((string) json_encode($target), associative: true))
+        ->toEqualCanonicalizing(['type' => ['string', 'null'], 'enum' => ['free', 'paid', null]]);
+});
+
+it('does not list null twice in an enum that already names it', function (): void {
+    $target = new OA\Schema(['type' => 'string', 'enum' => ['free', null]]);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)->toBe(['string', 'null'])
+        ->and($target->enum)->toBe(['free', null]);
+});
+
+it('names null in a listed enum beside a type that arrived nullable', function (): void {
+    $target = new OA\Schema(['type' => ['string', 'null'], 'enum' => ['free', 'paid']]);
+    NullableSchema::applyTo($target);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)->toBe(['string', 'null'])
+        ->and($target->enum)->toBe(['free', 'paid', null]);
+});
+
+it('splits a scalar schema carrying a const, which cannot be relaxed in place', function (): void {
+    $target = new OA\Schema(['type' => 'string', 'const' => 'fixed', 'description' => 'Kind']);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)->toBe(Generator::UNDEFINED)
+        ->and($target->const)->toBe(Generator::UNDEFINED)
+        ->and($target->description)->toBe('Kind')
+        ->and($target->oneOf)->toHaveCount(2)
+        ->and($target->oneOf[0]->type)->toBe('string')
+        ->and($target->oneOf[0]->const)->toBe('fixed')
+        ->and($target->oneOf[1]->type)->toBe('null');
+});
+
+it('splits a scalar schema beside a keyword that rejects null', function (string $keyword, mixed $value): void {
+    $target = new OA\Schema(['type' => 'string', $keyword => $value]);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)->toBe(Generator::UNDEFINED)
+        ->and($target->oneOf)->toHaveCount(2)
+        ->and($target->oneOf[0]->type)->toBe('string')
+        ->and($target->oneOf[0]->{$keyword})->toBe($value)
+        ->and($target->oneOf[1]->type)->toBe('null');
+})->with([
+    'not' => ['not', new OA\Schema(['enum' => ['banned']])],
+    'allOf' => ['allOf', [new OA\Schema(['ref' => '#/components/schemas/Slug'])]],
+    'enum given as a class name' => ['enum', BackedEnum::class],
+]);
+
+it('still widens a scalar schema whose other keywords ignore null', function (): void {
+    $target = new OA\Schema(['type' => 'string', 'maxLength' => 5, 'format' => 'email']);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)->toBe(['string', 'null'])
+        ->and($target->maxLength)->toBe(5)
+        ->and($target->oneOf)->toBe(Generator::UNDEFINED);
+});
+
 it('widens a single-member scalar type array', function (): void {
     $target = new OA\Schema(['type' => ['string']]);
     NullableSchema::applyTo($target);

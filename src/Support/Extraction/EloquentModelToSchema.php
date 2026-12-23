@@ -832,6 +832,24 @@ final class EloquentModelToSchema
 
         $this->dropInapplicableFormat($modelClass, $property, $members);
         $this->dropInapplicableEnum($modelClass, $property, $members);
+        $this->admitNullInEnum($property, $members);
+    }
+
+    /**
+     * Names null in an `enum` kept beside a type that admits null.
+     *
+     * The type and the members come from different sources (a tag or a nullable column on one
+     * side, the column's `enum()` list on the other), and the list is closed: left as it is, it
+     * would go on rejecting the null the type has just allowed.
+     *
+     * @param list<string> $members
+     */
+    private function admitNullInEnum(OA\Property $property, array $members): void
+    {
+        // On a type that already admits null the shared rule does nothing except this repair.
+        if (in_array('null', $members, strict: true)) {
+            NullableSchema::applyTo($property);
+        }
     }
 
     /**
