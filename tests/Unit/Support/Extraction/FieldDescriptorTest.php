@@ -863,7 +863,6 @@ it('gives a named property of an allowlist object its own rules only', function 
     $values = new FieldDescriptor();
     $values->type = 'integer';
     $values->maximum = 10;
-    $values->nullable = true;
 
     $bare = new FieldDescriptor();
     $bare->required = true;
@@ -891,8 +890,53 @@ it('gives a named property of an allowlist object its own rules only', function 
         ->and(isUndefined($second->maximum))->toBeTrue()
         ->and(isUndefined($second->allOf))->toBeTrue()
         ->and($target->required)->toBe(['a'])
-        ->and($target->additionalProperties->type)->toBe(['integer', 'null'])
+        ->and($target->additionalProperties->type)->toBe('integer')
         ->and($target->additionalProperties->maximum)->toBe(10);
+});
+
+// Laravel merges a wildcard's `nullable` into a key declared before it. Unlike every other rule
+// it widens what the key accepts, so leaving it out would reject a null Laravel admits.
+it('admits null on a named property of an allowlist object whose wildcard is nullable', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+    $values->nullable = true;
+
+    $own = new FieldDescriptor();
+    $own->type = 'integer';
+    $own->maximum = 3;
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $values;
+    $descriptor->properties = ['a' => $own];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->properties[0]->type)
+        ->toBe(['integer', 'null'])
+        ->and($target->properties[0]->maximum)->toBe(3)
+        // The descriptor is shared with later runs and must not keep the borrowed flag.
+        ->and($own->nullable)->toBeFalse();
+});
+
+it('does not lend a nullable array element rule to the named properties of a plain object', function (): void {
+    $element = new FieldDescriptor();
+    $element->nullable = true;
+
+    $own = new FieldDescriptor();
+    $own->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->items = $element;
+    $descriptor->properties = ['a' => $own];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect($target->properties[0]->type)->toBe('integer');
 });
 
 it('keeps a typed map on the target when the descriptor only closes the object in merge mode', function (): void {

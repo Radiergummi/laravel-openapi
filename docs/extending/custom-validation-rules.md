@@ -108,7 +108,10 @@ dimensions:
   `additionalProperties: { type: integer }`, not as array `items`. A key that also has rules of its
   own (`dimensions.width`) is documented by those rules alone. Laravel adds the wildcard's rules
   to such a key only when the key is declared before the wildcard, so for that order the key's
-  schema is looser than the validation; it is never stricter.
+  schema is looser than the validation. The wildcard's `nullable` is the exception: it is the one
+  rule that widens what a key accepts, so every named key admits null when the wildcard does,
+  which is looser for a key declared after the wildcard. In neither order is the schema stricter
+  than the validation.
 - **A bare `array` property of a Data class is read as an object too.** A property with a declared
   element type (`@var list<string>`) stays a list, and gets no key constraints. A nullable bare
   array (`?array`) is not covered either: it keeps its `array | null` schema.

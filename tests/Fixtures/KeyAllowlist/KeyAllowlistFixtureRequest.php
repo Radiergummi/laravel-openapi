@@ -10,7 +10,8 @@ use Illuminate\Foundation\Http\FormRequest;
 /**
  * Fixture FormRequest whose fields carry a self-documenting key-allowlist rule: beside Laravel's
  * `array` rule, on a nullable field, on its own, with quantifiers and a wildcard value rule, and
- * with a named key declared after (`limits`) and before (`ratings`) the wildcard.
+ * with a named key declared after (`limits`) and before (`ratings`) the wildcard, and on both
+ * sides of a nullable one (`scores`).
  */
 final class KeyAllowlistFixtureRequest extends FormRequest
 {
@@ -32,6 +33,10 @@ final class KeyAllowlistFixtureRequest extends FormRequest
             'ratings' => ['array', new KeysInFixtureRule(['taste', 'price'])],
             'ratings.taste' => ['required'],
             'ratings.*' => ['integer', 'max:5'],
+            'scores' => ['array', new KeysInFixtureRule(['first', 'second'])],
+            'scores.first' => ['integer', 'max:3'],
+            'scores.*' => ['nullable', 'integer', 'max:5'],
+            'scores.second' => ['integer', 'max:3'],
         ];
     }
 }

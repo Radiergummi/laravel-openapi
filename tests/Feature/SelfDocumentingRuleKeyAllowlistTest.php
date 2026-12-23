@@ -119,8 +119,9 @@ it('documents a named key under a key allowlist by its own rules, beside the wil
 });
 
 // Laravel holds a named key to the wildcard's rules only when the key is declared before the
-// wildcard. The schema never restates them, so it is exact for a key declared after and looser,
-// never stricter, for one declared before.
+// wildcard. The schema does not restate them, so it is exact for a key declared after and looser
+// for one declared before. A wildcard's `nullable` is the exception: merged in, it widens what
+// the key accepts, so the schema grants it to every named key and is looser for one declared after.
 it('never rejects an instance Laravel accepts, whichever side of the wildcard a key is declared on', function (
     string $field,
     array $instance,
@@ -157,6 +158,17 @@ it('never rejects an instance Laravel accepts, whichever side of the wildcard a 
     // Looser than Laravel: the wildcard's rules reach this key only through the merge.
     'before: wildcard type reaches the key' => ['ratings', ['taste' => 'good'], false, true],
     'before: wildcard bound reaches the key' => ['ratings', ['taste' => 6], false, true],
+    'nullable wildcard: both keys valid' => ['scores', ['first' => 3, 'second' => 3], true, true],
+    'nullable wildcard: null on a key declared before it' => ['scores', ['first' => null], true, true],
+    'nullable wildcard: null on a key with no rules of its own' => [
+        'scores',
+        ['first' => 1, 'third' => null],
+        false,
+        false,
+    ],
+    'nullable wildcard: own bound still holds' => ['scores', ['first' => 4], false, false],
+    // Looser than Laravel: declared after the wildcard, the key never receives its `nullable`.
+    'nullable wildcard: null on a key declared after it' => ['scores', ['second' => null], false, true],
 ]);
 
 it('agrees with Laravel on which side of the wildcard merges', function (): void {

@@ -236,7 +236,13 @@ final class FieldDescriptor
                 $childProperty = new OA\Property(['property' => $name]);
 
                 // Own rules only: whether Laravel also holds a named key to the wildcard's rules
-                // depends on the order the two were declared in, which is not known here.
+                // depends on the order the two were declared in, which is not known here. Its
+                // `nullable` is the one rule that widens, so it is granted in either order.
+                if ($itemsAreValues && $this->items?->nullable === true) {
+                    $childDescriptor = clone $childDescriptor;
+                    $childDescriptor->nullable = true;
+                }
+
                 $childDescriptor->applyTo($childProperty);
                 $childProperties[] = $childProperty;
 
