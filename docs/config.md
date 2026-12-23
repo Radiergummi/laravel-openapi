@@ -31,7 +31,7 @@ this page is the at-a-glance summary.
 | `visibility` | `default` accepts `'public'` (every route documented unless `#[Hide]`) or `'hidden'` (every route excluded unless `#[Expose]`). See [Recipes → Switch between public-default and hidden-default visibility](recipes.md#switch-between-public-default-and-hidden-default-visibility). |
 | `overrides` | Spec-only per-route operation field overrides, keyed by route name or URI glob. See [Operation overrides](#operation-overrides) below. |
 | `routes` | Spec/playground route registration. See below. |
-| `filters` | Route-exclusion filters. Ships with filters that exclude the library's own spec/playground routes, the routes Laravel registers itself (the `/up` health check and the local disk's `storage.*` routes, via `SkipFrameworkRoutes`; under `route:cache`, where a closure route has no source file left, the filter identifies the `storage.*` routes by the framework class that declares the closure. **Laravel 12 with cached routes still documents `/up`:** there the health check is a closure declared by the same class that includes `routes/channels.php`, so it cannot be told from an application's closure and is kept; Laravel 13, where it is a controller, is not affected. To leave it out, add a `RouteFilter` of your own to this list or scope the spec with a `match` rule, see [Multi-spec](multi-spec.md)), plus routes from Nova, Telescope, Ignition, Horizon, Pulse, and (when installed) Passport, Cashier, and the broadcasting channel-auth endpoints. Remove `SkipSelfRoutes` to document the library's `/api/openapi.yaml` and `/api/docs` endpoints in your spec. |
+| `filters` | Route-exclusion filters. Ships with filters that exclude the library's own spec/playground routes, the routes Laravel registers itself (the `/up` health check and the local disk's `storage.*` routes, via `SkipFrameworkRoutes`; see [Framework routes and the route cache](#framework-routes-and-the-route-cache) for the one exception), plus routes from Nova, Telescope, Ignition, Horizon, Pulse, and (when installed) Passport, Cashier, and the broadcasting channel-auth endpoints. Remove `SkipSelfRoutes` to document the library's `/api/openapi.yaml` and `/api/docs` endpoints in your spec. |
 
 ## Exception-response precedence
 
@@ -100,6 +100,23 @@ in `php artisan route:list --path=api` alongside your own API routes. This is
 cosmetic only — the `SkipSelfRoutes` filter already keeps them out of the
 generated document. Set `prefix` to a dedicated segment (e.g., `_openapi`) if you
 prefer they not show up under your `api` listing.
+
+## Framework routes and the route cache
+
+`SkipFrameworkRoutes` recognises a framework route by where its handler is written. Under
+`route:cache` a closure route has no source file left, so the filter goes by the framework class
+that declares the closure instead:
+
+| Route | Not cached | Cached |
+|---|---|---|
+| Local disk `storage/{path}` (closures) | excluded | excluded |
+| `/up` on Laravel 13 (controller) | excluded | excluded |
+| `/up` on Laravel 12 (closure) | excluded | **documented** |
+
+The Laravel 12 health closure is declared by the same class that includes `routes/channels.php`,
+so once cached it cannot be told from a closure route of your own, and the filter never hides a
+route that may be yours. To leave it out, add a `RouteFilter` of your own to `filters`, or scope
+the spec with a `match` rule (see [Multi-spec](multi-spec.md)).
 
 ## Operation overrides
 

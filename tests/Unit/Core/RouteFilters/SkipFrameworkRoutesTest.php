@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Route as RouteFacade;
 use Illuminate\Support\ServiceProvider;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipFrameworkRoutes;
 use Radiergummi\OpenApi\Support\Routing\CachedRouteClosure;
+use Radiergummi\OpenApi\Tests\Fixtures\CachedRoutes\ApplicationFilesystemServiceProvider;
 use Radiergummi\OpenApi\Tests\Fixtures\CachedRoutes\UnserializeProbe;
 use Radiergummi\OpenApi\Tests\Fixtures\CachedRoutes\WakeupProbe;
 use Radiergummi\OpenApi\Tests\Support\CachedRoutes;
@@ -115,6 +116,23 @@ it('skips the cached file-serving routes', function (string $method): void {
         ->and(cachedScopeClass($route))->toBe(FilesystemServiceProvider::class)
         ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
 })->with(['GET', 'PUT']);
+
+it('keeps a cached closure an application declares in its own subclass of the provider', function (): void {
+    config()->set('filesystems.disks.local.serve', true);
+
+    new ApplicationFilesystemServiceProvider(app())->boot();
+    CachedRoutes::cache();
+
+    $inherited = CachedRoutes::route('storage/{path}');
+    $declared = CachedRoutes::route('downloads');
+
+    // The inherited closures belong to the framework class that declares them; the subclass's
+    // own closure is the application's.
+    expect(cachedScopeClass($inherited))->toBe(FilesystemServiceProvider::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($inherited))->toBeTrue()
+        ->and(cachedScopeClass($declared))->toBe(ApplicationFilesystemServiceProvider::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($declared))->toBeFalse();
+});
 
 it('keeps the cached health check closure, which shares its scope with application closures', function (
     string $health,

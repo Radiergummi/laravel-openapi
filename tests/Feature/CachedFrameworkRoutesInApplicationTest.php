@@ -71,8 +71,8 @@ it('leaves the framework routes it can identify out of a real application\'s doc
 
     $cached = ($this->generatedPaths)();
 
-    expect($this->files->exists("{$this->applicationPath}/bootstrap/cache/routes-v7.php"))
-        ->toBeTrue()
+    expect($this->files->glob("{$this->applicationPath}/bootstrap/cache/routes*.php"))
+        ->not->toBeEmpty()
         ->and($uncached)
         ->toHaveKeys(['/application-closure', '/channel-closure'])
         ->not->toHaveKey('/status/up')

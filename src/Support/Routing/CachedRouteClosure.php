@@ -22,7 +22,8 @@ use function unserialize;
  *
  * `route:cache` stores a closure handler as a serialised string, so nothing about the closure
  * can be reflected until it is restored. Restoring defines and binds the closure and never
- * calls it.
+ * calls it. Like the framework at dispatch, it autoloads the closure's scope class and runs a
+ * `SerializableClosure::resolveUseVariablesUsing()` callback when the application set one.
  *
  * @internal
  */
@@ -32,7 +33,7 @@ final class CachedRouteClosure
      * The classes the closure serialiser itself consists of.
      *
      * Everything else in a payload (a bound `$this`, an object in `use`) comes back as an
-     * incomplete class, so restoring runs no application code.
+     * incomplete class, so no such object is revived and none of its magic methods run.
      */
     private const array ALLOWED_CLASSES = [
         SerializableClosure::class,
