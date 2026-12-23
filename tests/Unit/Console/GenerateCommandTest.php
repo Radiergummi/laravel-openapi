@@ -261,6 +261,29 @@ it('runs the validation pass by default, rejecting an invalid document', functio
     @unlink($path);
 });
 
+it('accepts a fractional multipleOf, which JSON Schema allows', function (): void {
+    $path = generateCommandTmpPath();
+    config(['openapi.output_path' => $path]);
+
+    OpenApiExtensions::transformDocument(static function (OA\OpenApi $document): void {
+        $document->components = new OA\Components(['schemas' => [
+            new OA\Schema(['schema' => 'Invoice', 'type' => 'object', 'properties' => [
+                new OA\Property(['property' => 'total', 'type' => 'number', 'multipleOf' => 0.01]),
+            ]]),
+        ]]);
+    });
+
+    $this->artisan('openapi:generate')
+        ->doesntExpectOutputToContain('multipleOf')
+        ->doesntExpectOutputToContain('OpenAPI validation failed')
+        ->assertExitCode(Command::SUCCESS);
+
+    expect(file_get_contents($path))->toContain('multipleOf: 0.01')
+        ->and(OA\Schema::$_types['multipleOf'])->toBe('integer');
+
+    @unlink($path);
+});
+
 it('skips the validation pass and writes the document when --no-validate is passed', function (): void {
     $path = generateCommandTmpPath();
     config(['openapi.output_path' => $path]);
