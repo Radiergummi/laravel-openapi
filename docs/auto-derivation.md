@@ -156,8 +156,8 @@ validation rule, and an explicit `nullable: true` on a field attribute:
 | The schema being made nullable | Result |
 |---|---|
 | a scalar `type` (`string`, `integer`, `number`, `boolean`), or a non-empty type array of nothing but scalars | the type widens to include `'null'` — `type: [string, 'null']` |
-| anything else carrying constraints: a structured type (`object` / `array`), a mixed type array, a `$ref`, a composed schema, or constraints with no type at all | it splits — `oneOf: [<the constraints>, {type: 'null'}]` |
-| a schema carrying no constraints at all, or none but an empty `required` or `properties` | unchanged: a schema that matches everything already permits null |
+| anything else carrying constraints: a structured type (`object` / `array`), a mixed type array, a `$ref`, a composed schema, or a schema with no type that carries an `enum`, `const` or `not` | it splits — `oneOf: [<the constraints>, {type: 'null'}]` |
+| a schema with no `type` whose constraints all apply to one instance type only (`maxLength`, `pattern`, `format`, `minimum`, `minItems`, `required`, `properties`, …), or one carrying no constraints at all | unchanged: none of those keywords looks at a null value, so the schema already permits null |
 | a schema that already permits null | unchanged |
 
 An empty `type`, `allOf`, `anyOf` or `oneOf` array is not valid JSON Schema (each
@@ -194,20 +194,39 @@ where it would apply to the null alternative too.
 ### Nullable without a type
 
 A field can be nullable with nothing establishing its type — `['nullable',
-'min:1']` in a `FormRequest`, or a `#[ResponseField(nullable: true)]` carrying
-only a length bound. The constraints split the same way, and the result stays
-honest about the type it does not know:
+'min:1']` in a `FormRequest`, a `#[ResponseField(nullable: true)]` carrying
+only a length bound, or a nullable migration column no cast or `@property` tag
+types. What happens depends on whether anything in the schema could reject
+null.
+
+Most keywords constrain one instance type and ignore every other: `minLength`
+says nothing about a value that is not a string, null included. A schema made
+only of such keywords already accepts null, so it is left exactly as it is:
 
 ```yaml
 bio:
+  minLength: 1
+```
+
+Wrapping it would be worse than nothing: null would match the `{minLength: 1}`
+branch as well as the `{type: 'null'}` branch, and `oneOf` demands exactly one.
+The same goes for no constraints at all (`'bio' => ['nullable']`), which
+produces an empty schema.
+
+Only a keyword that judges every value can reject null without a `type`:
+`enum`, `const`, `not`, a `$ref`, and the composition keywords. One of those
+does split, and any type-scoped keyword beside it moves into the branch with
+it:
+
+```yaml
+tier:
   oneOf:
-    - { minLength: 1 }
+    - { enum: [free, paid] }
     - { type: 'null' }
 ```
 
-Nullable with no constraints at all (`'bio' => ['nullable']`) produces an empty
-schema, which already accepts null. Wrapping it would be worse than nothing:
-both branches would match null, and `oneOf` demands exactly one.
+An `enum` that already lists `null` is left alone for the same reason as the
+length bound: it accepts null as it stands.
 
 ### Applying nullability twice
 

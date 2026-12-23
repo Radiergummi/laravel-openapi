@@ -435,18 +435,18 @@ it('does not document a nullable field with constraints as being required to be 
 
     $props = formRequestPropertiesByName($this->registry->all()[0]);
 
-    // Widening a typeless schema to type: ['null'] asserted the value *must* be null, and stranded
-    // the constraint on a node the null branch never reached.
+    // Widening a typeless schema to type: ['null'] asserted the value *must* be null. A length
+    // bound or pattern ignores a null instance, so the constraint alone already admits null, and
+    // a oneOf around it would reject null by matching both branches.
     expect($props['bio']->type)
         ->toBe(Generator::UNDEFINED)
-        ->and($props['bio']->minLength)->toBe(Generator::UNDEFINED)
-        ->and($props['bio']->oneOf)->toHaveCount(2)
-        ->and($props['bio']->oneOf[0]->minLength)->toBe(1)
-        ->and($props['bio']->oneOf[1]->type)->toBe('null');
+        ->and($props['bio']->minLength)->toBe(1)
+        ->and($props['bio']->oneOf)->toBe(Generator::UNDEFINED);
 
-    expect($props['slug']->oneOf[0]->pattern)
-        ->toBe('^[a-z]+$')
-        ->and($props['slug']->oneOf[1]->type)->toBe('null');
+    expect($props['slug']->type)
+        ->toBe(Generator::UNDEFINED)
+        ->and($props['slug']->pattern)->toBe('^[a-z]+$')
+        ->and($props['slug']->oneOf)->toBe(Generator::UNDEFINED);
 });
 
 it('leaves an unconstrained nullable field open rather than pinning it to null', function (): void {
