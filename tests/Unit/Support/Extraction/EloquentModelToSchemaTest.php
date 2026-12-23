@@ -1535,6 +1535,10 @@ it('judges a hand-built property by each rule on its own', function (
         ['type' => 'string', 'pattern' => '^a/b$', 'example' => 'a/b'],
         true,
     ],
+    'pattern containing the usual delimiter, value fails' => [
+        ['type' => 'string', 'pattern' => '^a/b$', 'example' => 'a-b'],
+        false,
+    ],
     'pattern containing an escaped delimiter' => [
         ['type' => 'string', 'pattern' => '^a\/b$', 'example' => 'a-b'],
         false,
@@ -1601,7 +1605,7 @@ it('judges a hand-built property by each rule on its own', function (
     ],
 ]);
 
-it('raises no PHP warning for a pattern that does not compile', function (): void {
+it('raises no PHP warning for a pattern that does not compile, and leaves no handler behind', function (): void {
     $property = new OA\Property([
         'property' => 'subject',
         'type' => 'string',
@@ -1613,20 +1617,28 @@ it('raises no PHP warning for a pattern that does not compile', function (): voi
     // A warning that bypasses the handler below still lands here.
     error_clear_last();
 
-    set_error_handler(static function (int $severity, string $message) use (&$raised): bool {
+    $handler = static function (int $severity, string $message) use (&$raised): bool {
         $raised[] = $message;
 
         return true;
-    });
+    };
+
+    set_error_handler($handler);
 
     try {
         dropRejectedAnnotationsOn($property);
+
+        // Reading the handler in place means installing another for a moment.
+        $handlerAfterwards = set_error_handler(null);
+        restore_error_handler();
     } finally {
         restore_error_handler();
     }
 
     expect($raised)->toBe([])
         ->and(error_get_last())->toBeNull()
+        // A handler left behind would go on swallowing every later warning of the run.
+        ->and($handlerAfterwards)->toBe($handler)
         ->and($property->example)->toBe('anything');
 });
 
