@@ -36,6 +36,24 @@ starting it when the PR is already waiting on you.
 - `export LIB="<this repo checkout>"`
 - `export PATH="/opt/homebrew/opt/php@8.4/bin:$PATH"` (PHP 8.4 — 8.5 corrupts `--output=-`)
 
+## No local corpus? Run it on GitHub Actions
+
+If `$WS` does not exist on this machine, or PHP 8.4 is not installed (`php -v`), do not build a
+corpus here. Use the `survey` workflow instead, which the maintainer has authorized for this
+purpose in the message that started the run:
+
+```sh
+bin/survey-ci main          "$SCRATCH/baseline"    # reuses a finished run on main's head
+bin/survey-ci <pr-branch>   "$SCRATCH/candidate"   # about 12 minutes
+php tools/survey/specdiff.php "$SCRATCH/baseline" "$SCRATCH/candidate"
+```
+
+`survey-ci` refuses a result whose `manifest.json` names another commit, which stands in for
+`snapshot.sh` here. The branch must be **in sync with `main`** first, or the diff shows `main`'s
+own changes as the PR's. Everything below about reading the comparison applies unchanged; only
+steps 1 and 2 are replaced. If dispatching the workflow is refused, there is no verdict: tell the
+lead, who lists the PR under **Needs you**.
+
 ## When the lead assigns you a `survey` task
 
 1. **Baseline.** Ensure a `main` baseline exists: with `LIB` on `main`, run

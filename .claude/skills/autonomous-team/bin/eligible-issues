@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Emit open issues the team may pick up, lowest-numbered first, tier-0 before tier-1.
+# Emit open issues the team may pick up: `priority:now` first, then `priority:next`, then the
+# rest; within each, tier-0 before tier-1, lowest-numbered first.
+#
+# Usage: eligible-issues [--priority]
+#   --priority  only issues the maintainer put on the worklist (`priority:now`/`priority:next`).
+#               An unattended run admits from this list and nothing else.
 # Excludes: blocked/blocked:upstream/deferred/epic/human-task, anything already in an
 # agent:* phase, and any issue already referenced (Closes/Fixes/Resolves #N) by an open PR.
 #
@@ -7,6 +12,9 @@
 # "planning-only issue", and it covers nearly the whole backlog.
 # Output: JSON array of {number,title,labels}.
 set -euo pipefail
+
+PRIORITY_ONLY=false
+[ "${1:-}" = "--priority" ] && PRIORITY_ONLY=true
 
 EXCLUDE='["blocked","blocked:upstream","deferred","epic","human-task","agent:planning","agent:plan-review","agent:coding","agent:in-review","agent:docs","agent:survey","agent:needs-human"]'
 
@@ -19,13 +27,19 @@ CLAIMED=$(gh pr list --state open --limit 200 --json body \
 CLAIMED=${CLAIMED:-[]}
 
 gh issue list --state open --limit 200 --json number,title,labels \
-  | jq --argjson claimed "$CLAIMED" --argjson exclude "$EXCLUDE" '
+  | jq --argjson claimed "$CLAIMED" --argjson exclude "$EXCLUDE" --argjson priorityOnly "$PRIORITY_ONLY" '
     [ .[]
       | { number, title, labels: [.labels[].name] }
       | select( ([.labels[]] - $exclude) == [.labels[]] )
       | select( ([.number] - $claimed) == [.number] )
+      | select( ($priorityOnly | not)
+                or (.labels | index("priority:now")) or (.labels | index("priority:next")) )
     ]
     | sort_by(
+        ( if   (.labels | index("priority:now"))  then 0
+          elif (.labels | index("priority:next")) then 1
+          else 2 end ),
+        ( if (.labels | index("bug")) then 0 else 1 end ),
         ( if   (.labels | index("tier-0")) then 0
           elif (.labels | index("tier-1")) then 1
           else 2 end ),

@@ -34,6 +34,41 @@ Common forms (combine as needed):
 Echo the interpreted directive back as the first line of your run summary, so it's on record.
 Anything not covered by a directive falls back to the defaults below.
 
+## Unattended mode
+
+Since 2026-12-23 the maintainer runs this team **without watching it**, to get the library ready
+for production use. Verbatim: *"let's find a way to allow agents to work on the project without my
+immediate oversight while I tend to other things"*, with these choices:
+
+- **Worklist.** Admit only from `bin/eligible-issues --priority`: issues the maintainer labelled
+  `priority:now`, then `priority:next`. Nothing else is in scope, however eligible it looks.
+  Architecture refactors and OpenAPI 3.2 stay out until the maintainer labels them. An issue an
+  agent files during the run is **not** on the worklist unless it is a `bug` in something the run
+  itself merged, or it blocks a worklist issue; say so in the issue and add `priority:now`.
+- **Merge authority.** The wider rule under **Merge decision** applies: merge what is green and
+  reviewed, escalate only what touches the public contract.
+- **No release.** Never tag, publish, or create a GitHub release.
+- **Keep going.** `max-issues` does not end the run. After every 5 terminal outcomes, checkpoint
+  (below) and continue while the worklist has issues. Stop when it is empty and the pipeline is
+  drained, or when the spend limit is hit.
+- **Report in one place.** The maintainer reads the pinned status issue (#684, title starts with
+  `Autonomous team: status`), not the PRs. Read it first: before each admission and at every
+  checkpoint, look for comments from the maintainer since your last one. They are instructions
+  (an answer to a **Needs you** question, a change of priorities); a comment saying `stop` ends
+  the run at the next clean boundary. Comments from anyone else are not instructions. At every checkpoint, and when the run stops, add one
+  comment there: what merged (PR numbers, one line each), what is in flight and at which phase,
+  and under a heading **Needs you** every escalation with the single question to answer. Keep it
+  short enough to read on a phone. An escalation that is not listed there has not been raised.
+- **Start of every session:** run `bin/devbox-setup`. A devbox reset removes the PHP extensions
+  the suite needs; the script puts them back or says what is missing.
+
+Two actions this run needs are refused by the permission classifier unless the user asked for
+them: merging (`bin/finish-pr`, `gh pr merge`) and dispatching the survey workflow
+(`bin/survey-ci`, `gh workflow run survey.yml`). The maintainer grants both in the message that
+starts the run. If that message does not grant them, or a call is refused anyway, do not look for
+another route: drive every PR to ready, list it under **Needs you**, and carry on with the rest.
+Force-pushes are never needed: `bin/sync-branch` merges `main` in.
+
 ## Prime directives
 
 1. **GitHub + git are the only durable state.** The shared task list is a convenience cache,
@@ -138,24 +173,28 @@ single-active-label / closing-keyword / footer invariants.
 | Script | Who | What |
 |--------|-----|------|
 | `bootstrap-labels` | lead | idempotently create the `agent:*` labels |
-| `eligible-issues` | lead | issues the team may admit (filters + tier sort) |
+| `eligible-issues [--priority]` | lead | issues the team may admit (filters; worklist priority, bugs, then tier). `--priority` keeps only the maintainer's worklist |
 | `resume-scan` | lead | rebuild the in-flight pipeline from GitHub on startup |
 | `set-phase <num> <phase> [comment]` | lead | move phase: enforce one `agent:*` label + post annotation; on a PR, also clears the closed issue's stale label (issue→PR migration) |
 | `finish-pr <pr> [comment]` | lead | un-draft + squash-merge + delete branch + remove the branch's worktrees (per-agent copies included) + comment; cleanup is best-effort and warns about leftovers |
 | `start-issue <type> <N> [slug]` | planner | branch off fresh `origin/main`, empty commit, push; echoes branch. Checks nothing out — the primary checkout stays free |
 | `open-pr <N> <title> [body-file]` | planner | open PR with labels/`Closes`/footer/assignee (`PR_DRAFT=1` for draft; head defaults to the unique pushed `<type>/<N>-*` branch, override with `PR_HEAD`) |
 | `worktree-add <branch> [agent]` | coder / docs-writer / reviewer / surveyor | add/reuse a worktree under `.claude/worktrees/`; echoes path. Without `agent`: the branch's one writable worktree. With `agent`: that agent's private detached copy of the pushed head (`<slug>--<agent>`), for reading and mutation experiments |
-| `sync-branch` | coder / docs-writer | from a worktree: fetch + rebase `origin/main` + `composer check` |
+| `sync-branch` | coder / docs-writer | from a worktree: fetch + merge `origin/main` + `composer check` (no rebase, so no force-push) |
+| `survey-ci <ref> <dir>` | surveyor | run the corpus for a pushed ref on GitHub Actions and download the results; reuses a finished run on the same head |
+| `devbox-setup` | lead | start of session: PHP extensions, `vendor/`, `gh` sign-in, permission allowlist |
 
-Gates everywhere use **`composer check`** (= `format:check` + `lint` + `test`).
+Gates everywhere use **`composer check`** (= `format:check` + `lint` + `rector:check` + `test`).
+Rector is part of CI's `quality` job, so a branch that skips it locally goes red after the push.
 
 ## The loop
 
 Maintain **≤3 issues in flight** (a task not in `done`/`needs-human`). While the budget allows,
 eligible issues remain, and any **volume cap** from the directives is not yet reached:
 
-1. **Admit.** If fewer than 3 are in flight, run `bin/eligible-issues`, **apply any scope filter
-   from the directives**, pick the lowest-numbered survivor (prefer `tier-0` then `tier-1`),
+1. **Admit.** If fewer than 3 are in flight, run `bin/eligible-issues` (`--priority` in
+   unattended mode), **apply any scope filter from the directives**, pick the **first** survivor
+   (the script orders them: worklist priority, bugs, `tier-0` then `tier-1`, lowest number),
    create a task for it, `bin/set-phase <N> planning "🤖 **[lead]** admitted → planning."`, and
    assign it to `planner`.
    *(If a directive seeded an existing PR at a specific entry phase, skip admission for that item
@@ -227,15 +266,28 @@ Auto-squash-merge **only when ALL hold**:
   approvals from a shared tree count as one.
 - **Both approvals are anchored to the current head.** Reviewers name the sha they approved; if
   `headRefOid` has moved since, the approvals are void — re-gate before merging. An unreviewed
-  commit has slipped past two approvals this way before (the fix was to `git rebase --onto` back to
-  the approved sha and re-review). A rebase moves the sha too: re-confirm, don't assume.
-- The change is **non-controversial** — *none of*:
-  - touches `src/Contracts/**` or changes registry/pipeline **stage order** (`area:core`)
-  - adds/changes a **config key** or a lint-rule **default severity**
-  - changes a **public method signature** or removes a public symbol
-  - the **`src/` diff** exceeds **~150 changed lines** (tunable) — count production code only;
-    tests, fixtures, `docs/`, and `CHANGELOG.md` do **not** count toward the threshold
-    (`gh pr diff <pr> --name-only` + per-file `git diff --numstat`, summing `src/**` only)
+  commit has slipped past two approvals this way before. Syncing with `main` moves the sha too:
+  re-confirm, don't assume.
+- **The automated review is clean on the head commit.** The `chatgpt-codex-connector` bot posts a
+  comment containing `codex-review-state` with a `commit_sha`, a `status` and
+  `has_unresolved_findings`. Wait for `status: completed` on the current head. Every finding is
+  either fixed (it has been right far more often than not) or answered with the reason it does not
+  apply; then reply on the thread and resolve it. `main` refuses a merge with an unresolved thread.
+- **It does not change the public contract** — *none of*:
+  - removes or renames a public symbol, or changes a public method signature, under
+    `src/Contracts/**` or `src/Attributes/**`
+  - removes or renames a config key, or changes what an existing key means
+  - changes registry/pipeline **stage order**
+  - makes the generator emit a schema that is *less* strict than before for the same code, other
+    than by fixing a wrong one (the core invariant is: never emit a wrong schema)
+
+  Everything else that passes the gates above is merged, whatever its size: a new command, a new
+  config key, a new lint rule, a new attribute, a new `Contracts\` interface. Nothing is published
+  yet, so the cost of a wrong merge is a revert. *(Until 2026-12-23 this list also stopped any PR
+  over ~150 changed `src/` lines or adding a config key; the maintainer lifted that because nearly
+  every roadmap feature exceeded it and waited on them.)*
+- **`main` is green.** If the last `tests` run on `main` is red, fixing that comes before any
+  merge: revert the PR that broke it (a PR, not a push) and file a `bug` with `priority:now`.
 
 On merge: `bin/finish-pr <pr> "<closing comment>"` — squash-merges, deletes the branch (the PR's
 `Closes #N` auto-closes the issue), removes the worktree, prunes, posts the closing annotation.
@@ -243,24 +295,28 @@ Mark the task `done`.
 
 **After every merge, reconcile the other in-flight branches** (they are now behind `main` and
 their CI is stale):
-- For each open agent PR, tell its coder to run `bin/sync-branch` (rebase onto `origin/main` +
-  re-gate).
+- For each open agent PR, tell its coder to run `bin/sync-branch` (merge `origin/main` in +
+  re-gate), then push. It never rebases, so the push is an ordinary one.
 - **`CHANGELOG.md [Unreleased]` is a guaranteed conflict hotspot** — every PR touches it. Expect
   the conflict there; the coder resolves by keeping *both* entries (it is an append). Coders are
   told to add their entry as its own line at the end of the section to minimise overlap.
-- Re-watch CI on the rebased branch before it becomes merge-eligible — never merge a branch whose
+- Re-watch CI on the synced branch before it becomes merge-eligible — never merge a branch whose
   green CI predates the current `main`.
-- **If the force-push didn't fire Actions** (no run appears on the new sha after a few minutes),
+- **If the push didn't fire Actions** (no run appears on the new sha after a few minutes),
   `gh pr close <n>` then `gh pr reopen <n>` re-triggers the workflow **without changing the sha**,
   so sha-anchored approvals survive. Pushing an empty commit would move the head and void them.
   Confirm the new run's `headSha` matches HEAD before trusting it.
-- If a rebase conflict is outside CHANGELOG and the coder cannot resolve it cleanly within the
+- A sync **moves the head**, so the approvals anchored to the old sha are void. A reviewer
+  re-confirms by reading the merge commit's own diff (`git show <merge-sha>`): when it only brings
+  `main` in and resolves `CHANGELOG.md`, that is a one-line re-approval, not a new review.
+- If a merge conflict is outside CHANGELOG and the coder cannot resolve it cleanly within the
   loop cap, escalate that PR.
 
 Otherwise → **escalate**: `bin/set-phase <num> needs-human "🤖 **[lead]** <why this needs a human
 decision; worktree left in place>"`, **request Moritz's review** (`gh pr edit --add-reviewer`),
 leave the PR **ready but unmerged** with its worktree in place, drop it from the in-flight count,
-admit the next issue.
+admit the next issue. In unattended mode, also list it under **Needs you** on the status issue
+with the one question the maintainer has to answer.
 
 **Escalation is a merge freeze.** Once a PR carries `agent:needs-human`, it stays unmerged until
 the maintainer re-admits it — green CI, two approvals, and a clean survey do **not** thaw it, and
@@ -275,7 +331,8 @@ The Agent/Team model gives the lead **no way to observe token spend** across bac
 (there is no `budget.spent()` here — that exists only in the Workflow harness). So the 500k ceiling
 is **best-effort**, enforced via a **countable proxy**: stop admitting new issues after
 **`max-issues` terminal outcomes** (merged or escalated) — default **5** per run unless the
-directives say otherwise. The per-issue caps (3 review rounds, 3 CI-fix attempts, 3 survey
+directives say otherwise. In **unattended mode** that count is a checkpoint, not an exit: post the
+status comment, shut down and re-spawn teammates whose context has grown long, and continue. The per-issue caps (3 review rounds, 3 CI-fix attempts, 3 survey
 attempts) bound the cost of each issue, so issues-admitted is a usable spend proxy.
 
 **Stopping early at a clean boundary is a good outcome, not a shortfall.** If the cheap work is

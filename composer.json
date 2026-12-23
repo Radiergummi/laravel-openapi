@@ -93,6 +93,7 @@
         "check": [
             "@format:check",
             "@lint",
+            "@rector:check",
             "@test"
         ],
         "examples:vanilla": "@php examples/generate.php vanilla",

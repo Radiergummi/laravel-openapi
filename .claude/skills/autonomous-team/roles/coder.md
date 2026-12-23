@@ -73,14 +73,22 @@ the comment rather than silently complying — but verify your reasoning first.
 - If the surveyor reports a regression, treat it like a review finding: reproduce against the
   named consumer app, fix, re-push (capped at 3).
 
-## Rebase after a sibling PR merges
+## Sync after a sibling PR merges
 
-When the lead tells you `main` advanced, run `bin/sync-branch` from your worktree (fetch + rebase
-onto `origin/main` + `composer check`). A clean rebase re-greens and you push. On conflict it stops
-mid-rebase and lists the files — the usual one is `CHANGELOG.md [Unreleased]`; resolve by **keeping
-both entries**, `git rebase --continue`, re-run `composer check`, push. Re-watch remote CI
-afterward (your prior green predates the new `main`). If a non-CHANGELOG conflict is beyond a clean
-resolution, say so — the lead will escalate.
+When the lead tells you `main` advanced, run `bin/sync-branch` from your worktree (fetch + merge
+`origin/main` + `composer check`), then `git push`. **Never rebase and never force-push:** the PR
+is squash-merged, so its history does not matter, and a force-push is refused. On conflict the
+script stops mid-merge and lists the files. The usual one is `CHANGELOG.md [Unreleased]`; resolve
+by **keeping both entries**, `git commit --no-edit`, re-run `composer check`, push. Re-watch remote
+CI afterward (your prior green predates the new `main`). If a non-CHANGELOG conflict is beyond a
+clean resolution, say so — the lead will escalate.
+
+## The automated reviewer
+
+After each push a bot (`chatgpt-codex-connector`) reviews the head commit and opens review threads.
+Treat each as a review finding: verify it, fix it with a test or say on the thread why it does not
+apply, reply, and resolve the thread. Its findings have mostly been real. `main` refuses a merge
+while a thread is unresolved.
 
 ## If you deviate from the agreed plan
 
