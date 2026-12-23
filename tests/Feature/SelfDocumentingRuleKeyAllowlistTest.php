@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Tests\Feature;
 
 use Illuminate\Support\Facades\Route;
-use Opis\JsonSchema\Validator;
+use Illuminate\Support\Facades\Validator;
+use Opis\JsonSchema\Validator as SchemaValidator;
 use Radiergummi\OpenApi\Tests\Fixtures\KeyAllowlist\KeyAllowlistFixtureController;
+use Radiergummi\OpenApi\Tests\Fixtures\KeyAllowlist\KeyAllowlistFixtureRequest;
+use stdClass;
 
 uses()->group('openapi');
 
@@ -31,9 +34,17 @@ function keyAllowlistProperties(): array
  */
 function acceptsInstance(array $schema, mixed $instance): bool
 {
+    // A property with no constraints parses from YAML as an empty array, which would encode as
+    // a JSON list where a schema has to be an object.
+    foreach ($schema['properties'] ?? [] as $name => $property) {
+        if ($property === []) {
+            $schema['properties'][$name] = new stdClass();
+        }
+    }
+
     $encoded = json_decode(json_encode($schema, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
 
-    return new Validator()->validate($instance, $encoded)->isValid();
+    return new SchemaValidator()->validate($instance, $encoded)->isValid();
 }
 
 it('documents a key-allowlist rule beside the array rule as an object closed by propertyNames', function (): void {
@@ -94,43 +105,68 @@ it('emits an allowlist schema that enforces the value type and the key count', f
         ->and(acceptsInstance($weights, [1, 2]))->toBeFalse();
 });
 
-it('holds a key with rules of its own to the wildcard rule under a key allowlist as well', function (): void {
-    $limits = keyAllowlistProperties()['limits'];
-
-    expect($limits)->toEqual([
+it('documents a named key under a key allowlist by its own rules, beside the wildcard value schema', function (): void {
+    expect(keyAllowlistProperties()['limits'])->toEqual([
         'type' => 'object',
         'required' => ['daily'],
         'properties' => [
-            'daily' => ['type' => 'integer', 'maximum' => 100],
-            'monthly' => [
-                'allOf' => [
-                    ['type' => 'integer', 'maximum' => 100],
-                    ['type' => 'integer', 'maximum' => 500],
-                ],
-            ],
+            'daily' => [],
+            'monthly' => ['type' => 'integer', 'maximum' => 500],
         ],
         'propertyNames' => ['enum' => ['daily', 'monthly']],
         'additionalProperties' => ['type' => 'integer', 'maximum' => 100],
     ]);
-
-    expect(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 30]))
-        ->toBeTrue()
-        ->and(acceptsInstance($limits, (object) ['daily' => 'one']))->toBeFalse()
-        ->and(acceptsInstance($limits, (object) ['daily' => 101]))->toBeFalse()
-        ->and(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 200]))->toBeFalse()
-        ->and(acceptsInstance($limits, (object) ['monthly' => 30]))->toBeFalse()
-        ->and(acceptsInstance($limits, (object) ['daily' => 1, 'yearly' => 365]))->toBeFalse();
 });
 
-it('admits null on a key with rules of its own when the wildcard rule is nullable', function (): void {
-    $ratings = keyAllowlistProperties()['ratings'];
+// Laravel holds a named key to the wildcard's rules only when the key is declared before the
+// wildcard. The schema never restates them, so it is exact for a key declared after and looser,
+// never stricter, for one declared before.
+it('never rejects an instance Laravel accepts, whichever side of the wildcard a key is declared on', function (
+    string $field,
+    array $instance,
+    bool $laravelAccepts,
+    bool $schemaAccepts,
+): void {
+    $rules = array_filter(
+        new KeyAllowlistFixtureRequest()->rules(),
+        static fn(string $key): bool => $key === $field || str_starts_with($key, $field . '.'),
+        ARRAY_FILTER_USE_KEY,
+    );
 
-    expect(acceptsInstance($ratings, (object) ['taste' => null, 'price' => null]))
-        ->toBeTrue()
-        ->and(acceptsInstance($ratings, (object) ['taste' => 3, 'price' => 5]))->toBeTrue()
-        ->and(acceptsInstance($ratings, (object) ['taste' => 4]))->toBeFalse()
-        ->and(acceptsInstance($ratings, (object) ['price' => 6]))->toBeFalse()
-        ->and(acceptsInstance($ratings, (object) ['taste' => 'good']))->toBeFalse();
+    expect(Validator::make([$field => $instance], $rules)->passes())
+        ->toBe($laravelAccepts)
+        ->and(acceptsInstance(keyAllowlistProperties()[$field], (object) $instance))->toBe($schemaAccepts)
+        ->and($laravelAccepts && !$schemaAccepts)->toBeFalse();
+})->with([
+    'after: both keys valid' => ['limits', ['daily' => 1, 'monthly' => 30], true, true],
+    'after: wildcard type does not reach the key' => ['limits', ['daily' => 'one'], true, true],
+    'after: wildcard bound does not reach the key' => ['limits', ['daily' => 101], true, true],
+    'after: own bound replaces the wildcard bound' => [
+        'limits',
+        ['daily' => 1, 'monthly' => 200],
+        true,
+        true,
+    ],
+    'after: own bound exceeded' => ['limits', ['daily' => 1, 'monthly' => 501], false, false],
+    'after: own type violated' => ['limits', ['daily' => 1, 'monthly' => 'many'], false, false],
+    'after: required key missing' => ['limits', ['monthly' => 30], false, false],
+    'after: key outside the allowlist' => ['limits', ['daily' => 1, 'yearly' => 365], false, false],
+    'before: both keys valid' => ['ratings', ['taste' => 3, 'price' => 5], true, true],
+    'before: wildcard bound on the other key' => ['ratings', ['taste' => 1, 'price' => 6], false, false],
+    'before: required key missing' => ['ratings', ['price' => 5], false, false],
+    // Looser than Laravel: the wildcard's rules reach this key only through the merge.
+    'before: wildcard type reaches the key' => ['ratings', ['taste' => 'good'], false, true],
+    'before: wildcard bound reaches the key' => ['ratings', ['taste' => 6], false, true],
+]);
+
+it('agrees with Laravel on which side of the wildcard merges', function (): void {
+    $rules = new KeyAllowlistFixtureRequest()->rules();
+
+    // Pins the premise the test above rests on, against the installed framework.
+    expect(Validator::make(['limits' => ['daily' => 'one']], $rules)->errors()->has('limits.daily'))
+        ->toBeFalse()
+        ->and(Validator::make(['ratings' => ['taste' => 'good']], $rules)->errors()->has('ratings.taste'))
+        ->toBeTrue();
 });
 
 it('reads a bare array property of a Data class as an object under a key allowlist', function (): void {

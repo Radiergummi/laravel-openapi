@@ -106,8 +106,9 @@ dimensions:
   rule become `minProperties` / `maxProperties`, since Laravel counts the keys of a keyed array.
   A wildcard rule (`'dimensions.*' => ['integer']`) describes the values and is emitted as
   `additionalProperties: { type: integer }`, not as array `items`. A key that also has rules of its
-  own (`dimensions.width`) is held to both, as Laravel does: the two are merged, or kept apart
-  under `allOf` where they set the same keyword differently.
+  own (`dimensions.width`) is documented by those rules alone. Laravel adds the wildcard's rules
+  to such a key only when the key is declared before the wildcard, so for that order the key's
+  schema is looser than the validation; it is never stricter.
 - **A bare `array` property of a Data class is read as an object too.** A property with a declared
   element type (`@var list<string>`) stays a list, and gets no key constraints.
 - **Non-string names are dropped** and reported as `rule.invalid-property-name`; an allowlist left
@@ -115,7 +116,9 @@ dimensions:
 
 `additionalProperties: false` is for a different case: an object whose keys are declared by dotted
 sibling rules (`dimensions.width`, `dimensions.height`), which become its `properties`. There it
-rejects every key those rules do not name.
+rejects every key those rules do not name. This needs the parent field to be documented as an
+object, which it is when it carries no type rule of its own; beside Laravel's `array` rule the
+parent is currently documented as `type: array`, and the flag is not emitted.
 
 Do not combine the two to "close" an allowlist. In JSON Schema, `additionalProperties` exempts only
 the keys named under `properties`; the names admitted by `propertyNames` do not count. An object

@@ -856,153 +856,57 @@ it('moves the value schema and key counts into the non-null branch of a nullable
         ->and(isUndefined($target->minProperties))->toBeTrue();
 });
 
-// `additionalProperties` does not reach a key that `properties` names, so a named key would
-// otherwise escape the wildcard rule Laravel applies to every value.
-it('restates the wildcard descriptor of an allowlist object on its named properties', function (): void {
+// Laravel holds a named key to the wildcard's rules only when the key is declared before the
+// wildcard, and to its own rules alone otherwise. The order is not known here, so restating the
+// wildcard could reject what Laravel accepts.
+it('gives a named property of an allowlist object its own rules only', function (): void {
     $values = new FieldDescriptor();
     $values->type = 'integer';
     $values->maximum = 10;
+    $values->nullable = true;
 
-    $inheriting = new FieldDescriptor();
-    $inheriting->required = true;
+    $bare = new FieldDescriptor();
+    $bare->required = true;
 
-    $adding = new FieldDescriptor();
-    $adding->type = 'integer';
-    $adding->minimum = 1;
+    $own = new FieldDescriptor();
+    $own->type = 'string';
+    $own->maxLength = 5;
 
     $descriptor = new FieldDescriptor();
     $descriptor->type = 'object';
     $descriptor->propertyNames = ['a', 'b', 'c'];
     $descriptor->items = $values;
-    $descriptor->properties = ['a' => $inheriting, 'b' => $adding];
+    $descriptor->properties = ['a' => $bare, 'b' => $own];
 
     $target = new OA\Schema([]);
     $descriptor->applyTo($target);
 
     [$first, $second] = $target->properties;
 
-    expect($first->type)
-        ->toBe('integer')
-        ->and($first->maximum)->toBe(10)
-        ->and($first->property)->toBe('a')
-        ->and($second->type)->toBe('integer')
-        ->and($second->minimum)->toBe(1)
-        ->and($second->maximum)->toBe(10)
+    expect(isUndefined($first->type))
+        ->toBeTrue()
+        ->and(isUndefined($first->maximum))->toBeTrue()
+        ->and($second->type)->toBe('string')
+        ->and($second->maxLength)->toBe(5)
+        ->and(isUndefined($second->maximum))->toBeTrue()
         ->and(isUndefined($second->allOf))->toBeTrue()
         ->and($target->required)->toBe(['a'])
-        ->and($target->additionalProperties->type)->toBe('integer');
+        ->and($target->additionalProperties->type)->toBe(['integer', 'null'])
+        ->and($target->additionalProperties->maximum)->toBe(10);
 });
 
-// Laravel applies both rule lists to the key, so neither bound may replace the other.
-it('holds a named property to both schemas where it disagrees with the wildcard', function (): void {
-    $values = new FieldDescriptor();
-    $values->type = 'integer';
-    $values->maximum = 5;
-
-    $own = new FieldDescriptor();
-    $own->type = 'integer';
-    $own->maximum = 10;
-
+it('keeps a typed map on the target when the descriptor only closes the object in merge mode', function (): void {
     $descriptor = new FieldDescriptor();
-    $descriptor->type = 'object';
-    $descriptor->propertyNames = ['a'];
-    $descriptor->items = $values;
-    $descriptor->properties = ['a' => $own];
+    $descriptor->additionalProperties = false;
 
+    $existing = new OA\AdditionalProperties(['type' => 'integer']);
     $target = new OA\Schema([]);
-    $descriptor->applyTo($target);
+    $target->type = 'object';
+    $target->additionalProperties = $existing;
 
-    $property = $target->properties[0];
+    $descriptor->applyTo($target, overwrite: false);
 
-    expect($property->property)
-        ->toBe('a')
-        ->and(isUndefined($property->type))->toBeTrue()
-        ->and($property->allOf)->toHaveCount(2)
-        ->and($property->allOf[0]->maximum)->toBe(5)
-        ->and($property->allOf[1]->maximum)->toBe(10);
-});
-
-// Laravel merges the wildcard's rules into the key's own list, where `nullable` on either side
-// admits null for the key.
-it('admits null on a named property when either its own rules or the wildcard do', function (
-    bool $wildcardNullable,
-    bool $ownNullable,
-): void {
-    $values = new FieldDescriptor();
-    $values->type = 'integer';
-    $values->nullable = $wildcardNullable;
-
-    $own = new FieldDescriptor();
-    $own->type = 'integer';
-    $own->maximum = 10;
-    $own->nullable = $ownNullable;
-
-    $descriptor = new FieldDescriptor();
-    $descriptor->type = 'object';
-    $descriptor->propertyNames = ['a'];
-    $descriptor->items = $values;
-    $descriptor->properties = ['a' => $own];
-
-    $target = new OA\Schema([]);
-    $descriptor->applyTo($target);
-
-    $property = $target->properties[0];
-
-    expect($property->type)
-        ->toBe(['integer', 'null'])
-        ->and($property->maximum)->toBe(10)
-        ->and(isUndefined($property->allOf))->toBeTrue();
-})->with([
-    'wildcard only' => [true, false],
-    'own rules only' => [false, true],
-    'both' => [true, true],
-]);
-
-it('admits null beside the allOf of a named property that disagrees with a nullable wildcard', function (): void {
-    $values = new FieldDescriptor();
-    $values->type = 'integer';
-    $values->maximum = 5;
-    $values->nullable = true;
-
-    $own = new FieldDescriptor();
-    $own->type = 'integer';
-    $own->maximum = 10;
-
-    $descriptor = new FieldDescriptor();
-    $descriptor->type = 'object';
-    $descriptor->propertyNames = ['a'];
-    $descriptor->items = $values;
-    $descriptor->properties = ['a' => $own];
-
-    $target = new OA\Schema([]);
-    $descriptor->applyTo($target);
-
-    $property = $target->properties[0];
-    $inner = nonNullBranch($property->oneOf);
-
-    expect($property->oneOf)
-        ->toHaveCount(2)
-        ->and($inner->allOf)->toHaveCount(2)
-        ->and($inner->allOf[0]->type)->toBe('integer')
-        ->and($inner->allOf[0]->maximum)->toBe(5)
-        ->and($inner->allOf[1]->maximum)->toBe(10)
-        // The wildcard still admits null for the keys that have no rules of their own.
-        ->and($target->additionalProperties->type)->toBe(['integer', 'null']);
-});
-
-it('does not apply array element rules to the named properties of a plain object', function (): void {
-    $element = new FieldDescriptor();
-    $element->type = 'integer';
-
-    $descriptor = new FieldDescriptor();
-    $descriptor->type = 'object';
-    $descriptor->items = $element;
-    $descriptor->properties = ['a' => new FieldDescriptor()];
-
-    $target = new OA\Schema([]);
-    $descriptor->applyTo($target);
-
-    expect(isUndefined($target->properties[0]->type))->toBeTrue();
+    expect($target->additionalProperties)->toBe($existing);
 });
 
 // endregion

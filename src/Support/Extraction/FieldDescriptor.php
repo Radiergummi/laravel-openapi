@@ -8,10 +8,7 @@ use OpenApi\Annotations as OA;
 use OpenApi\Generator;
 use Radiergummi\OpenApi\Support\Generator\NullableSchema;
 
-use function get_object_vars;
-use function Radiergummi\OpenApi\copy_schema_fields;
 use function Radiergummi\OpenApi\is_defined;
-use function Radiergummi\OpenApi\is_schema_field;
 use function Radiergummi\OpenApi\is_unconstrained_schema;
 use function Radiergummi\OpenApi\is_undefined;
 
@@ -238,14 +235,9 @@ final class FieldDescriptor
             foreach ($this->properties as $name => $childDescriptor) {
                 $childProperty = new OA\Property(['property' => $name]);
 
-                // `additionalProperties` passes over a named key, so the wildcard has to be
-                // restated on it.
-                if ($itemsAreValues && $this->items !== null) {
-                    self::applyBoth($this->items, $childDescriptor, $childProperty);
-                } else {
-                    $childDescriptor->applyTo($childProperty);
-                }
-
+                // Own rules only: whether Laravel also holds a named key to the wildcard's rules
+                // depends on the order the two were declared in, which is not known here.
+                $childDescriptor->applyTo($childProperty);
                 $childProperties[] = $childProperty;
 
                 if ($childDescriptor->required === true) {
@@ -286,60 +278,6 @@ final class FieldDescriptor
         if ($this->nullable && !$alreadyComposed) {
             NullableSchema::applyTo($target);
         }
-    }
-
-    /**
-     * Writes onto `$target` a schema that holds a value to both descriptors, as Laravel holds a
-     * key to its own rules and to the wildcard's.
-     */
-    private static function applyBoth(
-        FieldDescriptor $wildcard,
-        FieldDescriptor $own,
-        OA\Schema $target,
-    ): void {
-        // Laravel merges the two rule lists into one, and `nullable` anywhere in it admits null:
-        // the one thing either side grants rather than demands, so it is settled for the pair.
-        $shared = self::schemaWithoutNullability($wildcard);
-        $specific = self::schemaWithoutNullability($own);
-
-        if (self::disagree($shared, $specific)) {
-            $target->allOf = [$shared, $specific];
-        } else {
-            copy_schema_fields($shared, $target);
-            copy_schema_fields($specific, $target);
-        }
-
-        if ($wildcard->nullable || $own->nullable) {
-            NullableSchema::applyTo($target);
-        }
-    }
-
-    private static function schemaWithoutNullability(FieldDescriptor $descriptor): OA\Schema
-    {
-        $required = clone $descriptor;
-        $required->nullable = false;
-
-        $schema = new OA\Schema([]);
-        $required->applyTo($schema);
-
-        return $schema;
-    }
-
-    /**
-     * Reports whether both schemas set one keyword, each to its own value. Short of that they can
-     * share a schema, whose keywords are a conjunction already.
-     */
-    private static function disagree(OA\Schema $first, OA\Schema $second): bool
-    {
-        foreach (get_object_vars($second) as $field => $value) {
-            $other = $first->{$field};
-
-            if (is_schema_field($field, $value) && is_defined($other) && $other !== $value) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
