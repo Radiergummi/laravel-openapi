@@ -1543,6 +1543,11 @@ it('judges a hand-built property by each rule on its own', function (
         ['type' => 'string', 'pattern' => '^a\/b$', 'example' => 'a-b'],
         false,
     ],
+    // A pattern counts characters, not bytes.
+    'pattern over a non-ASCII value' => [
+        ['type' => 'string', 'pattern' => '^.$', 'example' => 'ü'],
+        true,
+    ],
     'pattern that does not compile' => [
         ['type' => 'string', 'pattern' => '^(unclosed', 'example' => 'anything'],
         true,
