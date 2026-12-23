@@ -51,6 +51,7 @@ use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Routing\ReturnTypeExtractor;
 use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
+use Radiergummi\OpenApi\Support\Routing\ThrowsExtractor;
 use Radiergummi\OpenApi\Support\Routing\UriParameterResolver;
 use Radiergummi\OpenApi\Support\Spec\SpecDefinition;
 use Radiergummi\OpenApi\Support\Spec\SpecMatcher;
@@ -63,6 +64,8 @@ use RuntimeException;
 use Spatie\LaravelData\Data;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 
+use function array_filter;
+use function array_values;
 use function class_exists;
 use function config;
 use function is_a;
@@ -499,6 +502,26 @@ class OpenApiServiceProvider extends ServiceProvider
                     resolvers: self::makeAll($app, $registry->requestSchemaResolvers),
                     findings: $app->make(FindingsCollector::class),
                     faultBoundary: $app->make(Support\Registry\ResolverFaultBoundary::class),
+                );
+            },
+        );
+
+        // Closure constructor argument; cannot auto-resolve.
+        $this->app->scoped(
+            Plugins\Core\ErrorContributors\ThrowsErrorContributor::class,
+            static function (Container $app): Plugins\Core\ErrorContributors\ThrowsErrorContributor {
+                $registry = $app->make(OpenApiRegistry::class);
+
+                return new Plugins\Core\ErrorContributors\ThrowsErrorContributor(
+                    findings: $app->make(FindingsCollector::class),
+                    throwsExtractor: $app->make(ThrowsExtractor::class),
+                    soleThrowReader: $app->make(Plugins\Core\Support\SoleThrowReader::class),
+                    exceptionMap: config('openapi.exception_responses', []),
+                    otherContributors: static fn(): array => self::makeAll($app, array_values(array_filter(
+                        $registry->errorResponseContributors,
+                        static fn(string $class): bool => $class
+                            !== Plugins\Core\ErrorContributors\ThrowsErrorContributor::class,
+                    ))),
                 );
             },
         );

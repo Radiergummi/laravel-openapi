@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Plugins\Core\ErrorContributors;
 
+use Closure;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Container\Attributes\Scoped;
 use Override;
@@ -14,6 +15,7 @@ use Radiergummi\OpenApi\Errors\ErrorDescriptor;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
+use Radiergummi\OpenApi\Plugins\Core\Support\SoleThrowReader;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\Routing\ThrowsExtractor;
 use ReflectionAttribute;
@@ -24,6 +26,7 @@ use ReflectionNamedType;
 use ReflectionParameter;
 use Throwable;
 
+use function array_any;
 use function array_map;
 use function base_path;
 use function class_basename;
@@ -44,19 +47,25 @@ use function strtoupper;
  *
  * Each `@throws` FQCN is checked for a {@see ExceptionResponse} attribute; otherwise it falls
  * back to `config('openapi.exception_responses')`. Unmapped exceptions emit a `throws.unmapped`
- * finding.
+ * finding. A `never` action whose whole body is one `throw new X(...)` counts as declaring `X`.
  */
 #[Scoped]
 final readonly class ThrowsErrorContributor implements ErrorResponseContributor
 {
     /**
+     * `$otherContributors` yields the registered contributors but this one. It is resolved late,
+     * since they are built alongside it.
+     *
      * @param array<string, array{status: int, description: string}> $exceptionMap
+     * @param null|Closure(): list<ErrorResponseContributor>         $otherContributors
      */
     public function __construct(
         private FindingsCollector $findings,
         private ThrowsExtractor $throwsExtractor,
+        private SoleThrowReader $soleThrowReader,
         #[Config('openapi.exception_responses', default: [])]
         private array $exceptionMap = [],
+        private ?Closure $otherContributors = null,
     ) {}
 
     /**
@@ -92,9 +101,76 @@ final readonly class ThrowsErrorContributor implements ErrorResponseContributor
         }
 
         $this->emitTransitiveThrowsFindings($descriptor);
-
-        return $descriptors;
         // endregion
+
+        $implicit = $this->implicitThrow($descriptor);
+
+        if ($implicit === null || $this->isSupplied($implicit->status, $descriptor, $descriptors)) {
+            return $descriptors;
+        }
+
+        return [...$descriptors, $implicit];
+    }
+
+    /**
+     * Maps the exception a `never` action throws as its whole body, as if it were declared.
+     *
+     * The class is fully resolved, so it is looked up under that name only: a config key written
+     * as a short name may have been meant for another class of that name. And since the author
+     * declared nothing, an unmapped class raises no finding.
+     */
+    private function implicitThrow(ActionDescriptor $descriptor): ?ErrorDescriptor
+    {
+        $method = $descriptor->method;
+        $class = $method === null
+            ? null
+            : $this->soleThrowReader->thrownClass($method, $descriptor->throws);
+
+        if ($method === null || $class === null) {
+            return null;
+        }
+
+        $entry = $this->resolveFromAttribute($class) ?? $this->exceptionMap[$class] ?? null;
+
+        if ($entry === null) {
+            $this->soleThrowReader->noteUnmapped($method, $class);
+
+            return null;
+        }
+
+        return new ErrorDescriptor(
+            status: (int) $entry['status'],
+            exceptionClass: $class,
+            description: (string) $entry['description'],
+            action: $descriptor,
+            // The author declared nothing, so the description must not become the one every
+            // other operation shares for the status.
+            shareableDescription: false,
+        );
+    }
+
+    /**
+     * Whether a declared throw or another contributor already documents the status.
+     *
+     * An undeclared throw only fills a gap. What a form request, a route binding or a middleware
+     * says about the status describes a response that is served before the throw is reached, and
+     * this contributor runs ahead of them, so it has to ask instead of being overruled.
+     *
+     * @param list<ErrorDescriptor> $declared
+     */
+    private function isSupplied(int $status, ActionDescriptor $action, array $declared): bool
+    {
+        $others = $this->otherContributors === null ? [] : ($this->otherContributors)();
+        $supplied = $declared;
+
+        foreach ($others as $contributor) {
+            $supplied = [...$supplied, ...$contributor->contribute($action)];
+        }
+
+        return array_any(
+            $supplied,
+            static fn(ErrorDescriptor $descriptor): bool => $descriptor->status === $status,
+        );
     }
 
     /**

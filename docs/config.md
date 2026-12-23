@@ -43,6 +43,13 @@ For each `@throws` declaration the generator resolves the response in this order
 
 If none match, the `throws.unmapped` lint rule fires.
 
+A `never` action whose whole body is one `throw new X(…)` is resolved the same way without a
+`@throws` tag, by steps 1 and 2 only: the thrown class is known in full, so a short-name key is not
+consulted. If neither matches, nothing is documented and a notice is logged; no lint rule fires.
+The status is added only where nothing else documents it for the operation, and its description
+stays on that operation instead of the shared `components.responses` entry.
+See [`never`](auto-derivation.md#framework-http-response-return-types).
+
 `middleware_responses` is independent and runs *after* the per-`@throws` resolution above: it
 adds 401/403/429 derived from the route's middleware stack only for status codes no
 `@throws`-derived response already filled. An explicit `@throws AuthenticationException` therefore
