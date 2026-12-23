@@ -14,6 +14,7 @@ use Radiergummi\OpenApi\Errors\ErrorDescriptor;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
+use Radiergummi\OpenApi\Plugins\Core\Support\SoleThrowReader;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\Routing\ThrowsExtractor;
 use ReflectionAttribute;
@@ -44,7 +45,7 @@ use function strtoupper;
  *
  * Each `@throws` FQCN is checked for a {@see ExceptionResponse} attribute; otherwise it falls
  * back to `config('openapi.exception_responses')`. Unmapped exceptions emit a `throws.unmapped`
- * finding.
+ * finding. A `never` action whose whole body is one `throw new X(...)` counts as declaring `X`.
  */
 #[Scoped]
 final readonly class ThrowsErrorContributor implements ErrorResponseContributor
@@ -55,6 +56,7 @@ final readonly class ThrowsErrorContributor implements ErrorResponseContributor
     public function __construct(
         private FindingsCollector $findings,
         private ThrowsExtractor $throwsExtractor,
+        private SoleThrowReader $soleThrowReader,
         #[Config('openapi.exception_responses', default: [])]
         private array $exceptionMap = [],
     ) {}
@@ -92,9 +94,45 @@ final readonly class ThrowsErrorContributor implements ErrorResponseContributor
         }
 
         $this->emitTransitiveThrowsFindings($descriptor);
-
-        return $descriptors;
         // endregion
+
+        $implicit = $this->implicitThrow($descriptor);
+
+        return $implicit === null ? $descriptors : [...$descriptors, $implicit];
+    }
+
+    /**
+     * Maps the exception a `never` action throws as its whole body, as if it were declared.
+     *
+     * The class is fully resolved, so it is looked up under that name only: a config key written
+     * as a short name may have been meant for another class of that name. And since the author
+     * declared nothing, an unmapped class raises no finding.
+     */
+    private function implicitThrow(ActionDescriptor $descriptor): ?ErrorDescriptor
+    {
+        $method = $descriptor->method;
+        $class = $method === null
+            ? null
+            : $this->soleThrowReader->thrownClass($method, $descriptor->throws);
+
+        if ($method === null || $class === null) {
+            return null;
+        }
+
+        $entry = $this->resolveFromAttribute($class) ?? $this->exceptionMap[$class] ?? null;
+
+        if ($entry === null) {
+            $this->soleThrowReader->noteUnmapped($method, $class);
+
+            return null;
+        }
+
+        return new ErrorDescriptor(
+            status: (int) $entry['status'],
+            exceptionClass: $class,
+            description: (string) $entry['description'],
+            action: $descriptor,
+        );
     }
 
     /**

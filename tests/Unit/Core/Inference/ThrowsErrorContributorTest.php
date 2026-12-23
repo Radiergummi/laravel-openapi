@@ -5,7 +5,9 @@ declare(strict_types=1);
 use Illuminate\Routing\Route;
 use Radiergummi\OpenApi\Lint\ArrayFindingsCollector;
 use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\ThrowsErrorContributor;
+use Radiergummi\OpenApi\Plugins\Core\Support\SoleThrowReader;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\MethodBody\MethodBodyScanner;
 use Radiergummi\OpenApi\Support\Routing\ThrowsExtractor;
 use Radiergummi\OpenApi\Tests\Fixtures\TeapotException;
 
@@ -29,6 +31,7 @@ it('returns an empty list when throws is empty', function (): void {
     $contributor = new ThrowsErrorContributor(
         findings: new ArrayFindingsCollector(),
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
     );
 
     $result = $contributor->contribute(throwsDescriptor([]));
@@ -38,7 +41,11 @@ it('returns an empty list when throws is empty', function (): void {
 
 it('emits no findings when throws is empty', function (): void {
     $collector = new ArrayFindingsCollector();
-    $contributor = new ThrowsErrorContributor(findings: $collector, throwsExtractor: ThrowsExtractor::create());
+    $contributor = new ThrowsErrorContributor(
+        findings: $collector,
+        throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
+    );
 
     $contributor->contribute(throwsDescriptor([]));
 
@@ -53,6 +60,7 @@ it('returns an ErrorDescriptor for an exception mapped in config', function (): 
     $contributor = new ThrowsErrorContributor(
         findings: new ArrayFindingsCollector(),
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
         exceptionMap: [
             RuntimeException::class => ['status' => 500, 'description' => 'Server error'],
         ],
@@ -73,6 +81,7 @@ it('uses the #[ExceptionResponse] attribute even when config also maps the excep
     $contributor = new ThrowsErrorContributor(
         findings: new ArrayFindingsCollector(),
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
         exceptionMap: [
             TeapotException::class => ['status' => 500, 'description' => 'Config description'],
         ],
@@ -94,6 +103,7 @@ it('returns an empty list and emits a throws.unmapped finding for an unmapped ex
     $contributor = new ThrowsErrorContributor(
         findings: $collector,
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
         exceptionMap: [],
     );
 
@@ -113,6 +123,7 @@ it('populates exceptionClass when @throws is a real Throwable subclass', functio
     $contributor = new ThrowsErrorContributor(
         findings: new ArrayFindingsCollector(),
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
         exceptionMap: [
             RuntimeException::class => ['status' => 500, 'description' => 'Server error'],
         ],
@@ -128,6 +139,7 @@ it('populates exceptionClass when @throws references a Throwable interface', fun
     $contributor = new ThrowsErrorContributor(
         findings: new ArrayFindingsCollector(),
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
         exceptionMap: [
             'Throwable' => ['status' => 500, 'description' => 'Server error'],
         ],
@@ -147,6 +159,7 @@ it('resolves the descriptor but sets exceptionClass to null for a non-loadable c
     $contributor = new ThrowsErrorContributor(
         findings: new ArrayFindingsCollector(),
         throwsExtractor: ThrowsExtractor::create(),
+        soleThrowReader: new SoleThrowReader(new MethodBodyScanner()),
         exceptionMap: [
             'App\\Exceptions\\SomeUnloadableName' => ['status' => 503, 'description' => 'Unavailable'],
         ],

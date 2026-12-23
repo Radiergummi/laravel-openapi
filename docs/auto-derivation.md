@@ -17,7 +17,7 @@ source.
 | Response body | Spatie Data class or `DataCollection<…>` return type → component `$ref`. `JsonResource` subclass → component schema: fields are inferred from a single-`return [...]` `toArray()` literal (or a variable assigned one such literal once, unconditionally) (`$this->field` typed from the wrapped `@mixin`/`@extends` model or value object, `->format(…)` on a date receiver typed from either source, nested resources as `$ref`s, `when*`/`unless` wrappers optional) composed with declared `#[ResourceField]` attributes, which win per field; a passthrough or dynamic `toArray()` falls back to the wrapped model's schema (see [Plugins → ApiResources](plugins.md#apiresources)). A **base** resource return type (`JsonResource`, bare `ResourceCollection`, `AnonymousResourceCollection`) — or a **loose response wrapper** too generic to name a payload (`JsonResponse`, `Response`, and their Symfony parents) — resolves the concrete resource from the method's return expression — `X::collection(…)` / `X::make(…)` / `new X(…)`, `->toResource(…)`, a resource wrapped in a direct `response()->json(<resource>, <status>)` (whose statically-readable **body-bearing 2xx** status — literal or class constant, positional or named — becomes the response status and wins over the resourceful-route convention; a `204` is claimed by the inline-JSON resolver as a body-less response instead — except on an action carrying `#[ResponseResource]`, which that resolver skips, so the route convention supplies the status there — and any status that may carry no content — a **non-2xx**, a `204`, or a `205` — makes the resource path yield entirely, leaving the authored error status to the error subsystem. The wrapper status is read on the `#[ResponseResource]` path too: the attribute names the resource class and cardinality, not the status), or a `@return …Collection<X>` generic, or multiple returns that all resolve to the same resource (bare `return;` / `return null;` guards ignored); a collection only claims the paginated envelope when its source visibly ends in a `paginate()`-family call, looking through paginator-preserving links like `withQueryString()` (bounded scan; see [Plugins → ApiResources → Resolving the resource from the return expression](plugins.md#resolving-the-resource-from-the-return-expression)). Eloquent `Model` subclass → component schema built from `$casts`, `@property`/`@property-read` annotations, typed `$appends` accessors, and `$hidden`/`$visible`; the same schema is recovered from a directly-returned `Model::find()`/`findOrFail()`/`firstOrFail()` call on an untyped action (bounded scan). See [Eloquent model response schemas](#eloquent-model-response-schemas). Without a schema-bearing return type, a literal `response()->json([...])` or `new JsonResponse([...], status)` construction in the method body is read instead (bounded scan; see [Inline JSON responses](#inline-json-responses)). A non-paginator return type whose body unconditionally calls `paginate()`/`simplePaginate()`/`cursorPaginate()` gets the matching paginated envelope when an item class is declared (`#[ResponseResource(Model::class)]` or a `@return Paginator<Item>` generic); this defers to API Resources / Spatie Data whenever the return type or a resource-naming `#[ResponseResource]` is one of theirs. With the Fractal plugin enabled, a transformer's schema is inferred from its single-`return [...]` `transform()` literal (or a variable assigned one such literal once, unconditionally) (`$model->field` typed from the typed parameter, casts by their JSON type) composed with `#[TransformerField]` attributes, which win per field; the `$entity_transformer` + `itemResponse()`/`listResponse()` base-controller convention binds it without an attribute (see [Plugins → Fractal](plugins.md#fractal)). |
 | Response headers | A `201` response → a `Location` header (`string`, `uri-reference`), the URL of the created resource — skipped when the body is positively scalar (every declared media type carries a `string`/`integer`/`number`/`boolean` schema, as a streamed download does), since nothing addressable was created. A nullable scalar counts as scalar in either spelling, so `?string` (`type: ['string', 'null']`) is skipped too; a type array with a non-`null` member that is not scalar (`['object', 'null']`) keeps the header, as do a content-less `201`, a media type with no schema, and a schema declaring no readable type. `throttle` middleware (route-declared or controller-applied, see [Controller middleware](#controller-middleware)) → `X-RateLimit-Limit` and `X-RateLimit-Remaining` (`integer`) on the success response. An authored `#[ResponseHeader]` of the same name on the same status always wins. |
 | Security | `auth:*` / `scope:*` / `scopes:*` (and Sanctum's `abilities:*` / `ability:*`) middleware — route-declared or controller-applied, including constructor `$this->middleware(...)` and the static `HasMiddleware` form (see [Controller middleware](#controller-middleware)) — → a per-operation `security` requirement against the derived scheme(s): Passport's OAuth2 flows, a `sanctum` http/bearer scheme when any route uses `auth:sanctum`, or `openapi.security_schemes`. Sanctum's all-of `abilities:a,b` lists both as scopes on one requirement; its any-of `ability:a,b` emits one OR-alternative requirement per ability. Map project-specific guard middleware to a declared scheme via `openapi.security_middleware_map`. When the route is authed but no scheme is derivable, `security` is omitted (not `[]`, which means *public*) and `operation.security-missing` flags it. |
-| Error responses | `@throws ExceptionClass` → status codes; `abort(403)` / `abort_if(…, 404, 'msg')` / `abort_unless(…, 403, 'msg')` in the method body → that status, with a literal message as the response description (bounded scan of the first 10 statements; class-constant statuses such as `abort(Response::HTTP_FORBIDDEN, …)` resolve too, named `code:` / `message:` arguments resolve like positional ones, a genuinely non-literal status is skipped with a generation-log note); a route-model-bound parameter (`show(Post $post)`) or a `findOrFail()` / `firstOrFail()` lookup in the method body → 404 (deduped to one response); a `FormRequest` parameter → 422; a non-2xx `response()->json([...], <4xx/5xx>)` literal in the method body → that status, carrying the literal body as the response schema (inlined per operation, winning over the configured error envelope); a non-literal body degrades to a status-only response the envelope then fills, a non-literal status is skipped with a note, and a 3xx redirect literal is silently out of scope; `auth`/`scope`/`can`/`throttle` middleware (route-declared or controller-applied, see [Controller middleware](#controller-middleware)) → 401 / 403 / 403 / 429. An explicit `#[Response]` for the same status always wins. |
+| Error responses | `@throws ExceptionClass` → status codes; a lone `throw new ExceptionClass(…)` as the whole body of a `never` action counts as that `@throws` (see [`never`](#framework-http-response-return-types)); `abort(403)` / `abort_if(…, 404, 'msg')` / `abort_unless(…, 403, 'msg')` in the method body → that status, with a literal message as the response description (bounded scan of the first 10 statements; class-constant statuses such as `abort(Response::HTTP_FORBIDDEN, …)` resolve too, named `code:` / `message:` arguments resolve like positional ones, a genuinely non-literal status is skipped with a generation-log note); a route-model-bound parameter (`show(Post $post)`) or a `findOrFail()` / `firstOrFail()` lookup in the method body → 404 (deduped to one response); a `FormRequest` parameter → 422; a non-2xx `response()->json([...], <4xx/5xx>)` literal in the method body → that status, carrying the literal body as the response schema (inlined per operation, winning over the configured error envelope); a non-literal body degrades to a status-only response the envelope then fills, a non-literal status is skipped with a note, and a 3xx redirect literal is silently out of scope; `auth`/`scope`/`can`/`throttle` middleware (route-declared or controller-applied, see [Controller middleware](#controller-middleware)) → 401 / 403 / 403 / 429. An explicit `#[Response]` for the same status always wins. |
 | Validation constraints | `Data::rules()` and Spatie validation attributes → `maxLength`, `minLength`, `pattern`, `enum`, `format`, `minimum`/`maximum`, `minItems`/`maxItems`. |
 
 Use an authoring attribute when convention can't produce what you need. See
@@ -287,6 +287,51 @@ type alone (Tier-0, no body parsing). App subclasses of each are matched too:
   error responses (from `@throws`, auth middleware, route-model binding) are
   still documented alongside it. (This suppression is language-level, so it
   works with the Core plugin disabled.)
+
+  **A lone throw is read as `@throws`.** When the whole body of a native-`never`
+  action is one `throw new X(…)`, the Core plugin treats it as `@throws X` and
+  documents the status `X` is mapped to, so the tag need not repeat the code:
+
+  ```php
+  public function show(): never
+  {
+      throw new NotFoundHttpException('gone'); // documents 404
+  }
+  ```
+
+  The status comes from the mapping alone: `#[ExceptionResponse]` on `X`, or an
+  `exception_responses` entry under `X`'s full class name. It is never read
+  from a constructor argument, and a config key written as a short name is not
+  used here (it is for `@throws`, where you wrote the name). Comments around
+  the throw do not matter; any other statement does.
+
+  Everything else is left exactly as before, because the documented status
+  must be one the action is certain to answer with:
+
+  - a body with another statement, or a throw inside `if`, `try` or a block;
+  - `throw $e`, a factory or static call, a call on the new instance
+    (`(new X)->withStatus(404)`), `??`, a ternary, `new $class`, `new self`
+    / `static` / `parent`, an anonymous class;
+  - a class with no mapping of its own (a subclass of a mapped exception is
+    not mapped by inheritance);
+  - a class built by `HttpException`'s own constructor, whose first argument is
+    the status (`new HttpException(503)`, or a subclass without a constructor),
+    whatever it is mapped to;
+  - a `ValidationException` given more than its validator, since a further
+    argument can be the response;
+  - a closure route, and a `never` that exists only in the docblock.
+
+  When the body is a lone throw and is refused, a `notice` in the generation
+  log names the action and the reason. Add `@throws` with a mapping, or
+  `#[Response]`, to document such an action. A refused throw raises no lint
+  finding: `throws.unmapped` stays about what you declared.
+
+  Limits shared with `@throws`: the mapping is taken at its word. A class
+  mapped to one status whose own `render()` method or constructor serves
+  another is documented as mapped; so is an exception whose response an
+  exception handler registered in the application rewrites. And an argument
+  that itself never returns (`new X(abort(403))`) makes the documented status
+  unreachable.
 - **`RedirectResponse`** — a `302 Found` with a `Location` response header
   (`type: string, format: uri`) and no body. The type constrains the status to a
   redirect status (Symfony rejects anything outside
