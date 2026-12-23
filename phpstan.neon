@@ -142,6 +142,10 @@ parameters:
             paths:
                 - tests/Fixtures/
         -
+            identifier: openapi.response.contentlessStatusHasBody
+            paths:
+                - tests/Fixtures/
+        -
             identifier: openapi.visibility.hideExposeConflict
             paths:
                 - tests/Fixtures/
