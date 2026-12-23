@@ -11,9 +11,10 @@ use function count;
 use function explode;
 use function implode;
 use function is_array;
-use function ltrim;
+use function rawurldecode;
 use function str_replace;
 use function str_starts_with;
+use function substr;
 
 /**
  * JSON Pointer (RFC 6901) reading and writing for the spec source map.
@@ -46,7 +47,11 @@ final class JsonPointer
      */
     public static function tokens(string $pointer): array
     {
-        $pointer = ltrim($pointer, '#');
+        // The fragment form is percent-encoded on top of the pointer escapes; the plain form is
+        // not, and a literal `%20` in a key must survive there.
+        if (str_starts_with($pointer, '#')) {
+            $pointer = rawurldecode(substr($pointer, 1));
+        }
 
         if ($pointer === '' || $pointer === '/') {
             return [];

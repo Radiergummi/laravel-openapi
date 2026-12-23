@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use OpenApi\Annotations as OA;
+use OpenApi\Generator;
 use Radiergummi\OpenApi\Support\Generator\Stages\OverridesStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\RootStage;
@@ -191,6 +192,49 @@ it('judges staleness on the whole field when one element of it is asked about', 
 
     expect($untouched->stages)->toBe([PathsStage::class => 1])
         ->and($untouched->fieldChangedBy)->toBe(OverridesStage::class);
+});
+
+it('flags the record of a field an operation transformer removed', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+
+    $recorder->recordOperation('/paths/~1api~1users/get', sourceMapOrigin(), $operation);
+    $operation->summary = Generator::UNDEFINED;
+    $recorder->recordTransformedOperation('/paths/~1api~1users/get', $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    $entry = $recorder->build([], [])->explain('/paths/api/users/get/summary');
+
+    expect($entry->exists)->toBeFalse()
+        ->and($entry->field?->source)->toBe('convention')
+        ->and($entry->fieldChangedBy)->toBe(SourceMap::OPERATION_TRANSFORMER);
+});
+
+it('flags the record of a field a later stage removed', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+
+    $recorder->recordOperation('/paths/~1api~1users/get', sourceMapOrigin(), $operation);
+    $recorder->recordTransformedOperation('/paths/~1api~1users/get', $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    $operation->summary = Generator::UNDEFINED;
+    $recorder->recordStage(TransformersStage::class, $document);
+
+    $entry = $recorder->build([], [])->explain('/paths/api/users/get/summary');
+
+    expect($entry->exists)->toBeFalse()
+        ->and($entry->removedBy)->toBe(TransformersStage::class)
+        ->and($entry->field?->source)->toBe('convention')
+        ->and($entry->fieldChangedBy)->toBe(TransformersStage::class);
 });
 
 it('does not flag a field a transformer left alone', function (): void {

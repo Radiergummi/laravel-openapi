@@ -166,6 +166,9 @@ final readonly class SourceMap
         $tokens = [...$ancestor, ...($remainder ?? $asked)];
         $canonical = JsonPointer::fromTokens($tokens);
 
+        // A derived field that is gone still has its record: something removed what was built.
+        $field = $this->fieldFor($tokens);
+
         return new SourceMapEntry(
             pointer: $canonical,
             exists: false,
@@ -173,7 +176,8 @@ final readonly class SourceMap
             nearestPointer: JsonPointer::fromTokens($ancestor),
             reference: $this->referenceOnPath($ancestor),
             operation: $this->operationFor($tokens),
-            field: $this->fieldFor($tokens),
+            field: $field,
+            fieldChangedBy: $field === null ? null : $this->changerOf($tokens),
             componentKey: $this->componentKeyFor($tokens),
             componentClass: $this->componentClasses[$this->componentKeyFor($tokens) ?? ''] ?? null,
             component: $this->componentProvenance[$this->componentKeyFor($tokens) ?? ''] ?? null,

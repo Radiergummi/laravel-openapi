@@ -24,6 +24,12 @@ it('reads the document root from an empty pointer', function (string $pointer): 
     expect(JsonPointer::tokens($pointer))->toBe([]);
 })->with(['', '#', '/', '#/']);
 
+it('percent-decodes the fragment form and leaves the plain form literal', function (): void {
+    expect(JsonPointer::tokens('#/properties/first%20name/type'))->toBe(['properties', 'first name', 'type'])
+        ->and(JsonPointer::tokens('/properties/first%20name/type'))->toBe(['properties', 'first%20name', 'type'])
+        ->and(JsonPointer::tokens('#/a%7E1b'))->toBe(['a/b']);
+});
+
 it('unescapes ~01 as ~1, not as a slash', function (): void {
     expect(JsonPointer::tokens('/a~01b'))->toBe(['a~1b']);
 });
