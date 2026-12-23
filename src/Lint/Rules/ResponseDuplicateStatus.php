@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Attributes\Response;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Fix\FixableRule;
 use Radiergummi\OpenApi\Lint\Fix\Fixer;
@@ -23,6 +24,10 @@ use function sprintf;
 
 final class ResponseDuplicateStatus implements FixableRule, OperationRuleVisitor
 {
+    public string $id = 'response.duplicate-status';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Two responses on the same operation share the same status code.';
+
     /**
      * @return iterable<Finding>
      */
@@ -46,8 +51,8 @@ final class ResponseDuplicateStatus implements FixableRule, OperationRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'HTTP status %s is declared %d times on %s %s',
                     $statusCode,
@@ -61,6 +66,8 @@ final class ResponseDuplicateStatus implements FixableRule, OperationRuleVisitor
         }
     }
 
+
+
     #[Override]
     public function fixer(): Fixer
     {
@@ -68,27 +75,11 @@ final class ResponseDuplicateStatus implements FixableRule, OperationRuleVisitor
             attribute: Response::class,
             member: MemberKind::Method,
             mode: RemoveMode::Dedupe,
-            discriminator: static fn(object $attr): ?string => $attr instanceof Response
+            discriminator: static fn(object $attr): ?string
+                => $attr instanceof Response
                 ? (string) $attr->status
                 : null,
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'response.duplicate-status';
-    }
-
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
-
-    #[Override]
-    public function description(): string
-    {
-        return 'Two responses on the same operation share the same status code.';
-    }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\LinkNode;
@@ -19,6 +20,10 @@ use function sprintf;
  */
 final class LinkNeitherOperationIdNorRef implements Rule, LinkRuleVisitor
 {
+    public string $id = 'link.neither-operation-id-nor-ref';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Link has neither operationId nor operationRef.';
+
     /**
      * @return iterable<Finding>
      */
@@ -40,28 +45,13 @@ final class LinkNeitherOperationIdNorRef implements Rule, LinkRuleVisitor
         );
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: $message,
             fixHint: 'Add either operationId (for same-document links) or operationRef (for cross-document links).',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'link.neither-operation-id-nor-ref';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Link has neither operationId nor operationRef.';
-    }
 }

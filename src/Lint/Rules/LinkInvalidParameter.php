@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\LinkNode;
@@ -20,15 +21,17 @@ use function array_map;
 use function sprintf;
 
 /**
- * Reports when a Link's `parameters` map references a parameter name that the target operation does
- * not accept (neither as a path nor query parameter).
+ * Reports a Link's `parameters` entry that the target operation does not accept.
  *
- * Limitation: only links that use `operationId` are validated. Links that reference their target
- * operation via `operationRef` are silently skipped because resolving an `operationRef` URI
- * (potentially an external document reference) is out of scope for this rule.
+ * Only `operationId`-based links are validated; `operationRef` links are skipped (resolving
+ * a URI reference, potentially external, is out of scope).
  */
 final class LinkInvalidParameter implements Rule, LinkRuleVisitor
 {
+    public string $id = 'link.invalid-parameter';
+    public Severity $severity = Severity::Broken;
+    public string $description = "Link references a parameter that the target operation doesn't declare.";
+
     /**
      * @return iterable<Finding>
      */
@@ -45,7 +48,6 @@ final class LinkInvalidParameter implements Rule, LinkRuleVisitor
 
         $targetOperation = $context->index->operationsByOperationId[$link->operationId] ?? null;
 
-        // Target operation doesn't exist - that's LinkInvalidOperation's job
         if ($targetOperation === null) {
             return;
         }
@@ -70,8 +72,8 @@ final class LinkInvalidParameter implements Rule, LinkRuleVisitor
             );
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: $message,
                 fixHint: 'Remove the parameter or add it to the target operation.',
             );
@@ -79,9 +81,6 @@ final class LinkInvalidParameter implements Rule, LinkRuleVisitor
     }
 
     /**
-     * Collect accepted parameter names (path and query) from the target operation node,
-     * returned as a set (keys are names, values are 1) for O(1) membership testing.
-     *
      * @return array<string, int>
      */
     private function collectAcceptedNames(OperationNode $targetOperation): array
@@ -94,21 +93,6 @@ final class LinkInvalidParameter implements Rule, LinkRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'link.invalid-parameter';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return "Link references a parameter that the target operation doesn't declare.";
-    }
 }

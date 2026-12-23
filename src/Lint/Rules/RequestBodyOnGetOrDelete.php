@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -16,14 +17,16 @@ use function in_array;
 use function sprintf;
 
 /**
- * Reports operations that define a request body on GET or DELETE methods.
+ * Reports GET or DELETE operations that define a request body.
  *
- * While HTTP/1.1 does not strictly forbid request bodies on GET and DELETE, many server frameworks
- * and proxies ignore or reject them. Including a request body on these methods is a strong
- * convention violation.
+ * Many frameworks and proxies ignore or reject bodies on these methods.
  */
 final class RequestBodyOnGetOrDelete implements Rule, OperationRuleVisitor
 {
+    public string $id = 'request-body.on-get-or-delete';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'GET or DELETE operation has a request body.';
+
     /** @var list<HttpMethod> */
     private const array DISALLOWED_METHODS = [HttpMethod::Get, HttpMethod::Delete];
 
@@ -42,8 +45,8 @@ final class RequestBodyOnGetOrDelete implements Rule, OperationRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Operation %s %s defines a request body, which is unconventional for %s requests',
                 $operation->method->forDisplay(),
@@ -54,21 +57,6 @@ final class RequestBodyOnGetOrDelete implements Rule, OperationRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'request-body.on-get-or-delete';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'GET or DELETE operation has a request body.';
-    }
 }

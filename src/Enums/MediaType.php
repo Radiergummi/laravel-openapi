@@ -6,11 +6,7 @@ namespace Radiergummi\OpenApi\Enums;
 
 use OpenApi\Annotations as OA;
 
-/**
- * Canonical media-type strings used across the OpenAPI extraction pipeline.
- *
- * Centralized so that the value can't drift between extractors and the operation builder.
- */
+/** Canonical media-type strings used across the extraction pipeline. */
 enum MediaType: string
 {
     case Json = 'application/json';
@@ -22,6 +18,14 @@ enum MediaType: string
     case FormUrlEncoded = 'application/x-www-form-urlencoded';
 
     case EventStream = 'text/event-stream';
+
+    case TextPlain = 'text/plain';
+
+    case TextHtml = 'text/html';
+
+    case Yaml = 'application/yaml';
+
+    case OctetStream = 'application/octet-stream';
 
     public function schema(?OA\Schema $withSchema = null): OA\MediaType
     {

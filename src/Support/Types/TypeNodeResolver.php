@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Support\Types;
 
 use Illuminate\Container\Attributes\Scoped;
+use PHPStan\PhpDocParser\Ast\Type\ArrayTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\GenericTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\IdentifierTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\NullableTypeNode;
@@ -13,7 +14,10 @@ use PHPStan\PhpDocParser\Ast\Type\UnionTypeNode;
 use ReflectionClass;
 use ReflectionMethod;
 use Reflector;
+use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\Type\CollectionType;
+use Symfony\Component\TypeInfo\Type\GenericType;
+use Symfony\Component\TypeInfo\Type\NullableType;
 use Symfony\Component\TypeInfo\Type\ObjectType;
 use Symfony\Component\TypeInfo\TypeContext\TypeContext;
 use Symfony\Component\TypeInfo\TypeContext\TypeContextFactory;
@@ -22,15 +26,15 @@ use Throwable;
 
 use function array_key_exists;
 use function array_key_last;
+use function count;
+use function in_array;
 use function ltrim;
 use function strtolower;
 
 /**
- * Resolves phpstan/phpdoc-parser type nodes to FQCNs, using symfony/type-info to
- * resolve short names against the declaring file's namespace and `use` imports.
+ * Resolves phpstan/phpdoc-parser type nodes to FQCNs via symfony/type-info.
  *
- * Returned names are not verified — callers run `class_exists()` before trusting
- * them. Bound as a scoped singleton; the context cache resets between runs.
+ * Returned names are unverified; callers run `class_exists()` before trusting them.
  *
  * @internal
  */
@@ -43,25 +47,21 @@ final class TypeNodeResolver
     private array $contextCache = [];
 
     public function __construct(
-        private readonly StringTypeResolver $stringResolver,
-        private readonly TypeContextFactory $contextFactory,
+        private readonly StringTypeResolver $stringResolver = new StringTypeResolver(),
+        private readonly TypeContextFactory $contextFactory = new TypeContextFactory(
+            new StringTypeResolver(),
+        ),
     ) {}
 
     public static function create(): self
     {
-        $stringResolver = new StringTypeResolver();
-
-        return new self(
-            stringResolver: $stringResolver,
-            contextFactory: new TypeContextFactory($stringResolver),
-        );
+        return new self();
     }
 
     /**
-     * FQCN (no leading backslash) of the *value* argument of a generic type —
-     * `Foo<Key, Value>` resolves to `Value` (the last argument). A leading `?` or a
-     * `|null` union is unwrapped first, so `?Foo<Bar>` and `Foo<Bar>|null` resolve too.
-     * Returns null when there is no generic, or its value argument is not a plain class.
+     * FQCN of the last generic argument: `Foo<Key, Value>` → `Value`. Unwraps leading `?` / `|null`.
+     *
+     * @return null|class-string Null when there is no generic, or its value argument is not a plain class.
      */
     public function genericValueClass(TypeNode $node, Reflector $context): ?string
     {
@@ -79,8 +79,7 @@ final class TypeNodeResolver
     }
 
     /**
-     * Locates the {@see GenericTypeNode} within a type node, descending through a nullable
-     * wrapper (`?Foo<Bar>`) or a union (`Foo<Bar>|null`). Returns null when there is none.
+     * Descends through `?` / `|null` to find the inner {@see GenericTypeNode}, or null if absent.
      */
     private function unwrapGeneric(TypeNode $node): ?GenericTypeNode
     {
@@ -106,86 +105,68 @@ final class TypeNodeResolver
     }
 
     /**
-     * Descends through a single nullable wrapper to reach the inner type node:
-     * - `?T`       → `T`
-     * - `T|null`   → `T`  (only when there is exactly one non-null member)
-     * - anything else → returned unchanged
+     * Converts a phpstan/phpdoc-parser {@see TypeNode} into a symfony/type-info {@see Type}, the
+     * canonical representation the schema engine consumes. The single phpstan → symfony bridge.
      *
-     * Shared by {@see resolveClassName()} and {@see EloquentModelToSchema} so the
-     * null-unwrap logic has a single canonical implementation.
+     * Resolution runs through the reflection-derived {@see TypeContext} so relative/imported class
+     * names (`list<User>`, `array{author: Author}`) resolve; a bare `StringTypeResolver` throws on
+     * them. Returns null when the type string is unresolvable, e.g. it names a class the resolver
+     * cannot verify, so the caller degrades to its own fallback rather than aborting the run.
+     *
+     * @return null|Type<mixed>
      */
-    public function unwrapNullable(TypeNode $node): TypeNode
+    public function toType(TypeNode $node, Reflector $context): ?Type
     {
-        if ($node instanceof NullableTypeNode) {
-            return $node->type;
-        }
+        $typeContext = $this->contextFor($context);
 
-        if ($node instanceof UnionTypeNode) {
-            $nonNull = null;
-
-            foreach ($node->types as $member) {
-                if ($member instanceof IdentifierTypeNode && strtolower($member->name) === 'null') {
-                    continue;
-                }
-
-                if ($nonNull !== null) {
-                    // Multi-class union — not a simple nullable; return unchanged.
-                    return $node;
-                }
-
-                $nonNull = $member;
+        try {
+            return $this->normalizeSameNamespaceClass(
+                $this->stringResolver->resolve((string) $node, $typeContext),
+            );
+        } catch (Throwable) {
+            // A derived context can carry an unrelated class scope (Pest closures) or a name the
+            // resolver cannot verify. Retry context-free before giving up.
+            if ($typeContext === null) {
+                return null;
             }
 
-            return $nonNull ?? $node;
+            try {
+                return $this->normalizeSameNamespaceClass(
+                    $this->stringResolver->resolve((string) $node),
+                );
+            } catch (Throwable) {
+                return null;
+            }
         }
-
-        return $node;
     }
 
     /**
-     * Returns true when the type node represents a nullable type: a {@see NullableTypeNode}
-     * (`?T`) or a {@see UnionTypeNode} containing a bare `null` identifier (`T|null`).
+     * Works around a symfony/type-info quirk: a bare same-namespace class name (no `use` import) is
+     * wrapped in a {@see CollectionType} even though it is a plain object. The quirk always wraps an
+     * {@see ObjectType}, so only that case is unwrapped — a genuine array/collection wraps a
+     * {@see GenericType} (`array<K, V>`, `list<T>`, `Collection<T>`) or a bare {@see BuiltinType}
+     * (bare `array` / `iterable`), and both must survive as CollectionType for the list/map mapping.
+     *
+     * @param Type<mixed> $type
+     *
+     * @return Type<mixed>
      */
-    public function isNullable(TypeNode $node): bool
+    private function normalizeSameNamespaceClass(Type $type): Type
     {
-        if ($node instanceof NullableTypeNode) {
-            return true;
+        if ($type instanceof NullableType) {
+            return Type::nullable($this->normalizeSameNamespaceClass($type->getWrappedType()));
         }
 
-        if ($node instanceof UnionTypeNode) {
-            foreach ($node->types as $member) {
-                if ($member instanceof IdentifierTypeNode && strtolower($member->name) === 'null') {
-                    return true;
-                }
-            }
+        if ($type instanceof CollectionType && $type->getWrappedType() instanceof ObjectType) {
+            return $type->getWrappedType();
         }
 
-        return false;
+        return $type;
     }
 
     /**
-     * Resolves the FQCN (no leading backslash) of a type node that denotes a single
-     * class — unwrapping a leading `?` or a `T|null` union first. Returns null for
-     * scalar keywords, generics, arrays, or unresolvable identifiers.
+     * @return null|class-string
      */
-    public function resolveClassName(TypeNode $node, Reflector $context): ?string
-    {
-        $inner = $this->unwrapNullable($node);
-
-        // If unwrapNullable returned the same node, it is either:
-        //   (a) a plain IdentifierTypeNode needing no unwrap — handled by the identifier check below, or
-        //   (b) a multi-member union that cannot resolve to a single class — the instanceof check returns null.
-        if ($inner !== $node) {
-            return $inner instanceof IdentifierTypeNode
-                ? $this->resolveClass($inner, $context)
-                : null;
-        }
-
-        return $node instanceof IdentifierTypeNode
-            ? $this->resolveClass($node, $context)
-            : null;
-    }
-
     private function resolveClass(IdentifierTypeNode $node, Reflector $context): ?string
     {
         $typeContext = $this->contextFor($context);
@@ -193,10 +174,8 @@ final class TypeNodeResolver
         try {
             $type = $this->stringResolver->resolve($node->name, $typeContext);
         } catch (Throwable) {
-            // The identifier could not be resolved in the derived context (e.g. a bare class name
-            // inside a closure whose scope was inherited from an unrelated class, as Pest does with
-            // test closures). Retry with a null context so the resolver treats the identifier as a
-            // global class name — the only meaningful fallback for context-free annotations.
+            // Failed in the derived context (e.g., a closure inheriting an unrelated class scope,
+            // as Pest does). Retry with null context to treat the name as a global class name.
             if ($typeContext === null) {
                 return null;
             }
@@ -209,13 +188,16 @@ final class TypeNodeResolver
         }
 
         if ($type instanceof ObjectType) {
-            return ltrim($type->getClassName(), '\\');
+            return $this->asSpeculativeClassName($type->getClassName());
         }
 
-        // symfony/type-info wraps same-namespace class identifiers (no `use` import needed) in a
-        // CollectionType whose inner wrapped type is the ObjectType — unwrap one level.
-        if ($type instanceof CollectionType && $type->getWrappedType() instanceof ObjectType) {
-            return ltrim($type->getWrappedType()->getClassName(), '\\');
+        // symfony/type-info wraps same-namespace identifiers (no `use` import) in CollectionType; unwrap one level.
+        if ($type instanceof CollectionType) {
+            $wrappedType = $type->getWrappedType();
+
+            if ($wrappedType instanceof ObjectType) {
+                return $this->asSpeculativeClassName($wrappedType->getClassName());
+            }
         }
 
         return null;
@@ -232,11 +214,8 @@ final class TypeNodeResolver
         try {
             $resolved = $this->contextFactory->createFromReflection($context);
         } catch (Throwable) {
-            // Building the context tokenises the declaring file and resolves every
-            // `@psalm-import-type`/`@phpstan-import-type` alias on the class — annotations this
-            // resolver never consumes. A malformed alias or an unreadable file must not abort the
-            // whole generation/lint run, so degrade to a context-free resolution (bare names
-            // simply won't resolve).
+            // A malformed import-type alias or unreadable file must not abort the run;
+            // degrade to context-free resolution (bare names won't resolve without context).
             $resolved = null;
         }
 
@@ -247,35 +226,179 @@ final class TypeNodeResolver
         return $resolved;
     }
 
+    /**
+     * @return null|non-empty-string
+     */
     private function cacheKey(Reflector $context): ?string
     {
         return match (true) {
             $context instanceof ReflectionClass => $context->getName(),
-            $context instanceof ReflectionMethod => $context->getDeclaringClass()->getName() . '::' . $context->getName(
+            $context instanceof ReflectionMethod => sprintf(
+                '%s::%s',
+                $context->getDeclaringClass()->getName(),
+                $context->getName(),
             ),
             default => null,
         };
     }
 
     /**
-     * FQCNs (no leading backslash) of every class in a (possibly union) `@throws`
-     * node, in source order.
+     * @param class-string|string $className
      *
-     * @return list<string>
+     * @return class-string
+     */
+    private function asSpeculativeClassName(string $className): string
+    {
+        /** @var class-string */
+        return ltrim($className, '\\');
+    }
+
+    /**
+     * Element type of a JSON-list type node: `list<T>`, `non-empty-list<T>`, `array<T>`,
+     * `non-empty-array<T>`, `array<int, T>`, or `T[]`, after unwrapping a leading nullable.
+     * Returns null for map-shaped generics (`array<string, T>`) and all other shapes.
+     */
+    public function listValueType(TypeNode $node): ?TypeNode
+    {
+        $inner = $this->unwrapNullable($node);
+
+        if ($inner instanceof ArrayTypeNode) {
+            return $inner->type;
+        }
+
+        if (!$inner instanceof GenericTypeNode) {
+            return null;
+        }
+
+        // A class-like name node is never one of the list or array keywords.
+        if (!$inner->type instanceof IdentifierTypeNode) {
+            return null;
+        }
+
+        $name = strtolower($inner->type->name);
+
+        // list<T> / non-empty-list<T>: the single argument is the value type.
+        if (in_array($name, ['list', 'non-empty-list'], strict: true)
+            && count($inner->genericTypes) === 1
+        ) {
+            return $inner->genericTypes[0];
+        }
+
+        if (in_array($name, ['array', 'non-empty-array'], strict: true)) {
+            if (count($inner->genericTypes) === 1) {
+                return $inner->genericTypes[0];
+            }
+
+            // Two-argument array<K, V>: an integer key is a list; a string key is a map.
+            if (count($inner->genericTypes) === 2) {
+                $key = $inner->genericTypes[0];
+
+                if ($key instanceof IdentifierTypeNode && in_array(
+                    strtolower($key->name),
+                    ['int', 'integer'],
+                    strict: true,
+                )) {
+                    return $inner->genericTypes[1];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Strips one nullable wrapper: `?T` → `T`, `T|null` → `T` (single non-null member only).
+     * Returns the node unchanged for all other shapes.
+     */
+    public function unwrapNullable(TypeNode $node): TypeNode
+    {
+        if ($node instanceof NullableTypeNode) {
+            return $node->type;
+        }
+
+        if ($node instanceof UnionTypeNode) {
+            $nonNull = null;
+
+            foreach ($node->types as $member) {
+                if ($member instanceof IdentifierTypeNode && strtolower($member->name) === 'null') {
+                    continue;
+                }
+
+                if ($nonNull !== null) {
+                    return $node;
+                }
+
+                $nonNull = $member;
+            }
+
+            return $nonNull ?? $node;
+        }
+
+        return $node;
+    }
+
+    /**
+     * True for `?T` ({@see NullableTypeNode}) or a union containing a bare `null` (`T|null`).
+     */
+    public function isNullable(TypeNode $node): bool
+    {
+        if ($node instanceof NullableTypeNode) {
+            return true;
+        }
+
+        if (($node instanceof UnionTypeNode) && array_any(
+            $node->types,
+            fn(TypeNode $member): bool
+                    => $member instanceof IdentifierTypeNode
+                    && strtolower($member->name) === 'null',
+        )) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * FQCN of a single-class type node, unwrapping `?` / `|null` first.
+     *
+     * @return null|class-string Null for scalars, generics, arrays, or unresolvable identifiers.
+     */
+    public function resolveClassName(TypeNode $node, Reflector $context): ?string
+    {
+        $inner = $this->unwrapNullable($node);
+
+        // If unwrapNullable returned the same node it is either a plain IdentifierTypeNode or a
+        // multi-member union; the instanceof check below handles both.
+        if ($inner !== $node) {
+            return $inner instanceof IdentifierTypeNode
+                ? $this->resolveClass($inner, $context)
+                : null;
+        }
+
+        return $node instanceof IdentifierTypeNode
+            ? $this->resolveClass($node, $context)
+            : null;
+    }
+
+    /**
+     * FQCNs of every class in a (possibly union) `@throws` node, in source order.
+     *
+     * @return list<class-string>
      */
     public function throwsClasses(TypeNode $node, Reflector $context): array
     {
+        /** @var list<class-string> $classes */
         $classes = [];
 
         foreach ($this->flatten($node) as $identifier) {
-            // Fall back to the written name when the class cannot be resolved to an existing
-            // class. `@throws` feeds error-response mapping and the throws.unmapped lint rule
-            // (both `class_exists()`-guard), so a documented-but-unresolvable exception name must
-            // still surface rather than vanish silently. Return-type generics intentionally do
-            // NOT do this (see genericValueClass): emitting an unresolvable class as a $ref target
-            // would produce a broken document, so omission is the safer choice there.
-            $classes[] = $this->resolveClass($identifier, $context)
-                ?? ltrim($identifier->name, '\\');
+            // Fall back to the written name: a documented-but-unresolvable exception must still
+            // surface for error-response mapping and the throws.unmapped lint rule. Unlike
+            // genericValueClass, where an unresolvable name would produce a broken $ref target.
+            /** @var class-string $className */
+            $className = $this->resolveClass($identifier, $context)
+                ?? $this->asSpeculativeClassName($identifier->name);
+
+            $classes[] = $className;
         }
 
         return $classes;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\PhpStan\Rules;
 
+use Override;
 use PhpParser\Node;
 use PhpParser\Node\Stmt\Class_;
 use PHPStan\Analyser\Scope;
@@ -19,14 +20,8 @@ use Throwable;
 use function assert;
 
 /**
- * Flags `#[ExceptionResponse]` on a class that doesn't implement {@see Throwable}. The
- * {@see \Radiergummi\OpenApi\Plugins\Core\ErrorContributors\ThrowsErrorContributor} only consults the attribute
- * when resolving `@throws` FQCNs to response shapes, so an attribute on a non-throwable class
- * is dead documentation that the generator silently skips.
- *
- * Only `Stmt\Class_` nodes are visited. Anonymous classes (no `namespacedName`) and unresolvable
- * names are skipped — PHPStan's own checks catch missing classes, and the per-class hierarchy
- * lookup requires a known FQN.
+ * Flags `#[ExceptionResponse]` on a class that doesn't implement {@see Throwable}. The generator
+ * only reads this attribute on throwable types; on anything else it is silently ignored.
  *
  * @implements Rule<Class_>
  */
@@ -34,6 +29,7 @@ final class ExceptionResponseOnNonThrowableRule implements Rule
 {
     public function __construct(private readonly ReflectionProvider $reflectionProvider) {}
 
+    #[Override]
     public function getNodeType(): string
     {
         return Class_::class;
@@ -44,6 +40,7 @@ final class ExceptionResponseOnNonThrowableRule implements Rule
      *
      * @throws ShouldNotHappenException
      */
+    #[Override]
     public function processNode(Node $node, Scope $scope): array
     {
         assert($node instanceof Class_);

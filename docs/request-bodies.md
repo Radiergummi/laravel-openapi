@@ -10,6 +10,13 @@ Validation rules become schema constraints either way; the lint surface is
 identical. The conventions differ in what each offers beyond input
 validation.
 
+A request body is only attached to a **write verb** (`POST`/`PUT`/`PATCH`). A
+`FormRequest` type-hinted on a **GET/HEAD** action surfaces its `rules()` as
+**query parameters** instead of a request body (GET request bodies are
+discouraged by the OpenAPI spec) — see [Auto-derivation → Request parameters from
+the method body](auto-derivation.md#request-parameters-from-the-method-body). A
+`FormRequest` on a `DELETE` action is left unchanged (no body, no query params).
+
 ## FormRequest vs Spatie Data
 
 | Aspect | `FormRequest` (Core) | Spatie `Data` class (plugin) |
@@ -18,7 +25,8 @@ validation.
 | Request-side support | Yes, always on | Yes, via the SpatieData plugin |
 | Response-side support | No. Return a typed resource (`JsonResource`) or use `#[ResponseResource]`. | Yes. Return a `Data`, `DataCollection<…>`, or paginated variant. |
 | Nested objects | Yes, via dotted/wildcard rule keys (`address.city`, `items.*.name`) → inline nested object/array schemas | Yes. Nested `Data` classes become nested component schemas via `$ref`. |
-| Enums | `Rule::in([...])` / `enum:` validation rule → `enum` | Native PHP enum property → `enum`; validation `Rule::in([...])` still works |
+| Maps / dictionaries | Inline rules describe lists, not string-keyed maps | A string-keyed property (`@var array<string, T>`) → `{type: object, additionalProperties: …}`; an int-keyed/`list<T>`/bare `array` stays a plain array |
+| Enums | `Rule::in([...])` → inline `enum`; `Rule::enum(Status::class)` (full case set) → `$ref` to a [shared enum component](auto-derivation.md#shared-enum-components) | Native `BackedEnum` property → `$ref` to the shared enum component; `Rule::in([...])` still works |
 | Field-level enrichment | `#[RequestField]` on a `PARAM_*` class-constant whose value matches the field name | `#[RequestField]` on the promoted constructor parameter or property |
 | Transformations / computed properties | No. The generator reads signatures only — method bodies are not read. | The `Data` class can carry `Optional`-typed and computed properties. PATCH semantics are inferred from `Optional\|…\|null`. |
 | File / multipart | Detected from `file` / `image` / `File::…` validation rules | Same, plus a typed `UploadedFile` property is auto-detected |
@@ -69,7 +77,7 @@ final class FlightData extends Data
         #[OpenApi\RequestField(format: 'date-time', description: 'UTC departure time.')]
         public string $arrival,
 
-        public FlightStatus $status,            // PHP enum → schema enum
+        public FlightStatus $status,            // backed enum → shared component $ref
         public ?AircraftData $aircraft = null,  // nested Data → $ref
     ) {}
 
@@ -92,7 +100,7 @@ public function store(FlightData $payload): FlightData { … } // both sides doc
 
 ## Indirect request payloads
 
-When a controller injects an intermediate object (e.g. a Domain Action) rather
+When a controller injects an intermediate object (e.g., a Domain Action) rather
 than a Data class directly, list the indirection's base class in
 `config/openapi.request_payload_indirection`. The generator descends into its
 constructor and uses the first Data-class parameter as the request body.
@@ -119,11 +127,77 @@ final class CreateFlightAction extends DomainAction
 
 `FlightData` is picked up as the request body for `store`.
 
+## Inline validation in the controller
+
+Controllers that validate a bare `Illuminate\Http\Request` inside the method
+body — instead of type-hinting a `FormRequest` or Data class — still get a
+request-body schema. The generator scans the **first 10 top-level statements**
+of the action for exactly four call shapes:
+
+```php
+$request->validate([...]);
+$this->validate($request, [...]); // also $this->validate(request(), [...])
+Validator::make($request->all(), [...]);
+Request::validate([...]); // the facade
+```
+
+The rules array goes through the same rule → schema mapping as a
+`FormRequest`'s `rules()`, so constraints, `required`, nested dotted/wildcard
+keys, and file-rule → `multipart/form-data` detection all apply. A trailing
+`//` comment on a rule entry becomes that field's description:
+
+```php
+public function store(Request $request): JsonResponse
+{
+    $validated = $request->validate([
+        'name'  => 'required|string|max:255', // The display name.
+        'email' => ['required', 'email'],     // The contact address.
+    ]);
+    // …
+}
+```
+
+Instead of an array literal, the rules argument may also reference rules
+declared on the controller itself — a `$rules` property or a zero-argument
+`rules()` method, optionally subscripted with a literal key:
+
+```php
+$data = $this->validate($request, $this->rules);
+$data = $this->validate($request, $this->rules()['create']);
+```
+
+The property is read via reflection (its default value); the method is invoked
+on an instance created without running the constructor.
+
+Boundaries, by design (no dataflow analysis):
+
+- Only **write methods** (POST/PUT/PATCH) produce a request body this way. On
+  GET/HEAD routes the recovered keys become **query parameters** instead — see
+  [Auto-derivation → Request parameters from the method
+  body](auto-derivation.md#request-parameters-from-the-method-body). A DELETE
+  route gets neither: the validated fields may live in either place, so the
+  generator refuses to guess and notes the action in the generation log —
+  `#[QueryParam]` / `#[RequestBody]` document them explicitly.
+- Rules built dynamically — a local variable, `array_merge(...)`, a call with
+  arguments — are never guessed at. The operation keeps its empty body and the
+  generation log notes the action; document it with `#[RequestBody]` /
+  `#[RequestField]` instead. A single dynamic *entry* inside an otherwise
+  literal rules array only drops that entry (a `Rule::unique(...)` object next
+  to literal rules keeps the literal rest). A class constant
+  (`RuleSets::TITLE`) counts as literal: it resolves to its value, as long as
+  that value is itself a scalar or array — enum cases are objects and stay
+  dynamic.
+- A `validate()` call that only runs conditionally — inside an `if` branch, a
+  ternary or `match` arm, a `&&` / `||` / `??` short-circuit, or a closure
+  body — is not picked up, nor is one past the first 10 statements.
+- An explicit `#[RequestBody]` / `#[RequestField]` always wins over the scan.
+
 ## Documenting a body field-by-field with `#[RequestField]`
 
-When an action validates outside a `FormRequest`/Data class — a bare
-`Illuminate\Http\Request` whose input is validated inline or inside an
-Action/service — there is no type the generator can introspect. Document the body
+When an action validates outside a `FormRequest`/Data class and beyond the
+reach of the [inline-validation scan](#inline-validation-in-the-controller) —
+typically inside an Action/service — there is no type the generator can
+introspect. Document the body
 by stacking `#[RequestField]` on the action (repeatable); each one becomes a
 request-body property, and `required: true` fields populate the schema's
 `required` list. Pair it with `#[RequestBody]` for the description / media type.
@@ -146,6 +220,21 @@ declaration wins over a type-hinted `FormRequest` on the same action. The same
 field attributes apply as everywhere else — `type`, `format`, `enum`, `minLength`,
 `pattern`, and so on (see [Validation rules → schema constraints](#validation-rules--schema-constraints)).
 
+For a field whose value is another schema-bearing class, pass its class-string as
+`type` — it resolves to a `$ref` through the ref-resolver chain (a Spatie Data
+class, an API Resource, anything a registered resolver builds). For a field that is
+a **collection** of such a class, keep `type: 'array'` and pass the item
+class-string as `items`; it resolves to `items: { $ref: … }`. Both mirror the
+response-side [`#[ResourceField]`](plugins.md#declared-fields-with-resourcefield);
+a class-string no resolver recognises degrades to a permissive `type: object`
+(or `items: { type: object }`).
+
+```php
+#[RequestField('owner', type: UserData::class)]
+#[RequestField('members', type: 'array', items: UserData::class)]
+public function store(Request $request): SiteResource { … }
+```
+
 ## Runtime state in `rules()`
 
 `rules()` bodies that read request state — `$this->route('foo')->bar`,
@@ -155,6 +244,15 @@ and user context: `$this->route(...)` returns a stub for every binding name,
 and `$this->user()` returns the same stub. Property accesses, method calls,
 and array iteration on the stub all terminate without throwing, so the rules
 array's *structure* (keys, types, required-ness) is preserved.
+
+When invoking `rules()` *does* throw anyway (a runtime read the stub cannot
+satisfy), the generator falls back to a static read of the method body's rule
+literal — a bare `return [ … ];` or a `$rules = [ … ]; … return $rules;` — through
+a bounded AST scan of the method body (up to a 100-statement backstop). The base
+literal entries are recovered; a conditional `$rules['x'] = …` tweak is ignored, a
+`$rules` that a `foreach` target or reassignment rebinds after its base literal is
+refused (the base has gone stale), and a genuinely dynamic `rules()` with no
+readable literal still degrades (now with a log note).
 
 The stub values inside `Rule::in([...])`, `Rule::unique(...)->ignore(...)`, and
 similar are opaque placeholders, so the constraint is dropped from the schema —
@@ -197,7 +295,7 @@ enumerate nothing for exactly the cases that need it.
 
 ### Limitation: branching on runtime state
 
-If `rules()` switches on runtime state — e.g. `if ($this->user()->isAdmin()) { … }`
+If `rules()` switches on runtime state — e.g., `if ($this->user()->isAdmin()) { … }`
 returning different rule sets — the stub takes the truthy branch (PHP's bool
 cast of any non-null object). The spec reflects the truthy branch's rules; the
 falsy branch is not introspected.
@@ -245,12 +343,28 @@ constraints:
 | `date_format` with date+time tokens | `format: date-time` |
 | `file` / `image` (string rule) | `type: string, format: binary` + switches body to multipart |
 | `digits:N` | `pattern: '^\d{N}$'` |
-| `nullable` | `nullable: true` |
+| `nullable` | OAS 3.1 nullability (see below) — never the 3.0 `nullable: true` keyword |
 | `Password::min(N)` | `type: string, format: password, minLength: N` |
 | `Password::…->letters()->numbers()` | `description` listing active character-class requirements |
 | `File::types([…])` | `type: string, format: binary`; `description` with allowed types and size bounds |
 | `File::image()` / `ImageFile` | same as `File` plus image dimensions in `description` when `.dimensions(…)` is chained |
 | `Dimensions` (standalone) | `type: string, format: binary`; `description` with all dimension constraints |
+
+### The `nullable` rule
+
+OpenAPI 3.1 dropped the `nullable` keyword, so a `nullable` rule never emits it.
+What it produces depends on what the field's other rules established: a scalar
+type widens (`'name' => ['nullable', 'string']` → `type: [string, 'null']`),
+a structured type or a reference splits into a `oneOf` (`['nullable',
+'array']` → `oneOf: [{type: array}, {type: 'null'}]`), and rules that
+establish no type are left as they are when nothing in them could reject null:
+`['nullable', 'min:1']` stays `{minLength: 1}`, and a bare `['nullable']`
+produces an empty schema, both of which already accept null.
+
+The rule is not specific to validation rules; it shapes nullable schemas
+throughout the document. It is stated in full — including where documentation
+keywords land when a schema splits — under
+[Auto-derivation → Nullable schemas](auto-derivation.md#nullable-schemas).
 
 ### PATCH semantics
 
@@ -278,9 +392,11 @@ array element:
 //           } } }
 ```
 
-A bare `*` key maps to the schema's `additionalProperties`. For Spatie `Data` classes the
-PHP-type pass remains authoritative — rule-derived nesting only fills gaps it leaves (e.g. the
-element type of a scalar array), never overriding a typed nested `Data` `$ref`.
+A bare `*` key maps to the schema's `additionalProperties`. A wildcard key wins the type over a
+conflicting scalar rule on the same key — `['a' => 'string', 'a.*.b' => 'integer']` makes `a` an
+array of objects, since `a.*` means `a` is a list. For Spatie `Data` classes the PHP-type pass
+remains authoritative — rule-derived nesting only fills gaps it leaves (e.g., the element type of a
+scalar array), never overriding a typed nested `Data` `$ref`.
 
 ### Custom Rule objects
 
@@ -289,3 +405,35 @@ Built-in Laravel rule classes (`Password`, `File`, `ImageFile`, `Dimensions`,
 `Rule` implementations, is dropped and reported by the `rule.unknown` lint
 rule. Inject constraints for these via a
 [schema transformer](extensions.md#schema-transformer).
+
+## File uploads → `multipart/form-data`
+
+A body that carries a file is detected on both paths and switches the whole
+request body to `multipart/form-data`; the file field becomes
+`type: string, format: binary`.
+
+- **FormRequest / inline validation** — a `file`, `image`, `mimes`,
+  `mimetypes`, `File`, `ImageFile`, or `Dimensions` rule marks the field as a
+  file (see the rule table above).
+- **Spatie `Data` class** — a typed `UploadedFile` property is auto-detected,
+  transitively through nested `Data` classes:
+
+  ```php
+  final class CreateAvatarData extends Data
+  {
+      public function __construct(
+          public string $name,
+          public UploadedFile $avatar,
+      ) {}
+  }
+  ```
+
+  produces a `multipart/form-data` body whose `avatar` field is
+  `{type: string, format: binary}` while `name` stays a plain string.
+
+Because this is automatic, you never declare multipart yourself. The
+`multipart.file-without-multipart` lint rule is therefore a **contradiction
+guard**: it fires only when a `#[RequestBody(mediaType: …)]` override forces a
+non-multipart media type onto an operation whose payload still carries a file —
+a spec that contradicts the code. Drop the override (or stop passing the file
+through that body) to clear it.

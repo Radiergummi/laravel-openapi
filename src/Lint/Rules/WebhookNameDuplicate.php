@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -18,12 +19,14 @@ use function count;
 use function sprintf;
 
 /**
- * Reports when two or more webhooks across the entire spec share the same name. Webhook names
- * must be globally unique because they become top-level map keys under `webhooks` in the
- * generated spec.
+ * Reports duplicate webhook names. Names must be unique as they become top-level `webhooks` keys.
  */
 final class WebhookNameDuplicate implements Rule, WebhookRuleVisitor, Finalizable, Resettable
 {
+    public string $id = 'webhook.name-duplicate';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Two webhooks share the same name.';
+
     /**
      * @var array<string, list<WebhookNode>>
      */
@@ -57,8 +60,8 @@ final class WebhookNameDuplicate implements Rule, WebhookRuleVisitor, Finalizabl
 
             foreach ($nodes as $node) {
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Webhook name "%s" is used %d times across the spec; names must be globally unique',
                         $name,
@@ -71,21 +74,6 @@ final class WebhookNameDuplicate implements Rule, WebhookRuleVisitor, Finalizabl
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'webhook.name-duplicate';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Two webhooks share the same name.';
-    }
 }

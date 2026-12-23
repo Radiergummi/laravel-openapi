@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Lint\Formatters;
 
 use Override;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Lint\CoverageSummary;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LinterSummary;
-use Radiergummi\OpenApi\Lint\Visitors\PreBuildRule;
+use Radiergummi\OpenApi\Lint\LintResult;
 use Symfony\Component\Console\Output\OutputInterface;
 
 use function array_map;
@@ -29,44 +30,56 @@ use const PHP_EOL;
 
 final class CliFormatter implements Formatter
 {
-    private const array LEVEL_ICONS = [
-        0 => '❌',
-        1 => '⚠️',
-        2 => 'ℹ️',
-    ];
-
-    private const array LEVEL_SINGULAR = [
-        0 => 'error',
-        1 => 'warning',
-        2 => 'notice',
-    ];
-
-    private const array LEVEL_PLURAL = [
-        0 => 'errors',
-        1 => 'warnings',
-        2 => 'notices',
-    ];
-
-    private const array LEVEL_COLORS = [
-        0 => 'red',
-        1 => 'yellow',
-        2 => 'blue',
-    ];
-
     public function __construct(private readonly string $basePath = '') {}
 
-    /**
-     * @param list<Finding> $findings
-     */
+    private function icon(Severity $severity): string
+    {
+        return match ($severity) {
+            Severity::Broken => '❌',
+            Severity::Degraded => '⚠️',
+            Severity::Underspecified,
+            Severity::Inconsistent,
+            Severity::Improvable => 'ℹ️',
+        };
+    }
+
+    private function color(Severity $severity): string
+    {
+        return match ($severity) {
+            Severity::Broken => 'red',
+            Severity::Degraded => 'yellow',
+            Severity::Underspecified,
+            Severity::Inconsistent,
+            Severity::Improvable => 'blue',
+        };
+    }
+
+    private function singular(Severity $severity): string
+    {
+        return match ($severity) {
+            Severity::Broken => 'error',
+            Severity::Degraded => 'warning',
+            Severity::Underspecified,
+            Severity::Inconsistent,
+            Severity::Improvable => 'notice',
+        };
+    }
+
+    private function plural(Severity $severity): string
+    {
+        return match ($severity) {
+            Severity::Broken => 'errors',
+            Severity::Degraded => 'warnings',
+            Severity::Underspecified,
+            Severity::Inconsistent,
+            Severity::Improvable => 'notices',
+        };
+    }
+
     #[Override]
-    public function render(
-        array $findings,
-        int $level,
-        int $exitCode,
-        OutputInterface $output,
-        ?CoverageSummary $coverage = null,
-    ): void {
-        [$preBuild, $perSpec] = $this->partitionFindings($findings);
+    public function render(LintResult $result, OutputInterface $output): void
+    {
+        [$preBuild, $perSpec] = $this->partitionFindings($result->findings);
 
         // Show section headers whenever there is more than one section. A single per-spec
         // section without pre-build findings (the common case) renders unchanged.
@@ -87,38 +100,14 @@ final class CliFormatter implements Formatter
             $this->renderSection($specFindings, $output);
         }
 
-        $this->renderSummary(new LinterSummary($findings, $level), $output);
+        $this->renderSummary(new LinterSummary($result->findings, $result->level), $output);
 
-        if ($coverage !== null) {
-            $this->renderCoverage($coverage, $output);
+        if ($result->coverage !== null) {
+            $this->renderCoverage($result->coverage, $output);
         }
-    }
-
-    private function renderCoverage(CoverageSummary $coverage, OutputInterface $output): void
-    {
-        $line = sprintf(
-            ' Coverage: %.2f%% (%d/%d operations)',
-            $coverage->coveragePercent,
-            $coverage->coveredOperations,
-            $coverage->totalOperations,
-        );
-
-        if ($coverage->unattributedFindings > 0) {
-            $line .= sprintf(
-                ' · %d unattributed finding%s',
-                $coverage->unattributedFindings,
-                $coverage->unattributedFindings === 1 ? '' : 's',
-            );
-        }
-
-        $output->writeln([$line, '']);
     }
 
     /**
-     * Split findings into pre-build (spec === null) and per-spec buckets. Pre-build findings
-     * come from {@see PreBuildRule}s that run once per lint invocation; per-spec findings come
-     * from rules dispatched against each generated spec.
-     *
      * @param list<Finding> $findings
      *
      * @return array{0: list<Finding>, 1: array<string, list<Finding>>}
@@ -141,8 +130,6 @@ final class CliFormatter implements Formatter
     }
 
     /**
-     * Render one section's findings, grouped by source file (no-file entries first).
-     *
      * @param list<Finding> $findings
      */
     private function renderSection(array $findings, OutputInterface $output): void
@@ -203,21 +190,21 @@ final class CliFormatter implements Formatter
             $isLast = $index === $last;
             $connector = $isLast ? ' ╰─' : ' ├─';
             $continuation = $isLast ? '   ' : ' │ ';
-            $icon = self::LEVEL_ICONS[$finding->level] ?? '?';
+            $color = $this->color($finding->severity);
 
             $output->writeln(
                 sprintf(
                     '%s %s <fg=%s;options=bold>%s</>',
                     $connector,
-                    $icon,
-                    'bright-' . (self::LEVEL_COLORS[$finding->level] ?? 'white'),
+                    $this->icon($finding->severity),
+                    "bright-{$color}",
                     $finding->ruleId,
                 ),
             );
             $output->writeln(
                 sprintf(
                     '<fg=%s>%s</>',
-                    self::LEVEL_COLORS[$finding->level] ?? 'white',
+                    $color,
                     $this->wrapText($finding->message, "{$continuation}   "),
                 ),
             );
@@ -261,13 +248,10 @@ final class CliFormatter implements Formatter
     {
         $lines = explode(PHP_EOL, wordwrap($text, min(120, terminal()->width()) - strlen($prefix)));
 
-        return implode(PHP_EOL, array_map(static fn(string $line) => $prefix . $line, $lines));
+        return implode(PHP_EOL, array_map(static fn(string $line): string => $prefix . $line, $lines));
     }
 
-    /**
-     * Format the location detail for a finding. When grouped by file, we omit the file path
-     * itself (already in the header) and show only the line number and route info.
-     */
+    /** When grouped by file, omits the path (already in the header) and shows only line + route. */
     private function formatLocationDetail(Finding $finding, bool $hasFile): ?string
     {
         $location = $finding->location;
@@ -303,10 +287,16 @@ final class CliFormatter implements Formatter
     {
         $summaryParts = [];
 
-        foreach ($summary->findingCountsPerLevel as $severity => $count) {
+        foreach ($summary->findingCountsPerLevel as $level => $count) {
+            $severity = Severity::tryFrom($level);
+
+            if ($severity === null) {
+                continue;
+            }
+
             $label = $count === 1
-                ? self::LEVEL_SINGULAR[$severity] ?? "L{$severity}"
-                : self::LEVEL_PLURAL[$severity] ?? "L{$severity}";
+                ? $this->singular($severity)
+                : $this->plural($severity);
             $summaryParts[] = "{$count} {$label}";
         }
 
@@ -322,5 +312,25 @@ final class CliFormatter implements Formatter
             ),
             '',
         ]);
+    }
+
+    private function renderCoverage(CoverageSummary $coverage, OutputInterface $output): void
+    {
+        $line = sprintf(
+            ' Coverage: %.2f%% (%d/%d operations)',
+            $coverage->coveragePercent,
+            $coverage->coveredOperations,
+            $coverage->totalOperations,
+        );
+
+        if ($coverage->unattributedFindings > 0) {
+            $line .= sprintf(
+                ' · %d unattributed finding%s',
+                $coverage->unattributedFindings,
+                $coverage->unattributedFindings === 1 ? '' : 's',
+            );
+        }
+
+        $output->writeln([$line, '']);
     }
 }

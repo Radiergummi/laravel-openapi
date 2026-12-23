@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Plugins\Fractal\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -22,8 +23,12 @@ use function sprintf;
  * `#[TransformerField]` and/or `#[TransformerInclude]`. swagger-php emits both properties; the
  * resulting OpenAPI schema is invalid.
  */
-final readonly class FractalDuplicateKey implements Rule, OperationRule
+final class FractalDuplicateKey implements Rule, OperationRule
 {
+    public string $id = 'fractal.duplicate-key';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'A transformer declares the same output key in more than one #[TransformerField]/#[TransformerInclude].';
+
     /**
      * @return iterable<Finding>
      */
@@ -72,8 +77,8 @@ final readonly class FractalDuplicateKey implements Rule, OperationRule
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     '%s declares the key \'%s\' %d times across #[TransformerField]/#[TransformerInclude]',
                     $transformer,
@@ -85,21 +90,6 @@ final readonly class FractalDuplicateKey implements Rule, OperationRule
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'fractal.duplicate-key';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A transformer declares the same output key in more than one #[TransformerField]/#[TransformerInclude].';
-    }
 }

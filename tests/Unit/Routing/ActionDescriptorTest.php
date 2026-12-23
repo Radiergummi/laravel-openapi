@@ -58,7 +58,8 @@ it('still detects a plain binding and an optional segment (regression guard)', f
     $plain = descriptorForClosureRoute('posts/{post}', static fn(string $post): null => null);
     $optional = descriptorForClosureRoute('tags/{tag?}', static fn(?string $tag = null): null => null);
 
-    expect(array_map(static fn($p): string => $p->getName(), $plain->uriParameters))->toBe(['post'])
+    expect(array_map(static fn($p): string => $p->getName(), $plain->uriParameters))
+        ->toBe(['post'])
         ->and(array_map(static fn($p): string => $p->getName(), $optional->uriParameters))->toBe(['tag']);
 });
 
@@ -78,4 +79,10 @@ it('returns null from bindingFieldFor() for a plain binding', function (): void 
     );
 
     expect($descriptor->bindingFieldFor('post'))->toBeNull();
+});
+
+it('exposes no placeholders for a static route', function (): void {
+    $descriptor = descriptorForClosureRoute('health', static fn(): null => null);
+
+    expect($descriptor->uriPlaceholders())->toBe([]);
 });

@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Plugins\Core;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
 use Radiergummi\OpenApi\Contracts\Registry\Plugin;
+use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\AbortErrorContributor;
+use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\FindOrFailErrorContributor;
+use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\InlineJsonErrorContributor;
 use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\MiddlewareErrorContributor;
 use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\RouteModelBindingErrorContributor;
 use Radiergummi\OpenApi\Plugins\Core\ErrorContributors\ThrowsErrorContributor;
@@ -18,23 +22,25 @@ use Radiergummi\OpenApi\Plugins\Core\Lint\ThrowsUnmapped;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\CoreQueryParameterResolver;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\DiscriminatedRequestSchemaResolver;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\EloquentModelResponseResolver;
+use Radiergummi\OpenApi\Plugins\Core\Resolvers\FindReturnModelResponseResolver;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\FormRequestRequestSchemaResolver;
+use Radiergummi\OpenApi\Plugins\Core\Resolvers\HttpResponseTypeResolver;
+use Radiergummi\OpenApi\Plugins\Core\Resolvers\InlineJsonResponseResolver;
+use Radiergummi\OpenApi\Plugins\Core\Resolvers\InlineValidationRequestSchemaResolver;
+use Radiergummi\OpenApi\Plugins\Core\Resolvers\PaginationQueryParameterResolver;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\PaginatorResponseResolver;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\RequestFieldRequestSchemaResolver;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\ResourceConventionResolver;
 use Radiergummi\OpenApi\Registry\OpenApiRegistry;
 
 /**
- * Registers the framework-agnostic built-ins (the core request-schema resolver and every core lint
- * rule) into the registry. Runs first, before plugins and config extras.
+ * Registers Core's request-schema resolvers, response resolvers, error contributors, and lint
+ * rules into the registry. Runs first, before other plugins.
  */
 final class CorePlugin implements Plugin
 {
     /**
-     * Core Linter rules
-     *
-     * Rules are listed here for registration only. The authoritative severity of each rule is its
-     * own `level()` method and is visible via `php artisan openapi:lint --list`.
+     * Rules registered by the Core plugin. Severity is defined by each rule's `level()` method.
      *
      * @var list<class-string<Rule>>
      */
@@ -45,28 +51,47 @@ final class CorePlugin implements Plugin
         RuleInvalidEnumValue::class,
     ];
 
+    #[Override]
     public function register(OpenApiRegistry $registry): void
     {
         $registry->addRequestSchemaResolver(DiscriminatedRequestSchemaResolver::class);
         $registry->addRequestSchemaResolver(RequestFieldRequestSchemaResolver::class);
         $registry->addRequestSchemaResolver(FormRequestRequestSchemaResolver::class);
+
+        // Runs last in the chain so it only fires when no typed payload parameter was found.
+        $registry->addRequestSchemaResolver(InlineValidationRequestSchemaResolver::class);
         $registry->addQueryParameterResolver(CoreQueryParameterResolver::class);
+
+        // Runs after the core resolver so an explicit #[QueryParam('page')] wins via dedup.
+        $registry->addQueryParameterResolver(PaginationQueryParameterResolver::class);
+
+        // A framework HTTP response return type (redirect / streamed / binary file) carries its
+        // whole contract in the signature; claim it before the schema-shaping resolvers below.
+        $registry->addPrimaryResponseResolver(HttpResponseTypeResolver::class);
         $registry->addPrimaryResponseResolver(PaginatorResponseResolver::class);
         $registry->addPrimaryResponseResolver(EloquentModelResponseResolver::class);
+
+        // Model-lookup scan (find/findOrFail/firstOrFail). Runs after the reflection resolver
+        // (typed Model/Collection returns) and before the inline-json scan.
+        $registry->addPrimaryResponseResolver(FindReturnModelResponseResolver::class);
+
+        // Body scan runs last; skipped when the signature already carries schema information.
+        $registry->addPrimaryResponseResolver(InlineJsonResponseResolver::class);
         $registry->addOperationConventionResolver(ResourceConventionResolver::class);
 
-        // Error-response inference contributors; the registration order is important: Throws
-        // first (most specific), then the convention-derived ones (Middleware, Validation,
-        // route-model binding), which emit distinct statuses an explicit @throws would otherwise
-        // win. The stage that drives these contributors is registered by BaselineRegistration so
-        // plugins that only contribute contributors can work without depending on Core.
+        // Registration order matters: most-specific first. @throws wins, then abort() (carries
+        // authored messages), then literal json() error bodies, then convention-derived contributors.
         $registry->addErrorResponseContributor(ThrowsErrorContributor::class);
+        $registry->addErrorResponseContributor(AbortErrorContributor::class);
+        $registry->addErrorResponseContributor(InlineJsonErrorContributor::class);
         $registry->addErrorResponseContributor(MiddlewareErrorContributor::class);
         $registry->addErrorResponseContributor(ValidationErrorContributor::class);
         $registry->addErrorResponseContributor(RouteModelBindingErrorContributor::class);
+        // Both binding and findOrFail source the same ModelNotFoundException config entry;
+        // the 404 is byte-identical so first-contributor-wins dedup is order-safe.
+        $registry->addErrorResponseContributor(FindOrFailErrorContributor::class);
 
-        // Register FormRequest so SuppressionCollector descends into its #[IgnoreLint] attributes
-        // via the param-walk path (fromDataParameter checks against registered payload classes).
+        // Required so SuppressionCollector descends into FormRequest's #[IgnoreLint] attributes.
         $registry->addPayloadClass(FormRequest::class);
 
         foreach (self::RULES as $rule) {

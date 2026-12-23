@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ResponseNode;
@@ -15,21 +16,20 @@ use function sprintf;
 
 /**
  * Reports response objects whose media-type content has no example.
- *
- * Examples on responses let API consumers and documentation generators show what a real payload
- * looks like. Responses that carry no content at all (e.g. 204 No Content — no schema ref and no
- * inline fields) are exempt.
+ * Responses that carry no content at all (e.g., 204 No Content) are exempt.
  */
 final class ResponseExampleMissing implements Rule, ResponseRuleVisitor
 {
+    public string $id = 'response.example-missing';
+    public Severity $severity = Severity::Improvable;
+    public string $description = 'Response media type has no example.';
+
     /**
      * @return iterable<Finding>
      */
     #[Override]
     public function checkResponse(ResponseNode $response, LintContext $context): iterable
     {
-        // Responses with no content (no schema ref, no inline fields) have nothing to
-        // illustrate — skip them (e.g. 204 No Content).
         if ($response->schemaRef === null && $response->fields === []) {
             return;
         }
@@ -41,8 +41,8 @@ final class ResponseExampleMissing implements Rule, ResponseRuleVisitor
         $operation = $response->operation();
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Response %d on %s %s has no example',
                 $response->statusCode,
@@ -53,21 +53,6 @@ final class ResponseExampleMissing implements Rule, ResponseRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'response.example-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 4;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Response media type has no example.';
-    }
 }

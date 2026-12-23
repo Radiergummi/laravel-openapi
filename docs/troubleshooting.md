@@ -68,20 +68,36 @@ The action does not type-hint a request DTO the generator recognises. Either:
 
 - Type-hint a Spatie `Data` subclass (or a `FormRequest`) directly on the
   action signature, or
-- Type-hint an indirection object (e.g. a Domain Action) and list its base
+- Type-hint an indirection object (e.g., a Domain Action) and list its base
   class in `config/openapi.request_payload_indirection` so the generator
   descends into it. See
   [Request bodies → Indirect request payloads](request-bodies.md#indirect-request-payloads).
 
 ## Why doesn't my inline `$request->validate(...)` produce a request body?
 
-This is the **method-body inference** limitation. The generator reads signatures only. Inline
-`validate()`, `request()->validate()`, and ad-hoc `response()->json([…])`
-calls are invisible. Fix it by doing one of:
+Inline `validate()` calls **are** read (a bounded body scan over the first 10
+statements — see [Auto-derivation](auto-derivation.md)), so first check the
+generation log: a note names the action and the reason whenever the scan
+degrades. Common causes:
+
+- **The rules are built dynamically** (merged arrays, method calls, conditionals).
+  Only a literal rules array — or a literal `$rules` property / zero-argument
+  `rules()` method — is read; anything else degrades with a note.
+- **The call sits inside a conditional** (`if`, closure) or beyond the first 10
+  statements — conditional validation is not the canonical request shape.
+- **The route is GET/HEAD** — recovered keys become query parameters, not a
+  request body; on DELETE they are skipped by design.
+
+Fixes, in preference order:
 
 - Move the rules into a `FormRequest` and type-hint it.
 - Move them into a `Data` class and type-hint it.
 - Declare the body with `#[OpenApi\RequestBody]` and an explicit schema.
+
+The same applies to `response()->json([...])` literals (response side) and
+`$request->query(...)` reads (query parameters): straight-line literal shapes
+are inferred; dynamic shapes degrade with a generation-log note and an
+attribute escape hatch (`#[Response]`, `#[QueryParam]`).
 
 ## Response is a bare `200 OK` with no schema
 
@@ -90,6 +106,10 @@ In order of likelihood:
 - **No return type on the action.** Add one. A typed `JsonResource`,
   `ResourceCollection`, `Data`, `DataCollection<…>`, or paginator is
   documented automatically.
+- **The response is built by hand and isn't a straight-line literal.** A
+  `return response()->json([...])` with a literal array is inferred; a variable
+  body, a non-literal status, or a `json()` that only runs conditionally
+  degrades with a generation-log note — `#[Response]` is the escape hatch.
 - **Paginator without an item type.** `LengthAwarePaginator`, `Paginator`,
   and `CursorPaginator` don't carry the item generic in PHP. Add a
   `@return LengthAwarePaginator<FlightData>` PHPDoc tag. This is the one
@@ -97,6 +117,22 @@ In order of likelihood:
 - **`#[ResponseResource]` names a class that isn't a resolvable resource.**
   The generator logs a warning. The named class must be a `JsonResource`
   subclass, a `Data` subclass, or a resource recognised by an enabled plugin.
+
+## Why is this status / summary / tag what it is?
+
+When a derived field surprises you — *"why is this `201`?"*, *"where did this
+`List Flights` summary come from?"*, *"why did my `#[Summary]` not win?"* — ask
+the tool instead of reading the package source:
+
+```bash
+php artisan openapi:why flights.store --fields
+```
+
+It builds the operation and prints the source and reason behind every derived
+field it produced — `summary`, `description`, success `status`, `tags`,
+`deprecated`, `operationId`, `externalDocs`, and `security` — with an authoring
+attribute shown winning over the convention it superseded. See
+[Explaining derived fields with `--fields`](multi-spec.md#explaining-derived-fields-with---fields).
 
 ## I changed a Data/FormRequest and the spec still shows the old shape
 
@@ -203,25 +239,3 @@ Three options:
    project-wide.
 3. Use `#[OpenApi\IgnoreLint]` per-symbol with a `reason`. Stale suppressions
    are flagged by `meta.suppression-stale`.
-
-## `composer require` fails with a `phpdocumentor/reflection-docblock` conflict
-
-Symptom:
-
-```
-radiergummi/laravel-openapi … requires phpdocumentor/reflection-docblock ^6.0.3
--> found phpdocumentor/reflection-docblock[6.0.3] but these were not loaded,
-   likely because it conflicts with another require.
-```
-
-Cause: an installed package pins `reflection-docblock` to `^5`. The most common
-culprit is **`spatie/laravel-data < 4.23`**, which transitively requires
-`phpdocumentor/reflection ^6` (that, in turn, pins `reflection-docblock ^5`).
-This package needs `^6` — its `@return` generics parsing relies on
-`phpdocumentor/type-resolver 2.x`, which ships with `reflection-docblock 6.x`.
-
-Fix: `composer update spatie/laravel-data` (4.23.0 dropped the transitive pin and
-allows `reflection-docblock ^5.3 || ^6.0`). If something else holds the `^5` pin,
-find it with `composer why phpdocumentor/reflection-docblock` and upgrade that
-package. The library's own `^6` floor is load-bearing and is not wideable — see
-[Compatibility notes](getting-started.md#compatibility-notes).

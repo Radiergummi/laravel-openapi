@@ -18,7 +18,21 @@ paths:
         description: 'Public API reference'
         url: 'https://example.com/docs/flights'
       operationId: get_api_flights
-      parameters: []
+      parameters:
+        -
+          name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        -
+          name: per_page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
       responses:
         '200':
           description: OK
@@ -48,6 +62,12 @@ paths:
       responses:
         '201':
           description: 'The created flight'
+          headers:
+            Location:
+              description: 'URL of the created resource'
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -184,6 +204,12 @@ paths:
       responses:
         '201':
           description: 'The created booking'
+          headers:
+            Location:
+              description: 'URL of the created resource'
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -214,6 +240,14 @@ paths:
       security: []
 components:
   schemas:
+    FlightStatus:
+      type: string
+      enum:
+        - scheduled
+        - boarding
+        - departed
+        - arrived
+        - cancelled
     FlightData:
       required:
         - id
@@ -242,14 +276,7 @@ components:
           format: date-time
           example: '2025-09-08T16:22:00Z'
         status:
-          type: string
-          example: scheduled
-          enum:
-            - scheduled
-            - boarding
-            - departed
-            - arrived
-            - cancelled
+          $ref: '#/components/schemas/FlightStatus'
         aircraft_type:
           type: string
         aircraft:
@@ -288,14 +315,7 @@ components:
           format: date-time
           example: '2025-09-08T16:22:00Z'
         status:
-          type: string
-          example: scheduled
-          enum:
-            - scheduled
-            - boarding
-            - departed
-            - arrived
-            - cancelled
+          $ref: '#/components/schemas/FlightStatus'
         aircraft_type:
           type: string
       type: object
@@ -321,14 +341,7 @@ components:
           format: date-time
           example: '2025-09-08T16:22:00Z'
         status:
-          type: string
-          example: scheduled
-          enum:
-            - scheduled
-            - boarding
-            - departed
-            - arrived
-            - cancelled
+          $ref: '#/components/schemas/FlightStatus'
         aircraft_type:
           type: string
       type: object

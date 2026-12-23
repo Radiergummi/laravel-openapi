@@ -4,31 +4,39 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Lint\Rules;
 
-use OpenApi\Generator;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
+use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
 
+use function array_any;
+use function array_filter;
 use function is_array;
+use function is_string;
 use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
+use function str_starts_with;
 
 /**
- * Reports when a route has auth or scope middleware but the generated operation declares no
- * `security` requirement, implying the endpoint is public while the runtime enforces
- * authentication. The forward mirror of {@see PublicEndpointContradictsMw}.
- *
- * The rule fires only when ALL of the following hold:
- *  1. The route carries `auth:*`, `scope:*`, or `scopes:*` middleware.
- *  2. The operation's `security` field is `UNDEFINED` (never set — not even an explicit empty
- *     array which signals a intentional public override).
- *  3. The controller method or class is NOT marked `#[PublicEndpoint]`.
+ * Reports when a route has auth/scope middleware but the operation declares no `security`
+ * requirement. Fires only when `security` is `UNDEFINED` (not even an explicit empty array)
+ * and the action lacks `#[PublicEndpoint]`.
  */
 final class OperationSecurityMissing implements Rule, OperationRuleVisitor
 {
+    public string $id = 'operation.security-missing';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Route enforces auth middleware but the operation declares no security, implying the endpoint is public.';
+
+    public function __construct(
+        private readonly RouteMiddlewareGatherer $middlewareGatherer,
+    ) {}
+
     /**
      * @return iterable<Finding>
      */
@@ -43,7 +51,7 @@ final class OperationSecurityMissing implements Rule, OperationRuleVisitor
             return;
         }
 
-        if (!$operation->hasAuthMiddleware()) {
+        if (!$this->hasAuthMiddleware($operation->descriptor)) {
             return;
         }
 
@@ -56,8 +64,8 @@ final class OperationSecurityMissing implements Rule, OperationRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 '%s::%s() has auth/scope middleware but declares no security requirement in the spec.',
                 $operation->descriptor->controller?->getShortName() ?? '(unknown)',
@@ -67,14 +75,26 @@ final class OperationSecurityMissing implements Rule, OperationRuleVisitor
         );
     }
 
-    /**
-     * Returns true when the operation has `security` set in the raw annotation — either an
-     * explicit empty array (`security: []`, the OpenAPI "public" signal emitted by
-     * `#[PublicEndpoint]`) or a non-empty list of requirements.
-     *
-     * `Generator::UNDEFINED` means the property was never written, i.e. the spec has no
-     * `security` key for this operation.
-     */
+    /** Filters to strings because the gathered middleware list may contain closures. */
+    private function hasAuthMiddleware(ActionDescriptor $descriptor): bool
+    {
+        $middleware = array_filter(
+            $this->middlewareGatherer->middlewareFor($descriptor->route),
+            is_string(...),
+        );
+
+        return array_any(
+            $middleware,
+            static fn(string $entry): bool
+                => str_starts_with($entry, 'auth:')
+                || str_starts_with($entry, 'scope:')
+                || str_starts_with($entry, 'scopes:')
+                || str_starts_with($entry, 'abilities:')
+                || str_starts_with($entry, 'ability:'),
+        );
+    }
+
+    /** `UNDEFINED` means the key was never written; an explicit empty array is a public signal. */
     private function hasSecurityDeclared(OperationNode $operation): bool
     {
         $security = $operation->raw->security;
@@ -86,21 +106,6 @@ final class OperationSecurityMissing implements Rule, OperationRuleVisitor
         return is_array($security);
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'operation.security-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Route enforces auth middleware but the operation declares no security, implying the endpoint is public.';
-    }
 }

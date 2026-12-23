@@ -34,16 +34,17 @@ beforeEach(function (): void {
 it('applies a config override keyed by route name and beats the attribute value', function (): void {
     config()->set('openapi.overrides', [
         'overrides.users' => [
-            'summary'    => 'Summary from config override',
+            'summary' => 'Summary from config override',
             'deprecated' => true,
-            'tags'       => ['Identity'],
+            'tags' => ['Identity'],
         ],
     ]);
 
     $spec = generateSpec();
     $op = $spec['paths']['/api/overrides/users']['get'];
 
-    expect($op['summary'])->toBe('Summary from config override')
+    expect($op['summary'])
+        ->toBe('Summary from config override')
         ->and($op['deprecated'])->toBeTrue()
         ->and($op['tags'])->toBe(['Identity']);
 });
@@ -57,6 +58,35 @@ it('applies a URI-glob override and emits x-* extensions', function (): void {
     $op = $spec['paths']['/api/v1/legacy/thing']['get'];
 
     expect($op['x-internal'])->toBeTrue();
+});
+
+it('emits multiple tags as a sequential list', function (): void {
+    config()->set('openapi.overrides', [
+        'overrides.users' => ['tags' => ['Users', 'Admin']],
+    ]);
+
+    $spec = generateSpec();
+    $tags = $spec['paths']['/api/overrides/users']['get']['tags'];
+
+    expect($tags)
+        ->toBe(['Users', 'Admin'])
+        ->and(array_is_list($tags))->toBeTrue();
+});
+
+it('re-indexes an associative-keyed tags override to a sequential list', function (): void {
+    // A hand-edited config can carry string keys on the inner tags array. The emitted
+    // tags must still be a sequential list<string>; without array_values() the keys
+    // would survive and array_is_list() would report false.
+    config()->set('openapi.overrides', [
+        'overrides.users' => ['tags' => ['a' => 'Users', 'b' => 'Admin']],
+    ]);
+
+    $spec = generateSpec();
+    $tags = $spec['paths']['/api/overrides/users']['get']['tags'];
+
+    expect($tags)
+        ->toBe(['Users', 'Admin'])
+        ->and(array_is_list($tags))->toBeTrue();
 });
 
 it('leaves operations untouched when overrides is empty', function (): void {

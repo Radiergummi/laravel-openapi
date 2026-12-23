@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Rules\PathParameterUndeclared;
 use Radiergummi\OpenApi\Lint\Tree\ParameterNode;
 use Radiergummi\OpenApi\Tests\Support\OperationNodeFactory;
@@ -11,7 +12,7 @@ uses()->group('openapi', 'lint');
 it('reports its id and level', function (): void {
     $rule = new PathParameterUndeclared();
 
-    expect($rule->id())->toBe('path.parameter-undeclared')->and($rule->level())->toBe(0);
+    expect($rule->id)->toBe('path.parameter-undeclared')->and($rule->severity)->toBe(Severity::Broken);
 });
 
 it('emits no finding when all placeholders are declared as path parameters', function (string $pathUri, array $names): void {
@@ -30,7 +31,27 @@ it('emits no finding when all placeholders are declared as path parameters', fun
     'single placeholder declared'      => ['/users/{userId}', ['userId']],
     'RFC 6570 operator-prefixed name'  => ['/files/{+path}', ['path']],
     'no placeholders at all'           => ['/users', []],
+    'custom-key binding {param:field}' => ['/members/{member:slug}', ['member']],
+    'custom-key + optional'            => ['/members/{member:slug?}', ['member']],
+    'operator prefix + custom key'     => ['/files/{+path:disk}', ['path']],
 ]);
+
+it('reports an undeclared custom-key placeholder under its bare name', function (): void {
+    $operation = OperationNodeFactory::makeOperation(
+        pathUri: '/members/{member:slug}',
+        parameters: [],
+        responses: [],
+    );
+
+    $findings = iterator_to_array(
+        new PathParameterUndeclared()->checkOperation($operation, OperationNodeFactory::emptyContext()),
+    );
+
+    expect($findings)
+        ->toHaveCount(1)
+        ->and($findings[0]->message)->toContain('"{member}"')
+        ->and($findings[0]->fixHint)->toContain('name="member"');
+});
 
 it('emits a finding for an undeclared path placeholder', function (): void {
     $operation = OperationNodeFactory::makeOperation(
@@ -46,7 +67,7 @@ it('emits a finding for an undeclared path placeholder', function (): void {
     expect($findings)
         ->toHaveCount(1)
         ->and($findings[0]->ruleId)->toBe('path.parameter-undeclared')
-        ->and($findings[0]->level)->toBe(0)
+        ->and($findings[0]->severity)->toBe(Severity::Broken)
         ->and($findings[0]->message)->toContain('postId');
 });
 

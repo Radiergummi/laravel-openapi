@@ -6,12 +6,12 @@ namespace Radiergummi\OpenApi\Plugins\SpatieData\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
 use Radiergummi\OpenApi\Plugins\SpatieData\Support\FilePropertyChecker;
-use Radiergummi\OpenApi\Plugins\SpatieData\Support\SchemaFromDataClass;
 use Radiergummi\OpenApi\Support\Extraction\PayloadParameterScanner;
 use ReflectionException;
 use ReflectionMethod;
@@ -20,19 +20,19 @@ use Spatie\LaravelData\Data;
 use function sprintf;
 
 /**
- * Reports when a controller method accepts a Data object containing an
- * `UploadedFile` property, but the corresponding OpenAPI operation does not
- * declare a `multipart/form-data` request body.
- *
- * File-property detection is delegated to {@see SchemaFromDataClass::hasFileProperties()},
- * which uses the same TypeInfo-based traversal as schema generation and caches results
- * per Data-class FQCN so deep nested checks are not repeated.
+ * Fires when a `#[RequestBody]` override forces a non-multipart media type onto an operation
+ * whose Data class carries an `UploadedFile` property, contradicting the code. The auto-generated
+ * path never trips this rule; it only catches explicit overrides.
  */
-final readonly class MultipartFileWithoutMultipart implements Rule, OperationRuleVisitor
+final class MultipartFileWithoutMultipart implements Rule, OperationRuleVisitor
 {
+    public string $id = 'multipart.file-without-multipart';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Data class carries a file property but a #[RequestBody] override forces a non-multipart body — the spec contradicts the code.';
+
     public function __construct(
-        private FilePropertyChecker $schemaBuilder,
-        private PayloadParameterScanner $scanner,
+        private readonly FilePropertyChecker $schemaBuilder,
+        private readonly PayloadParameterScanner $scanner,
     ) {}
 
     /**
@@ -55,31 +55,26 @@ final readonly class MultipartFileWithoutMultipart implements Rule, OperationRul
             return;
         }
 
-        if ($operation->requestBody?->isMultipart()) {
+        if ($operation->requestBody?->isMultipart) {
             return;
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
-                '%s::%s() accepts an UploadedFile via a Data object, but %s %s does not declare multipart/form-data',
+                '%s::%s() accepts an UploadedFile via a Data object, but %s %s overrides the body to a non-multipart media type — the file field will not transfer',
                 $operation->descriptor->controller?->getShortName() ?? '(unknown)',
                 $operation->descriptor->method->getName(),
                 $operation->method->forDisplay(),
                 $operation->pathUri,
             ),
-            fixHint: 'Add a multipart/form-data request body to the operation, or use #[RequestBody] with the correct media type.',
+            fixHint: 'Remove the non-multipart #[RequestBody] media-type override, or stop passing the UploadedFile through this Data object.',
         );
     }
 
     /**
-     * Check whether the method (or a Domain Action it injects) carries a Data
-     * subclass with an UploadedFile property.
-     *
-     * Uses {@see PayloadParameterScanner} so Action-indirected Data classes
-     * (controller → CreateXAction → constructor → CreateXData) are reached the
-     * same way the schema resolver finds them.
+     * Whether the method (or an injected Domain Action) carries a Data subclass with a file property.
      *
      * @throws ReflectionException
      */
@@ -93,21 +88,6 @@ final readonly class MultipartFileWithoutMultipart implements Rule, OperationRul
         return $dataClass !== null && $this->schemaBuilder->hasFileProperties($dataClass);
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'multipart.file-without-multipart';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return "Data class has a file property but the request body isn't multipart/form-data — produces an incorrect spec.";
-    }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -19,6 +20,10 @@ use function trim;
  */
 final class SummaryMissing implements Rule, OperationRuleVisitor
 {
+    public string $id = 'summary.missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Operation has no summary.';
+
     /**
      * @return iterable<Finding>
      */
@@ -27,8 +32,8 @@ final class SummaryMissing implements Rule, OperationRuleVisitor
     {
         if ($operation->summary === null || trim($operation->summary) === '') {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Operation %s %s has no summary',
                     $operation->method->forDisplay(),
@@ -39,21 +44,6 @@ final class SummaryMissing implements Rule, OperationRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'summary.missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation has no summary.';
-    }
 }

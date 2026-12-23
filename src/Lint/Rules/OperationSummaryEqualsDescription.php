@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -16,15 +17,15 @@ use function strcasecmp;
 use function trim;
 
 /**
- * Reports operations whose summary and description are identical after trimming and case-folding,
+ * Reports operations whose summary and description are identical (case-insensitive, trimmed),
  * making the description redundant.
- *
- * A description should add context beyond what the summary already says. When both fields carry
- * the same text, API consumers gain nothing extra and documentation tooling renders duplicated
- * content.
  */
 final class OperationSummaryEqualsDescription implements Rule, OperationRuleVisitor
 {
+    public string $id = 'operation.summary-equals-description';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'Operation summary and description are identical (redundant).';
+
     /**
      * @return iterable<Finding>
      */
@@ -37,8 +38,8 @@ final class OperationSummaryEqualsDescription implements Rule, OperationRuleVisi
 
         if (strcasecmp(trim($operation->summary), trim($operation->description)) === 0) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Operation %s %s has a description identical to its summary',
                     $operation->method->forDisplay(),
@@ -49,21 +50,6 @@ final class OperationSummaryEqualsDescription implements Rule, OperationRuleVisi
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'operation.summary-equals-description';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation summary and description are identical (redundant).';
-    }
 }

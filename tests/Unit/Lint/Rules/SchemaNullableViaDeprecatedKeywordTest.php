@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use OpenApi\Annotations as OA;
 use OpenApi\Context;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Rules\SchemaNullableViaDeprecatedKeyword;
 use Radiergummi\OpenApi\Lint\Tree\FieldNode;
 use Radiergummi\OpenApi\Tests\Support\OperationNodeFactory;
@@ -32,8 +33,9 @@ function makeFieldForNullableTest(string $name, bool $setNullableOnRaw): FieldNo
 it('reports its id and level', function (): void {
     $rule = new SchemaNullableViaDeprecatedKeyword();
 
-    expect($rule->id())->toBe('schema.nullable-via-deprecated-keyword')
-        ->and($rule->level())->toBe(1);
+    expect($rule->id)
+        ->toBe('schema.nullable-via-deprecated-keyword')
+        ->and($rule->severity)->toBe(Severity::Degraded);
 });
 
 it('emits no finding when field raw does not use nullable keyword', function (): void {
@@ -56,7 +58,7 @@ it('emits a finding when field raw uses deprecated nullable keyword', function (
     expect($findings)
         ->toHaveCount(1)
         ->and($findings[0]->ruleId)->toBe('schema.nullable-via-deprecated-keyword')
-        ->and($findings[0]->level)->toBe(1)
+        ->and($findings[0]->severity)->toBe(Severity::Degraded)
         ->and($findings[0]->message)->toContain('UserName')
         ->and($findings[0]->message)->toContain('nullable');
 });
@@ -80,7 +82,8 @@ it('emits findings for multiple nullable fields', function (): void {
         ...iterator_to_array($rule->checkField(makeFieldForNullableTest('Age', setNullableOnRaw: true), $context)),
     ];
 
-    expect($findings)->toHaveCount(2)
+    expect($findings)
+        ->toHaveCount(2)
         ->and($findings[0]->message)->toContain('Name')
         ->and($findings[1]->message)->toContain('Age');
 });

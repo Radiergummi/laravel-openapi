@@ -6,28 +6,26 @@ namespace Radiergummi\OpenApi\Lint\Tree;
 
 use LogicException;
 use OpenApi\Annotations as OA;
+use Override;
 use Radiergummi\OpenApi\Attributes\PublicEndpoint;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use ReflectionAttribute;
 
-use function array_any;
 use function array_filter;
 use function array_values;
 use function sprintf;
 use function str_replace;
-use function str_starts_with;
 
 final class OperationNode implements Node
 {
     private ?Node $parent = null;
 
     /**
-     * @param string                   $pathUri         For API operations: the route URI.
-     *                                                  For webhooks: the webhook name.
-     * @param list<ParameterNode>      $parameters      Path parameters
+     * @param string                   $pathUri         Route URI (or webhook name for webhooks).
+     * @param list<ParameterNode>      $parameters
      * @param list<QueryParameterNode> $queryParameters
-     * @param list<ResponseNode>       $responses       All responses
+     * @param list<ResponseNode>       $responses
      * @param list<array{
      *     scheme: string,
      *     scopes: list<string>
@@ -55,7 +53,7 @@ final class OperationNode implements Node
     /**
      * @throws LogicException if called more than once.
      *
-     * @internal Called exactly once by SpecTreeBuilder after construction.
+     * @internal
      */
     public function linkParent(Node $parent): void
     {
@@ -68,6 +66,7 @@ final class OperationNode implements Node
         $this->parent = $parent;
     }
 
+    #[Override]
     public function pointer(string $append = ''): string
     {
         if ($this->webhook) {
@@ -80,14 +79,13 @@ final class OperationNode implements Node
         return $append !== '' ? $base . '/' . $append : $base;
     }
 
+    #[Override]
     public function parent(): ?Node
     {
         return $this->parent;
     }
 
     /**
-     * Success responses (2xx). "Default" responses are excluded.
-     *
      * @return list<ResponseNode>
      */
     public function successResponses(): array
@@ -95,14 +93,12 @@ final class OperationNode implements Node
         return array_values(
             array_filter(
                 $this->responses,
-                static fn(ResponseNode $response): bool => $response->isSuccess(),
+                static fn(ResponseNode $response): bool => $response->isSuccess,
             ),
         );
     }
 
     /**
-     * Error responses (4xx/5xx). "Default" responses are excluded.
-     *
      * @return list<ResponseNode>
      */
     public function errorResponses(): array
@@ -110,14 +106,12 @@ final class OperationNode implements Node
         return array_values(
             array_filter(
                 $this->responses,
-                static fn(ResponseNode $response): bool => $response->isError(),
+                static fn(ResponseNode $response): bool => $response->isError,
             ),
         );
     }
 
-    /**
-     * Returns true when the controller method or its declaring class carries `#[PublicEndpoint]`.
-     */
+    /** True when the method or its declaring class carries `#[PublicEndpoint]`. */
     public function hasPublicEndpointAttribute(): bool
     {
         if ($this->descriptor?->method !== null) {
@@ -145,34 +139,13 @@ final class OperationNode implements Node
         return false;
     }
 
-    /**
-     * Returns true when the route carries any `auth:*`, `scope:*`, `scopes:*`, or Sanctum
-     * `abilities:*` / `ability:*` middleware.
-     */
-    public function hasAuthMiddleware(): bool
-    {
-        return $this->descriptor !== null && array_any(
-            $this->descriptor->route->middleware(),
-            static fn(string $middleware): bool
-                    => str_starts_with($middleware, 'auth:')
-                    || str_starts_with($middleware, 'scope:')
-                    || str_starts_with($middleware, 'scopes:')
-                    || str_starts_with($middleware, 'abilities:')
-                    || str_starts_with($middleware, 'ability:'),
-        );
-    }
-
-    /**
-     * Convenience: source file path.
-     */
+    /** Source file path of the action, or null when unavailable. */
     public function file(): ?string
     {
         return $this->descriptor?->actionReflector?->getFileName() ?: null;
     }
 
-    /**
-     * Convenience: source line.
-     */
+    /** Starting line of the action in its source file, or null when unavailable. */
     public function line(): ?int
     {
         return $this->descriptor?->actionReflector?->getStartLine() ?: null;

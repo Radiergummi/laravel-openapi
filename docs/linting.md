@@ -13,11 +13,10 @@ For the tree-walk internals (needed only when writing a custom rule), see
 
 ## Severity levels
 
-Each rule carries a numeric level. The scale is an open-ended gradient of
-decreasing severity (lower = more severe), modelled on PHPStan. Levels are
-not fixed categories, and finer levels may be added later. The `--level` flag
-(or `config/openapi.lint.level`) sets the threshold; only rules at or below
-it run.
+Each rule carries one of five fixed severities (lower = more severe). The space
+is closed: stricter linting arrives as more rules slotting into these buckets,
+not as new severity tiers. The `--level` flag (or `config/openapi.lint.level`)
+sets the threshold; only rules at or below it run.
 
 | Level | Name | Meaning |
 |---|---|---|
@@ -76,7 +75,48 @@ php artisan openapi:lint --format=github
 
 # Print the rule catalog instead of linting
 php artisan openapi:lint --list
+
+# Write the catalog to a file (honors the --format file target)
+php artisan openapi:lint --list --format=json:catalog.json
 ```
+
+### Output targets
+
+`--format` is repeatable and takes `<format>[:<target>]`, so one run can emit several
+outputs at once — handy in CI, where you want human-readable annotations *and* a
+machine report without linting twice:
+
+```bash
+# GitHub annotations to stdout AND a Cobertura coverage report to a file, in one run
+php artisan openapi:lint --format=github --format=cobertura:coverage.xml
+
+# Same, but with LCOV (for genhtml / VS Code coverage gutters / GitLab)
+php artisan openapi:lint --format=github --format=lcov:coverage.lcov
+
+# Route a stream explicitly: stdout (the default), stderr, or a file path
+php artisan openapi:lint --format=json:stderr --format=cobertura:build/coverage.xml
+```
+
+- Formats: `cli`, `json`, `github`, `markdown`, `cobertura`, `lcov`.
+- Targets: `stdout` (used when no `:target` is given), `stderr`, or a file path.
+  `stdout`/`stderr` are reserved keywords; everything else is a path (the token is
+  split on its first colon only, so Windows paths keep their drive letter).
+- No two formats may write to the same destination — give each a distinct target.
+
+The `markdown` format emits a GitHub-Flavored Markdown body: a coverage summary line and a
+findings table (`Severity | Rule | Location | Message`). It is meant to be posted verbatim as a
+PR comment — see the [coverage-comment recipe](ci.md).
+
+The `cobertura` format emits a [Cobertura](https://cobertura.github.io/cobertura/)
+coverage report keyed to controller source lines (covered operation → line hit), for
+Codecov / Coveralls / SonarQube. Operations with no single source line (closure routes,
+inference-only facts) are excluded. Coverage is the same operation-level metric as the
+[coverage gate](#documentation-coverage-gate) — see there for what counts as covered.
+
+The `lcov` format emits an [LCOV](https://github.com/linux-test-project/lcov) tracefile
+(`.lcov` / `.info`) keyed to the same controller source lines as Cobertura. Consumed
+natively by `genhtml`, VS Code coverage gutters, and GitLab / Bitbucket integrations.
+Same data, different wire format — use whichever your tooling prefers.
 
 ## Auto-fixing findings
 
@@ -100,13 +140,98 @@ pending, for `--check`), `1` when unfixed findings remain or a fix is pending.
 
 It edits PHP source only — never the generated JSON/YAML, and never method
 bodies or business logic. After a `--fix` run it prints the files it touched;
-run your formatter over them (e.g. `vendor/bin/pint --dirty`) to match your
+run your formatter over them (e.g., `vendor/bin/pint --dirty`) to match your
 project style. A finding is only auto-fixable when its owning rule opts in
 (by implementing `Lint\Fix\FixableRule`); everything else is reported as before.
 
-Currently fixable (all removals of a redundant or no-op attribute):
+Currently fixable. Removals of a redundant or no-op attribute:
 `tag.duplicate`, `queryparam.duplicate`, `response.duplicate-status`,
-`link.duplicate-name`, and `field.no-effect`.
+`link.duplicate-name`, and `field.no-effect`. Additive/modification fixes on
+the `#[Operation]` attribute: `operation.id-missing` (synthesizes
+`#[Operation(operationId: …)]`, or adds the argument when the attribute already
+exists) and `operation.id-invalid-chars` (rewrites the operationId to the
+codegen-safe character set). Both produce exactly the operationId inference
+would have emitted.
+
+### Previewing the changes (`--show-diff`)
+
+Add `--show-diff` to a `--fix` or `--check` run to also print a unified diff of
+every edit a fix would make:
+
+```bash
+# Preview the pending edits without writing anything
+php artisan openapi:lint --check --show-diff
+```
+
+The diff is supplementary human output printed to stdout; it never changes the
+exit code and is not part of the machine-readable `--format=json` envelope. With
+`--check` it shows exactly what `--fix` would write; combined with a real `--fix`
+(which writes) it prints the same diff and emits a reminder to that effect.
+
+### Conflicting fixes
+
+When two fixes would touch the **same** code node (for example two rules that
+both rewrite the same attribute argument, or a removal alongside another edit on
+the same member, where removing one attribute shifts the others), applying them
+together is unsafe. The fixer keeps the first of the conflicting set and
+**skips** the rest, reporting them rather than guessing — a skip is recoverable,
+a wrong edit is not. Re-run `--fix`: the skipped fix is re-emitted on the next
+pass and, with its conflictor already resolved, applies cleanly. The summary
+line reports `N skipped (conflict: N)`.
+
+### Safe vs destructive fixes (`--fix=safe|dangerous`)
+
+`--fix` and `--check` take an optional level, defaulting to `safe`:
+
+```bash
+php artisan openapi:lint --fix              # safe fixes only (default)
+php artisan openapi:lint --fix=safe         # same, explicit
+php artisan openapi:lint --fix=dangerous    # also apply destructive fixes
+```
+
+Most fixes are **safe**: they edit the source at, or tightly bound to, the
+finding site and are easy to eyeball. A **destructive** fix rewrites a file the
+developer hand-curates or writes far from the finding (for example regenerating
+`config/openapi.php`). Destructive fixes are **withheld** from a plain `--fix`,
+counted, and reported (`N finding(s) have potentially destructive fixes. Re-run
+with --fix=dangerous to apply them.`); the finding stays unresolved until you
+opt in. `--fix=dangerous` applies them too.
+
+Because a destructive write is harder to undo, `--fix=dangerous` first checks
+that its target files are clean and git-tracked, so an unwanted change reverts
+with `git checkout`. If a target file has uncommitted changes, is not in a git
+repository, or git is unavailable, the run **refuses** and names the files. Pass
+`--allow-dirty` to override the check.
+
+> No bundled rule emits destructive fixes yet; the level and the rail are the
+> mechanism that future config-writing fixers build on.
+
+### Machine-readable fix runs (`--check --format=json`)
+
+`--fix` / `--check` with `--format=json` emit a **stable fix-run envelope** for
+CI, distinct from the lint JSON (note the top-level `remaining`, not
+`findings`, so existing lint-JSON consumers are unaffected):
+
+```json
+{
+  "schema_version": "1",
+  "mode": "check",
+  "applied": 3,
+  "skipped": [
+    { "rule_id": "operation.id-invalid-chars", "file": "app/Http/Controllers/UserController.php", "reason": "conflict" }
+  ],
+  "withheld_destructive": 0,
+  "modified_files": ["app/Http/Controllers/UserController.php"],
+  "remaining": [],
+  "exit_code": 1
+}
+```
+
+`mode` is `check` (dry run) or `fix`; `applied` counts the fixes applied (or, in
+`check` mode, that would apply); each `skipped` entry carries a `reason`
+(`conflict`, `node-not-found`, or `print-failed`); `withheld_destructive` counts
+destructive fixes held back when running without `--fix=dangerous`; `remaining`
+holds the lint findings still unresolved, in the same shape the lint JSON uses.
 
 ## Documentation-coverage gate
 
@@ -119,7 +244,7 @@ covered operations / total operations
 
 Every run prints the metric — a one-line summary in `cli` output, a `coverage` block in `json`,
 and a `::notice` in `github` output. Operations are counted from the in-scope route set, so the
-metric respects `--uri`, `--path`, and `--diff`. With no in-scope operations (e.g. a `--diff` with
+metric respects `--uri`, `--path`, and `--diff`. With no in-scope operations (e.g., a `--diff` with
 no API changes) coverage is reported as `100%`.
 
 Findings that cannot be attributed to a single operation (schema-level, configuration-level) are
@@ -147,6 +272,9 @@ php artisan openapi:lint --diff --min-coverage=100
 The coverage gate is evaluated only by a plain lint run — it does **not** apply to `--fix` / `--check`
 runs, whose exit code reflects the fix outcome. Run `openapi:lint` without `--fix` to gate on coverage.
 
+See [CI integration](ci.md) for the runnable GitHub Actions, spec-drift, and pre-commit recipes that
+wrap these flags.
+
 > **Cross-version comparability.** The coverage report stamps the generator version
 > (`generator_version`). The documentable-unit set shifts both when routes change *and* when
 > inference improves, so a version bump can move the percentage with no app change — treat
@@ -172,14 +300,91 @@ php artisan openapi:lint --level 4 --skip 'migration.*'  # a level-4 audit witho
 `migration.oa-redundant-with-inference` flags a class whose authored `#[OA\Schema]` / `@OA\Schema`
 the generator already derives from its typed properties. The decision is **provenance-based**: the
 class's authored schema is compared, by source class, against what inference produces for the same
-class in a second, inference-only generation — it fires only when inference reproduces *everything*
+class, retained as an inference-only view of the single generation — it fires only when inference reproduces *everything*
 the annotation said (a description or `additionalProperties: false` inference can't derive keeps the
-annotation load-bearing, so it stays), and never when another surviving annotation still `$ref`s the
+annotation essential, so it stays), and never when another surviving annotation still `$ref`s the
 schema. `--fix` removes the whole `#[OA\Schema]`+`#[OA\Property]` set, or the whole `@OA\Schema`
 docblock block.
 
-Deciding redundancy requires that second generation, which is why the family is parked at level 4:
-it stays unpaid on default-level runs. A high-level audit (`--level max`) with the plugin enabled
+`migration.oa-redundant-operation-with-inference` is the operation-level counterpart: it flags a
+controller method whose authored operation annotation — an `@OA\Get`/`@OA\Post`/… docblock or
+`#[OA\Get]`/`#[OA\Response]`/… attributes — the generator already reproduces. Each authored field
+the harvester merges (`summary` / `description` / `operationId` / `tags`, and the `responses` /
+`parameters` / `requestBody`) is compared against the matching operation in the retained inference-only
+view; it fires only when inference subsumes them all, so a human `description` or a runtime-only
+response shape keeps the annotation. `--fix` removes the whole `@OA` operation docblock, or every
+`#[OA\*]` attribute on the method.
+
+`migration.oa-redundant-component-with-inference` is the component-pool counterpart: it flags a
+reusable `@OA\Response` / `@OA\Parameter` **component definition** the generator already reproduces.
+Vanilla inference never emits reusable `#/components/responses|parameters/*` definitions (it inlines
+responses and parameters into operations), so the oracle is **usage-site**: a definition is redundant
+only when at least one operation `$ref`s it and every such operation's inference-only counterpart
+already produces an equivalent inline response/parameter (compared with the same subsumption check the
+schema/operation rules use). A component carrying something inference can't derive (a human
+`description`, a constraint) stays, an orphan no operation references stays (that is
+`component.orphaned`'s job), and a component another surviving annotation still `$ref`s — including a
+transitive component-to-component alias — stays to avoid a dangling reference. `--fix` removes only the
+targeted `@OA\Response` / `@OA\Parameter` block (or attribute), leaving any sibling component
+definitions on the same class untouched.
+
+`migration.oa-redundant-property-with-inference` is the **per-member** counterpart of the whole-class
+rule. The whole-class rule is all-or-nothing: a Spatie Data class mixing redundant member
+`#[OA\Property]` (a type-only restatement) and load-bearing ones (a member carrying a human
+`description`, an `enum`, a constraint) gets *nothing* flagged. This rule flags the individual members
+inference subsumes, leaving the enclosing schema and its load-bearing siblings in place. The verdict is
+the same subsumption oracle: the authored member `OA\Property` is compared against the matching property
+in the retained inference-only view, and a finding fires only when inference reproduces everything the
+member said. `--fix` removes just that one member's `#[OA\Property]` (or its `@OA\Property` docblock
+block), leaving sibling members byte-identical. Scope is **Spatie Data members only** — and this is a
+deliberate, sound boundary, not an oversight. A Data class's component is emitted by inference and named
+by the PHP class, so a subsumed member annotation is pure redundant *authoring* whose removal provably
+cannot change the emitted schema. An API-Resource or request-DTO member `OA\Property` lives *inside* a
+harvester-emitted class-level `#[OA\Schema]`, where per-member removal *would* mutate the emitted
+component, so it is correctly out of scope (a follow-up).
+
+`migration.document-annotation-in-config` covers the document-level annotations that have **no**
+authoring-attribute equivalent and instead map to a `config/openapi.php` key:
+
+| Authored annotation | Config key |
+| --- | --- |
+| `@OA\Info` (with `Contact` / `License`) | `openapi.info` |
+| `@OA\Server` (with `ServerVariable`) | `openapi.servers` |
+| `@OA\SecurityScheme` (with `Flow`) | `openapi.security_schemes` (keyed by scheme name) |
+| root-level `@OA\Tag` | `openapi.tags` (keyed by tag name) |
+
+It emits one finding per authored annotation, and each finding's **fix hint carries a paste-ready
+config snippet** (only the keys you actually authored, in the exact array shape the generator reads).
+Unlike the two redundancy rules above, this rule **reports and scaffolds only — it does not auto-fix**.
+The auto-fix backend edits PHP classes, and `config/openapi.php` is a classless `return [...]` file
+the backend cannot touch; removing the annotation without writing the config would *lose* the
+document metadata, so the rule never removes anything. Copy the snippet into your config, then delete
+the annotation by hand.
+
+`migration.oa-replaceable-by-attribute` is the **replacement** half of the story. Where the two
+rules above *remove* an annotation inference reproduces, this one *converts* a `#[OA\Property]` /
+query `#[OA\Parameter]` into the equivalent package authoring attribute (`#[ResponseField]` /
+`#[QueryParam]`) — a shorter, first-class way to say the same thing. `--fix` rewrites in place: it
+prepends the new attribute and removes the source annotation, preserving surrounding comments and
+whitespace.
+
+Phase 1 is deliberately bounded to keep every rewrite sound. It fires only when **every** key the
+annotation carries is a scalar the target attribute accepts as an argument (`description`, `type`,
+`format`, `pattern`, the numeric range and length keys, and the boolean flags). An annotation
+carrying a non-scalar shape — an `enum`, an array `example`, a vendor extension (`x`), a union
+`type`, or a nested `items` — is **logged and left in place**, never rewritten partially, so a
+partial migration never reads as complete. The target attribute is chosen by where the property
+lives: a Spatie Data class maps to `#[ResponseField]`; an API-Resource key (and request DTOs,
+`#[RequestField]`) are deferred to a follow-up. Soundness is verified by building the candidate
+attribute and confirming (bidirectional `SchemaEquivalence`) that it reproduces exactly the schema
+the annotation declared before flagging, so the rewrite leaves the generated document **unchanged or
+improved**, never degraded. (Unlike a removal, a rewrite can *improve* the document: where inference
+left a hand-authored `#[OA\Property]` inert, the equivalent `#[ResponseField]` is one the generator
+reads, so a field the annotation only declared may now actually appear.)
+
+Deciding redundancy requires retaining that inference-only view during generation, which is why the
+family is parked at level 4: the retention stays unpaid on default-level runs. A high-level audit
+(`--level max`) with the plugin enabled
 *will* run it; `--skip 'migration.*'` opts back out. Removing an annotation may consolidate its
 component to inference's name; the documented API surface is preserved.
 
@@ -219,8 +424,10 @@ Meta-rules enforce directive hygiene:
 ### Where can `#[IgnoreLint]` go?
 
 The attribute can target controllers, controller methods, and the payload classes a plugin
-teaches Core about. For class-level placements, the directive suppresses findings on every
-property of the component schema that class produces.
+teaches Core about. Class-level placements on a **controller** suppress operation-level findings
+(`operation.*`, `response.*`, etc.) for that controller's routes. Class-level placements on a
+**payload class** (FormRequest, Spatie Data, JsonResource) suppress findings on the component
+schema that class produces (`schema.*`, `component.*`) and on every property of it.
 
 | Scope    | Controller | Controller method | FormRequest | Spatie `Data` | `JsonResource` |
 |----------|------------|-------------------|-------------|---------------|----------------|
@@ -314,7 +521,7 @@ includes:
 PHPStan identifiers cannot contain dashes, so the static identifiers use
 camelCase. Where a static rule has a runtime counterpart, that counterpart's
 ID is listed below — the static one fires first, the runtime one is the
-backstop for cases the static analysis can't see (e.g. environment-scoped
+backstop for cases the static analysis can't see (e.g., environment-scoped
 visibility).
 
 | Static identifier | Catches | Runtime counterpart |
@@ -330,9 +537,12 @@ visibility).
 | `openapi.response.duplicateStatus` | Two `#[Response]` attributes with the same status on one operation. | `response.duplicate-status` |
 | `openapi.responseHeader.duplicate` | Two `#[ResponseHeader]` attributes with the same name/status. | — |
 | `openapi.response.refAndSchema` | `#[Response]` sets both `ref` and `schema` (schema wins; `ref` is silently dropped). | — |
+| `openapi.response.contentlessStatusHasBody` | `#[Response]` sets `ref` or `schema` on a status that forbids content (204, 205, 304; literal or constant statuses only). The body is left out of the document. | `response.contentless-status-has-body` |
 | `openapi.field.rangeOrdering` | Field attribute has `min* > max*` for `minimum`/`maximum`, `minLength`/`maxLength`, or `minItems`/`maxItems` (literal numerics only). | — |
 | `openapi.queryParam.requiredWithDefault` | `#[QueryParam(required: true, default: …)]` — a default makes the parameter implicitly optional, contradicting `required: true`. | — |
+| `openapi.requestField.nameRequiredOnMethod` | `#[RequestField]` on a method or function omits `name:` — the name cannot be derived from a method target, so the field is silently dropped at generation time. | — |
 | `openapi.exceptionResponse.nonThrowable` | `#[ExceptionResponse]` is attached to a class that doesn't implement `Throwable` — the standard-responses extractor only consults the attribute when resolving `@throws` FQCNs, so it is silently ignored elsewhere. | — |
+| `openapi.allowedFilter.duplicate` | Two `#[AllowedFilter]` attributes with the same name on one action (QueryBuilder plugin). | `query-builder.filter-duplicate` |
 
 The extension also ships two PHPStan type aliases — `OpenApiPrimitiveType`
 and `HttpStatusCode` — used by the attribute PHPDocs so consumer PHPStan
@@ -341,16 +551,28 @@ out-of-range status codes at the call site.
 
 ## Adding a custom rule
 
-1. Implement `Radiergummi\OpenApi\Lint\Rules\Rule` and one or more
-   visitor interfaces from `Core/Lint/Rules/Visitors/`.
+1. Implement `Radiergummi\OpenApi\Contracts\Lint\Rule` and one or more
+   visitor interfaces from `Radiergummi\OpenApi\Lint\Visitors\`.
 2. Add the class to `config/openapi.lint.rules`, or register it from a plugin
    via `$registry->addRule(YourRule::class)`. See
    [Plugin authoring](plugin-authoring.md).
 
 ## Rule catalog
 
-Built-in rule IDs. Run `openapi:lint --list` for the live catalog including
-plugin-registered rules.
+Every rule ID, including the rules registered by bundled plugins (Core,
+SpatieData, ApiResources, Fractal, QueryBuilder, SwaggerPhp). `openapi:lint
+--list` is the live source — a plugin's rules are only active when that plugin
+is enabled.
+
+> **`operation.response-type-abstract` and the `->toResource()` caveat.** This rule
+> fires when an action's primary response derives from an abstract or framework
+> API-Resource base (`JsonResource` and friends) rather than a concrete subclass, so
+> the generated schema is empty. The fix is to narrow the return type to the concrete
+> resource. That is not always possible: Laravel types
+> `Model::toResource(): JsonResource`, so an action returning `$model->toResource()`
+> cannot narrow its declared return type without PHPStan errors. The library resolves
+> those cases itself by reading the receiver, so they should not surface here; where one
+> does, treat the finding as informational rather than a required narrowing.
 
 <!-- BEGIN: lint-rule-catalog -->
 | Rule ID | Level | Description |
@@ -373,6 +595,7 @@ plugin-registered rules.
 | `response.duplicate-status` | 0 | Two responses on the same operation share the same status code. |
 | `response.ref-unresolvable` | 0 | #[Response(ref:)] points to a class no registered schema resolver can resolve; the response is emitted without a body schema. |
 | `schema.enum-type-mismatch` | 0 | Schema enum contains values that don't match the declared type. |
+| `schema.keyword-array-empty` | 0 | A schema declares type, oneOf, anyOf or allOf as an empty array, which is not valid JSON Schema. |
 | `schema.required-without-property` | 0 | required names a field not in properties. |
 | `security.scheme-undefined` | 0 | Operation references a security scheme not declared at the document level. |
 | `server.invalid-url` | 0 | A servers[].url is malformed. |
@@ -381,12 +604,17 @@ plugin-registered rules.
 | `spec.route-orphaned` | 0 | A route's #[Spec] list resolves to no defined specs. |
 | `spec.unknown-reference` | 0 | #[Spec] references a spec not declared in config. |
 | `webhook.name-duplicate` | 0 | Two webhooks share the same name. |
+| `component.schema-name-collision` | 1 | A hand-authored @OA\Schema collides with a convention-derived component of the same name; the authored definition was dropped and that name resolves to the convention schema. (SwaggerPhp plugin.) |
 | `externaldocs.invalid-url` | 1 | externalDocs.url is not a valid URL. |
 | `field.attribute-wrong-scope` | 1 | #[RequestField] on a URI parameter, or #[PathParam] on a Data-class property. |
 | `field.conflicting-type` | 1 | Field declares conflicting type and format values. |
+| `fractal.duplicate-key` | 1 | A transformer declares the same output key in more than one #[TransformerField]/#[TransformerInclude]. (Fractal plugin.) |
+| `fractal.fields-undeclared` | 1 | A transformer bound via #[FractalResponse] declares no #[TransformerField] attributes. (Fractal plugin.) |
+| `fractal.transformer-class-missing` | 1 | A #[FractalResponse] names a transformer class that does not exist. (Fractal plugin.) |
 | `header.invalid-name` | 1 | Header name contains invalid characters. |
 | `link.invalid-operation` | 1 | Link references an operationId that doesn't exist in the document. |
-| `multipart.file-without-multipart` | 1 | Data class has a file property but the request body isn't multipart/form-data—produces an incorrect spec. |
+| `multipart.file-without-multipart` | 1 | Data class carries a file property but a #[RequestBody] override forces a non-multipart body — the spec contradicts the code. |
+| `operation.action-method-missing` | 1 | Route action resolves to a controller method that does not exist; the operation is documented but would fault at runtime. |
 | `operation.id-invalid-chars` | 1 | operationId is not a codegen-safe identifier. |
 | `operation.id-missing` | 1 | Operation has no operationId. |
 | `operation.security-missing` | 1 | Route enforces auth middleware but the operation declares no security, implying the endpoint is public. |
@@ -396,12 +624,16 @@ plugin-registered rules.
 | `publicendpoint.contradicts-middleware` | 1 | #[PublicEndpoint] is present but the route has auth/scope middleware. |
 | `request-body.no-content` | 1 | A requestBody object has no media-type entries. |
 | `request-body.on-get-or-delete` | 1 | GET or DELETE operation has a request body. |
-| `resource.fields-undeclared` | 1 | An API Resource used as a response declares no #[ResourceField] attributes. Skipped when the resolved resource class is the abstract `Illuminate\Http\Resources\Json\JsonResource` base or any abstract subclass — anonymous `Model::toResource()` returns are passed silently, with `resource.response-ambiguous` handling the "no concrete resource class" signal. |
-| `resource.response-ambiguous` | 1 | A resource collection response has no #[ResponseResource] naming its item class. |
+| `request-body.schema-degraded` | 1 | A FormRequest threw during introspection; its request body schema is a placeholder and does not reflect the real validation rules. |
+| `resource.fields-undeclared` | 1 | An API Resource used as a response declares no #[ResourceField] attributes — and the generator cannot infer its shape either (no readable single-`return [...]` `toArray()` literal yielding fields, no wrapped `@mixin`/`@extends` model to fall back to), so the response schema is genuinely empty. Skipped when the resolved resource class is the abstract `Illuminate\Http\Resources\Json\JsonResource` base or any abstract subclass — that case is handled by `resource.response-empty` instead, and the collection "no concrete resource class" signal by `resource.response-ambiguous`. |
+| `resource.response-ambiguous` | 1 | A resource collection response names no item class — neither a #[ResponseResource] attribute, nor the collection's `#[Collects]`/`$collects` declaration, nor the return expression resolves one. |
+| `resource.response-empty` | 1 | A resource response resolves to the base `Illuminate\Http\Resources\Json\JsonResource` or an abstract subclass with no inferable shape (no readable `toArray()` literal, no wrapped model), so it ships an empty `{data: {}}` envelope. The base/abstract complement of `resource.fields-undeclared` (concrete-but-empty) and `resource.response-ambiguous` (collection with no item class). |
+| `response.contentless-status-has-body` | 1 | A response declares a body on a status that forbids content (204/205/304). An authored #[Response] is emitted without it. |
 | `response.no-error` | 1 | Operation has no error responses (4xx/5xx). |
 | `schema.allof-type-conflict` | 1 | allOf members declare conflicting type values. |
 | `schema.enum-empty` | 1 | A schema declares an empty enum (enum: []) and is unsatisfiable. |
 | `schema.nullable-via-deprecated-keyword` | 1 | Schema uses the deprecated OpenAPI 3.0 nullable: true keyword instead of a type array. |
+| `schema.raw-keyword-unsupported` | 1 | A #[RawSchema] uses a keyword swagger-php cannot serialise (if/then/else, dependentRequired/dependentSchemas, dependencies); it is silently dropped from the output. |
 | `security.invalid-scope` | 1 | Operation requires a scope not declared in securitySchemes. |
 | `streaming.no-content-type` | 1 | Streaming operation has no content-type: text/event-stream response. |
 | `throws.transitive-missing` | 1 | An action's handler declares @throws exceptions not redeclared on the controller method. |
@@ -409,19 +641,23 @@ plugin-registered rules.
 | `visibility.hide-expose-conflict` | 1 | Route carries overlapping #[Hide] and #[Expose] in the current environment. |
 | `enum.values-undocumented` | 2 | Enum field has no description explaining the allowed values. |
 | `field.description-missing` | 2 | Schema property has no description. |
+| `fractal.include-transformer-missing` | 2 | A #[TransformerInclude] is declared without a transformer class. (Fractal plugin.) |
+| `fractal.response-unbound` | 2 | A method injects a Fractal Manager but declares no #[FractalResponse]. (Fractal plugin.) |
 | `header.description-missing` | 2 | Response header has no description. |
 | `info.description-missing` | 2 | The document info.description is empty. |
 | `operation.description-missing` | 2 | Operation has no description (beyond the summary). |
+| `operation.response-type-abstract` | 2 | The primary response refs an abstract or framework resource base (e.g. JsonResource); narrow the return type to the concrete resource subclass to get a schema. |
 | `parameter.description-missing` | 2 | Parameter has no description. |
+| `query-builder.params-undeclared` | 2 | A method injects a QueryBuilder but declares no allowed filter/sort/include attributes. (QueryBuilder plugin.) |
 | `request-body.description-missing` | 2 | requestBody has no description. |
 | `request.discriminator-malformed` | 2 | `#[RequestBody(discriminator:)]` is configured incorrectly — a `#[RequestVariant]` has neither/both of `schema`/`fields`, a duplicate value, an unresolvable class-string, or a colliding sanitised key. |
 | `request.empty` | 2 | POST/PUT/PATCH action has no resolvable request-body schema. Add a Data class or FormRequest. |
-| `request-body.schema-degraded` | 1 | A FormRequest threw during introspection; its request body schema is a placeholder and does not reflect the real validation rules. |
 | `errors.resolver-failed` | 2 | A registered `ErrorResponseResolver` threw while building an error response; the extractor caught the throw and the chain continued, but the offending resolver should be fixed. |
 | `resource.field-type-missing` | 2 | A #[ResourceField] is declared without a resolvable type. |
-| `response.no-success` | 2 | Operation has no 2xx response. |
+| `response.no-success` | 2 | Operation documents only failure: no 2xx response, and no redirect or default response documenting the outcome another way. |
 | `response.success-empty-body` | 2 | A 2xx response (other than 204/205/304) declares no body schema. Likely a void-return controller. |
 | `response.redirect-without-location` | 2 | 3xx response has no Location header. |
+| `rule.invalid-enum-value` | 2 | A SelfDocumentingRule returned a non-scalar enum value; the entry was dropped. (Core plugin.) |
 | `rule.unknown` | 2 | A Laravel validation Rule object cannot be mapped to a JSON Schema constraint and was dropped. |
 | `schema.description-missing` | 2 | Named component schema has no description. |
 | `summary.missing` | 2 | Operation has no summary. |
@@ -443,11 +679,15 @@ plugin-registered rules.
 | `operation.return-type-missing` | 3 | Action has no typed return value or response attribute, so no response schema can be inferred. |
 | `operation.summary-equals-description` | 3 | Operation summary and description are identical (redundant). |
 | `overrides.unknown-field` | 3 | An `openapi.overrides` block sets a field outside the allowlist (operationId, summary, description, tags, deprecated, x-*). |
-| `overrides.unused` | 3 | An `openapi.overrides` key matches no route name and no route URI. |
+| `overrides.unused` | 3 | An `openapi.overrides` key matches no route name, path URI, or webhook name. |
 | `parameter.name-naming-inconsistent` | 3 | Parameter name doesn't follow the configured `path_parameter_case` (path parameters) or `query_parameter_case` (query parameters) convention. |
 | `path.segment-naming-inconsistent` | 3 | URL path segment doesn't follow the configured path_segment_case convention. |
 | `path.trailing-slash-inconsistent` | 3 | Trailing-slash usage is inconsistent across paths. |
+| `query-builder.filter-duplicate` | 3 | Two or more #[AllowedFilter] attributes on the same action share the same name — only the last is emitted. (QueryBuilder plugin.) |
+| `query-builder.filter-type-missing` | 3 | An #[AllowedFilter] is declared without an explicit value type. (QueryBuilder plugin.) |
 | `response.status-unconventional` | 3 | Response uses a status code that is unusual for the HTTP method. |
+| `schema.class-attribute-conflicts-with-field-attributes` | 3 | A class carries a class-level #[RawSchema] together with field attributes (#[RequestField]/#[ResponseField]/#[ResourceField]); the raw schema replaces the inferred body wholesale, so the field attributes have no effect. |
+| `schema.composite-fields-uninspected` | 3 | Schema is a oneOf/anyOf of multiple alternatives whose fields are not inspected by field-level rules (property, component schema, response body, or request body). |
 | `scope.overly-broad` | 3 | Operation requires a scope that is broader than the resource warrants. |
 | `spec.config-orphaned` | 3 | A configured spec has zero assigned routes after evaluation. |
 | `tag.duplicate` | 3 | The same #[Tag] is applied more than once to a controller method (redundant; tags are deduplicated in the output). |
@@ -457,6 +697,11 @@ plugin-registered rules.
 | `deprecated.no-sunset-date` | 4 | Deprecated operation has no x-sunset date. |
 | `info.metadata-incomplete` | 4 | The document info is missing contact and/or license. |
 | `migration.oa-redundant-with-inference` | 4 | A hand-authored #[OA\Schema] / @OA\Schema annotation the generator already reproduces via inference. (SwaggerPhp plugin; a `migration.*` rule — see Migration rules.) |
+| `migration.oa-redundant-operation-with-inference` | 4 | A hand-authored @OA / #[OA\*] operation annotation the generator already reproduces via inference. (SwaggerPhp plugin; a `migration.*` rule — see Migration rules.) |
+| `migration.oa-redundant-component-with-inference` | 4 | A hand-authored reusable @OA\Response / @OA\Parameter component definition the generator already reproduces inline via inference. (SwaggerPhp plugin; a `migration.*` rule — see Migration rules.) |
+| `migration.oa-redundant-property-with-inference` | 4 | A hand-authored member OA\Property on a Spatie Data class the generator already infers. (SwaggerPhp plugin; a `migration.*` rule — removes just the redundant member, see Migration rules.) |
+| `migration.document-annotation-in-config` | 4 | A document-level @OA\Info / Server / SecurityScheme / root Tag annotation whose metadata belongs in config/openapi.php. (SwaggerPhp plugin; a `migration.*` rule — reports + scaffolds a config snippet, no auto-fix — see Migration rules.) |
+| `migration.oa-replaceable-by-attribute` | 4 | A hand-authored OA\Property / query OA\Parameter an authoring attribute expresses more concisely. (SwaggerPhp plugin; a `migration.*` rule — rewrites it as #[ResponseField] / #[QueryParam] — see Migration rules.) |
 | `parameter.example-missing` | 4 | Parameter has no example. |
 | `request-body.example-missing` | 4 | requestBody has no example. |
 | `response.example-missing` | 4 | Response media type has no example. |

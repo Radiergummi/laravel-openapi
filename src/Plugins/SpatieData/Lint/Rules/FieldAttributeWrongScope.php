@@ -8,6 +8,7 @@ use Override;
 use Radiergummi\OpenApi\Attributes\PathParam;
 use Radiergummi\OpenApi\Attributes\RequestField;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -23,21 +24,20 @@ use Spatie\LaravelData\Data;
 use function sprintf;
 
 /**
- * Flags a scoped field attribute placed where its scope does not apply: #[RequestField] on a
- * controller route parameter, or #[PathParam] on a Data-class request-body property.
+ * Flags a scoped field attribute in the wrong context: `#[RequestField]` on a controller route
+ * parameter, or `#[PathParam]` on a Data-class request-body property.
  *
- * Detection is limited to operation method parameters, where the scope is unambiguous.
- * Property-level placement on a Data class that backs a response is intentionally not checked —
- * a Data class may serve either direction.
- *
- * Data classes injected through Domain Actions (the standard write-endpoint pattern) are also
- * checked by using {@see PayloadParameterScanner}, which descends into Action constructor
- * parameters the same way the request-schema resolver does.
+ * Detection is limited to operation method parameters (unambiguous scope). Data classes injected
+ * via Domain Actions are reached through {@see PayloadParameterScanner}.
  */
-final readonly class FieldAttributeWrongScope implements Rule, OperationRuleVisitor
+final class FieldAttributeWrongScope implements Rule, OperationRuleVisitor
 {
+    public string $id = 'field.attribute-wrong-scope';
+    public Severity $severity = Severity::Degraded;
+    public string $description = '#[RequestField] on a URI parameter, or #[PathParam] on a Data-class property.';
+
     public function __construct(
-        private PayloadParameterScanner $scanner,
+        private readonly PayloadParameterScanner $scanner,
     ) {}
 
     /**
@@ -58,15 +58,12 @@ final readonly class FieldAttributeWrongScope implements Rule, OperationRuleVisi
             return [];
         }
 
-        // Use PayloadParameterScanner so Action-indirected Data classes are reached (e.g.
-        // CreateProjectAction whose constructor takes CreateProjectData).
         $dataClass = $this->scanner->candidateOfType($method, Data::class);
 
         if ($dataClass !== null) {
             yield from $this->checkDataClass(new ReflectionClass($dataClass));
         }
 
-        // Route parameters (non-Data typed params) are checked for misplaced #[RequestField].
         foreach ($method->getParameters() as $param) {
             $type = $param->getType();
 
@@ -93,8 +90,8 @@ final readonly class FieldAttributeWrongScope implements Rule, OperationRuleVisi
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     '#[PathParam] on %s::$%s applies to URI parameters, not request-body fields',
                     $property->getDeclaringClass()->getName(),
@@ -105,17 +102,7 @@ final readonly class FieldAttributeWrongScope implements Rule, OperationRuleVisi
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'field.attribute-wrong-scope';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
     /** @return iterable<Finding> */
     private function checkRouteParameter(ReflectionParameter $param, OperationNode $operation): iterable
@@ -125,8 +112,8 @@ final readonly class FieldAttributeWrongScope implements Rule, OperationRuleVisi
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 '#[RequestField] on URI parameter $%s of %s %s applies to request-body fields, not URI parameters',
                 $param->getName(),
@@ -137,9 +124,4 @@ final readonly class FieldAttributeWrongScope implements Rule, OperationRuleVisi
         );
     }
 
-    #[Override]
-    public function description(): string
-    {
-        return '#[RequestField] on a URI parameter, or #[PathParam] on a Data-class property.';
-    }
 }

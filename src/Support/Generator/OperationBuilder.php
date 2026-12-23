@@ -5,57 +5,86 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Support\Generator;
 
 use Deprecated as NativeDeprecated;
-use InvalidArgumentException;
 use OpenApi\Annotations as OA;
-use Radiergummi\OpenApi\Attributes\BaseExample as BaseExampleAttribute;
 use Radiergummi\OpenApi\Attributes\Deprecated as DeprecatedAttribute;
 use Radiergummi\OpenApi\Attributes\Description as DescriptionAttribute;
-use Radiergummi\OpenApi\Attributes\Example as ExampleAttribute;
 use Radiergummi\OpenApi\Attributes\ExternalDocs as ExternalDocsAttribute;
-use Radiergummi\OpenApi\Attributes\Header as HeaderAttribute;
-use Radiergummi\OpenApi\Attributes\Link as LinkAttribute;
 use Radiergummi\OpenApi\Attributes\Operation as OperationAttribute;
 use Radiergummi\OpenApi\Attributes\PublicEndpoint;
+use Radiergummi\OpenApi\Attributes\QueryParam;
 use Radiergummi\OpenApi\Attributes\RequestBody as RequestBodyAttribute;
 use Radiergummi\OpenApi\Attributes\Response as ResponseAttribute;
-use Radiergummi\OpenApi\Attributes\ResponseExample as ResponseExampleAttribute;
-use Radiergummi\OpenApi\Attributes\ResponseHeader as ResponseHeaderAttribute;
+use Radiergummi\OpenApi\Attributes\ResponseResource as ResponseResourceAttribute;
 use Radiergummi\OpenApi\Attributes\Security as SecurityAttribute;
 use Radiergummi\OpenApi\Attributes\Summary as SummaryAttribute;
 use Radiergummi\OpenApi\Attributes\Tag as TagAttribute;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
+use Radiergummi\OpenApi\Contracts\Registry\ExplicitStatusSource;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConvention;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConventionResolver;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Contracts\Registry\QueryParameterResolver;
 use Radiergummi\OpenApi\Contracts\Registry\RefSchemaResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
+use Radiergummi\OpenApi\Lint\Finding;
+use Radiergummi\OpenApi\Lint\FindingLocation;
+use Radiergummi\OpenApi\Lint\FindingsCollector;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Attributes\QueryParamReader;
 use Radiergummi\OpenApi\Support\Extraction\RequestBodyExtractor;
 use Radiergummi\OpenApi\Support\Extraction\SecurityExtractor;
 use Radiergummi\OpenApi\Support\Extraction\UriParametersExtractor;
+use Radiergummi\OpenApi\Support\Generator\Appliers\ExampleApplier;
+use Radiergummi\OpenApi\Support\Generator\Appliers\LinkApplier;
+use Radiergummi\OpenApi\Support\Generator\Appliers\RequestParameterApplier;
+use Radiergummi\OpenApi\Support\Generator\Appliers\ResponseHeaderApplier;
+use Radiergummi\OpenApi\Support\Http\HttpStatus;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
+use Radiergummi\OpenApi\Support\Provenance\FieldCandidate;
+use Radiergummi\OpenApi\Support\Provenance\FieldProvenance;
+use Radiergummi\OpenApi\Support\Provenance\ResolvedConvention;
+use Radiergummi\OpenApi\Support\Provenance\ResolvedField;
 use Radiergummi\OpenApi\Support\Registry\ResolverFaultBoundary;
+use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
+use Radiergummi\OpenApi\Support\Routing\UriParameterDescriptor;
 use Radiergummi\OpenApi\Support\Routing\UriParameterResolver;
 use ReflectionAttribute;
 use ReflectionException;
+use ReflectionNamedType;
 use ReflectionParameter;
 use RuntimeException;
 use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 
 use function array_filter;
+use function array_keys;
 use function array_map;
 use function array_merge;
 use function array_unique;
 use function array_values;
 use function assert;
+use function class_basename;
+use function implode;
+use function in_array;
+use function is_array;
+use function is_string;
+use function Radiergummi\OpenApi\is_defined;
 
 /**
- * Builds the property array {@see OpenApiGenerator} dispatches onto OA\Get/OA\Post/etc.
- * Override precedence: auto-derived defaults → class `#[Operation]` → method `#[Operation]` →
- * `#[Tag]`s merged → `#[Response]`s appended → native `#[\Deprecated]`.
+ * Builds the property array dispatched onto OA\Get/OA\Post/etc. for one route action.
+ *
+ * @internal
  */
 final readonly class OperationBuilder
 {
+    private readonly RequestParameterApplier $requestParameterApplier;
+
+    private readonly ResponseHeaderApplier $responseHeaderApplier;
+
+    private readonly ExampleApplier $exampleApplier;
+
+    private readonly LinkApplier $linkApplier;
+
     public function __construct(
         private UriParameterResolver $uriResolver,
         private UriParametersExtractor $uriExtractor,
@@ -64,6 +93,9 @@ final readonly class OperationBuilder
         private ExampleFileLoader $fileLoader,
         private ResolverFaultBoundary $faultBoundary,
         private DocBlockParser $docBlockParser,
+        private RouteMiddlewareGatherer $middlewareGatherer,
+        private FindingsCollector $findings,
+        private QueryParamReader $queryParamReader = new QueryParamReader(),
         /**
          * @var list<RefSchemaResolver>
          */
@@ -80,7 +112,15 @@ final readonly class OperationBuilder
          * @var list<OperationConventionResolver>
          */
         private array $operationConventionResolvers = [],
-    ) {}
+    ) {
+        // The appliers own one attribute-family's OA\* construction each; this builder orchestrates
+        // them and keeps field precedence. They are stateless, so building them here (rather than
+        // autowiring) keeps the wiring local without a shared-cache concern.
+        $this->requestParameterApplier = new RequestParameterApplier();
+        $this->responseHeaderApplier = new ResponseHeaderApplier($this->middlewareGatherer);
+        $this->exampleApplier = new ExampleApplier($this->fileLoader);
+        $this->linkApplier = new LinkApplier();
+    }
 
     /** @return list<OA\SecurityScheme> */
     public function buildSecuritySchemes(): array
@@ -89,9 +129,6 @@ final readonly class OperationBuilder
     }
 
     /**
-     * `requestBody` and `operationIdOverride` are internal keys stripped by the caller before
-     * constructing the annotation, as they do not map onto OA\Operation properties.
-     *
      * @param list<string> $defaultTags Namespace-derived tag(s); merged with attribute tags.
      *
      * @throws ReflectionException
@@ -101,20 +138,13 @@ final readonly class OperationBuilder
     public function build(ActionDescriptor $action, array $defaultTags): OperationDescriptor
     {
         $pathParams = $this->uriExtractor->extract(
-            array_map(
-                fn(ReflectionParameter $parameter): array
-                    => [
-                        $this->uriResolver->resolve(
-                            $parameter,
-                            $action->constraintFor($parameter->getName()),
-                            $action->bindingFieldFor($parameter->getName()),
-                        ),
-                        $parameter,
-                    ],
-                $action->uriParameters,
-            ),
+            $this->resolveUriParameterPairs($action),
+            $action->paramDescriptions,
         );
-        $queryParams = [];
+        // Dedup by (name, in) across resolvers; later resolver wins, except names claimed by an
+        // explicit #[QueryParam] attribute, which authoring locks.
+        $explicitQueryParameterNames = $this->explicitQueryParameterNames($action);
+        $requestParamsByKey = [];
 
         foreach ($this->queryParameterResolvers as $queryResolver) {
             $resolved = $this->faultBoundary->isolate(
@@ -124,43 +154,110 @@ final readonly class OperationBuilder
             ) ?? [];
 
             foreach ($resolved as $param) {
+                $key = $param->name . "\0" . $param->in;
+
+                if (
+                    isset($requestParamsByKey[$key])
+                    && $param->in === 'query'
+                    && in_array($param->name, $explicitQueryParameterNames, true)
+                ) {
+                    continue;
+                }
+
+                $requestParamsByKey[$key] = $param;
+            }
+        }
+
+        // Split the resolver output by location: query keeps its own group, while inferred cookie
+        // and header reads are held in name-keyed maps so the attribute params can fold in last.
+        $queryParams = [];
+        $headerParamsByName = [];
+        $cookieParamsByName = [];
+
+        foreach ($requestParamsByKey as $param) {
+            if ($param->in === 'header') {
+                // Header field names are case-insensitive (RFC 9110 §5.1), so case-differing reads
+                // are the same header; the stored param keeps its original casing on the wire.
+                $headerParamsByName[strtolower($param->name)] = $param;
+            } elseif ($param->in === 'cookie') {
+                $cookieParamsByName[$param->name] = $param;
+            } else {
                 $queryParams[] = $param;
             }
         }
 
+        // Lowest-precedence query-param descriptions: fill only empties left by every resolver, so
+        // a #[QueryParam] or inline-validate() description always wins. Plugin-agnostic, so it lives
+        // here rather than in any one resolver. Resolvers carry the description on the parameter's
+        // schema, so the fallback is read and written there too.
+        foreach ($queryParams as $param) {
+            if ($param->in !== 'query' || !$param->schema instanceof OA\Schema) {
+                continue;
+            }
+
+            if (is_defined($param->schema->description) && $param->schema->description !== '') {
+                continue;
+            }
+
+            $fallback = $action->paramDescriptions[$param->name] ?? null;
+
+            if ($fallback !== null) {
+                $param->schema->description = $fallback;
+            }
+        }
+
         $security = $this->resolveSecurity($action);
-        $headerParams = $this->readHeaderAttributes($action);
+
+        // Fold the attribute header/cookie params in last, overwriting an inferred read of the same
+        // name so #[Header]/#[CookieParam] win — symmetric to the #[QueryParam] lock above.
+        foreach ($this->requestParameterApplier->headerParameters($action) as $param) {
+            // Same case-insensitive key as the inferred fold above, so an attribute overwrites a
+            // case-differing inferred read of the same header (authoring wins, its casing wins).
+            $headerParamsByName[strtolower($param->name)] = $param;
+        }
+
+        foreach ($this->requestParameterApplier->cookieParameters($action) as $param) {
+            $cookieParamsByName[$param->name] = $param;
+        }
+
+        $headerParams = array_values($headerParamsByName);
+        $cookieParams = array_values($cookieParamsByName);
         $requestBody = $this->bodyExtractor->extractFromMethod($action);
         $requestBody = $this->applyRequestBodyOverride($action, $requestBody);
-        $this->applyRequestExamples($action, $requestBody);
+        $this->exampleApplier->applyRequestExamples($action, $requestBody);
 
-        // Consult registered primary-response resolvers, first non-null wins.
-        $autoPrimaryResponse = null;
+        $autoPrimaryResult = null;
 
         foreach ($this->primaryResponseResolvers as $responseResolver) {
-            $autoPrimaryResponse = $this->faultBoundary->isolate(
+            $autoPrimaryResult = $this->faultBoundary->isolate(
                 $responseResolver::class,
                 $action,
-                fn(): ?OA\Response => $responseResolver->resolvePrimaryResponse($action),
+                fn(): ?PrimaryResponse => $responseResolver->resolvePrimaryResponse($action),
             );
 
-            if ($autoPrimaryResponse !== null) {
+            if ($autoPrimaryResult !== null) {
                 break;
             }
         }
 
-        $convention = $this->resolveConvention($action);
+        $autoPrimaryResponse = $autoPrimaryResult?->response;
+        $autoStatusIsExplicit = $autoPrimaryResult?->statusIsExplicit === true;
+        // A resolver claiming the action has no success response (a `never` return): the synthetic
+        // 200 fallback is suppressed and the primary response stays null.
+        $autoSuppressed = $autoPrimaryResult?->suppressed === true;
 
-        $operationOverride = $this->readOperationAttribute($action);
+        $resolvedConvention = $this->resolveConvention($action);
+        $convention = $resolvedConvention?->convention;
+
+        $operationOverride = $this->readAttribute($action, OperationAttribute::class);
+        assert($operationOverride === null || $operationOverride instanceof OperationAttribute);
         $additionalTags = $this->readTagAttributes($action);
         $additionalResponses = $this->readResponseAttributes($action);
         $deprecation = $this->readDeprecation($action);
         $externalDocs = $this->readExternalDocsAttribute($action);
 
-        // If a `#[Response(status: 2xx, ...)]` attribute is present, it overrides the auto-derived
-        // primary response — the attribute wins as both description and schema source. Any 2xx
-        // status is eligible; the first one in declaration order becomes the primary override.
-        // Remove it from $additionalResponses so it doesn't appear twice.
+        // First 2xx #[Response] in declaration order overrides the auto-derived primary; remove it
+        // from $additionalResponses to avoid duplication.
         $primaryOverride = null;
         $filteredAdditional = [];
 
@@ -175,27 +272,72 @@ final readonly class OperationBuilder
         }
 
         $additionalResponses = $filteredAdditional;
+
+        // Suppression is an intentional "no success response", not a missing schema, so it counts as
+        // a produced response and must not raise operation.return-type-missing.
+        $this->emitMissingResponseSchemaFinding(
+            $action,
+            responseProduced: $primaryOverride !== null || $autoPrimaryResponse !== null || $autoSuppressed,
+        );
+
+        // Nullable: an explicit 2xx #[Response] still wins over suppression; otherwise a suppressed
+        // auto-result leaves no primary response (and no synthetic 200).
         $primaryResponse = $primaryOverride
             ?? $autoPrimaryResponse
-            ?? new OA\Response(['response' => '200', 'description' => 'OK']);
+            ?? ($autoSuppressed ? null : new OA\Response(['response' => '200', 'description' => 'OK']));
 
-        // Apply the resource convention's success status, unless an explicit #[Response(2xx)]
-        // already claimed the primary response. This layers on top of whatever body a resolver
-        // produced — a `store` returning a model keeps its schema, just at 201.
-        if ($primaryOverride === null && $convention?->successStatusCode !== null) {
-            $primaryResponse = $this->applyConventionStatus($primaryResponse, $convention->successStatusCode);
+        // The whole status-resolution region reads $primaryResponse->response, so it is skipped
+        // entirely when suppressed (a `never` action has no primary response to carry a status or
+        // record its provenance); the null $statusProvenance is dropped by array_filter below.
+        $statusProvenance = null;
+
+        if ($primaryResponse !== null) {
+            // A 204 forbids a body; a content-bearing body-scanned response is stronger evidence of
+            // the real status, so it keeps its 200 + schema instead of being discarded for a bogus 204.
+            $conventionSuppressedByBody = $convention?->successStatusCode === 204
+                && $autoPrimaryResponse !== null
+                && is_array($autoPrimaryResponse->content)
+                && $autoPrimaryResponse->content !== [];
+
+            // Apply convention status unless an explicit #[Response(2xx)] or body-scanned status
+            // claimed it, or a 204 convention is yielding to a content-bearing body.
+            if (
+                $primaryOverride === null
+                && !$autoStatusIsExplicit
+                && $convention?->successStatusCode !== null
+                && !$conventionSuppressedByBody
+            ) {
+                $primaryResponse = $this->applyConventionStatus($primaryResponse, $convention->successStatusCode);
+            }
+
+            $statusProvenance = $this->statusProvenance(
+                (string) $primaryResponse->response,
+                $primaryOverride !== null,
+                $autoStatusIsExplicit ? $autoPrimaryResult?->statusSource : null,
+                $conventionSuppressedByBody,
+                $resolvedConvention,
+                $action,
+            );
         }
 
-        // Primary 2xx first, then explicit non-2xx #[Response] attributes. Inferred error
-        // responses are appended later by ErrorResponseInferenceStage, which itself skips any
-        // status already declared here.
-        $responses = [$primaryResponse, ...$additionalResponses];
-        $this->applyResponseExamples($action, $responses);
-        $this->applyResponseHeaders($action, $responses);
-        $this->applyLinkAttributes($action, $primaryResponse);
+        // Primary 2xx first; ErrorResponseInferenceStage appends errors later, skipping statuses already declared.
+        // A suppressed primary contributes the catch-all `default` instead: an operation must document
+        // at least one response, and `default` is the honest encoding of an action that never succeeds.
+        $responses = $primaryResponse !== null
+            ? [$primaryResponse, ...$additionalResponses]
+            : [$this->suppressedResponse(), ...$additionalResponses];
+        $this->exampleApplier->applyResponseExamples($action, $responses);
+        $this->responseHeaderApplier->applyAuthored($action, $responses);
 
-        $summary = $this->resolveSummary($action, $convention);
-        $description = $this->resolveDescription($action);
+        // The remaining appliers key off the primary response; nothing to apply when suppressed.
+        if ($primaryResponse !== null) {
+            $this->exampleApplier->applyResponseExampleFiles($action, $responses, $primaryResponse);
+            $this->responseHeaderApplier->applyConventional($action, $responses, $primaryResponse);
+            $this->linkApplier->apply($action, $primaryResponse);
+        }
+
+        [$summary, $summaryProvenance] = $this->resolveSummary($action, $resolvedConvention);
+        [$description, $descriptionProvenance] = $this->resolveDescription($action);
 
         if ($operationOverride !== null) {
             $baseTags = match (true) {
@@ -219,33 +361,184 @@ final readonly class OperationBuilder
                 : '**Deprecated:** ' . $deprecation;
         }
 
+        $tags = $this->mergeTags($baseTags, $additionalTags);
+        $operationId = $operationOverride?->operationId;
+
+        $provenance = array_values(array_filter([
+            $summaryProvenance,
+            $descriptionProvenance,
+            $statusProvenance,
+            $this->tagProvenance($tags, $operationOverride, $additionalTags),
+            $this->deprecatedProvenance($action, $deprecation),
+            $this->operationIdProvenance($operationId),
+            $this->externalDocsProvenance($externalDocs),
+            $this->securityProvenance($action, $security),
+        ]));
+
         return new OperationDescriptor(
             summary: $summary ?: null,
             description: $description ?: null,
-            tags: $this->mergeTags($baseTags, $additionalTags),
-            parameters: [...$pathParams, ...$queryParams, ...$headerParams],
+            tags: $tags,
+            parameters: [...$pathParams, ...$queryParams, ...$headerParams, ...$cookieParams],
             security: $security,
             responses: $responses,
             requestBody: $requestBody,
             deprecated: $deprecation !== null,
-            operationId: $operationOverride?->operationId,
+            operationId: $operationId,
             externalDocs: $externalDocs,
+            provenance: $provenance,
         );
     }
 
     /**
-     * Resolves security requirements for an operation.
+     * The catch-all response documenting an action whose primary response was suppressed.
      *
-     * Precedence (first match wins):
-     * 1. {@see PublicEndpoint} on method or class → `[]` (truly public)
-     * 2. {@see SecurityAttribute} on method or class → each instance contributes one
-     *    OR-alternative to the operation's `security` list. Method-level attributes win
-     *    over class-level ones on the same target; if the method has any `#[Security]`
-     *    the class-level instances are ignored.
-     * 3. Middleware-derived security via {@see SecurityExtractor}.
+     * Declaring `default` states that the outcome space is deliberate rather than underspecified,
+     * which is why `response.no-success` stays silent on such an operation.
+     */
+    private function suppressedResponse(): OA\Response
+    {
+        return new OA\Response([
+            'response' => 'default',
+            'description' => 'The action never returns a successful response.',
+        ]);
+    }
+
+    /**
+     * Reports an action that yields no response schema: no resolver produced a response, no
+     * `#[Response]`/`#[ResponseResource]` is present, and the return type is absent or one of
+     * `mixed`/`void`/`never`. Emitted here, where the response-resolution result is known, rather
+     * than re-derived by a lint rule (`operation.return-type-missing`).
+     */
+    private function emitMissingResponseSchemaFinding(ActionDescriptor $action, bool $responseProduced): void
+    {
+        // A produced response, an intended webhook, a response attribute, or a usable return type
+        // each means a schema could be inferred (or the operation is not response-schema-bearing).
+        if ($responseProduced || OverrideMatcher::webhookKeyFor($action) !== null) {
+            return;
+        }
+
+        if ($this->hasResponseAttribute($action) || $this->hasUsableReturnType($action)) {
+            return;
+        }
+
+        $controllerName = $action->controller?->getName();
+
+        $this->findings->emit(new Finding(
+            ruleId: 'operation.return-type-missing',
+            severity: Severity::Inconsistent,
+            message: sprintf(
+                '%s::%s() %s, so no response schema can be inferred',
+                $action->controller?->getShortName() ?? '(unknown)',
+                $action->method?->getName() ?? '(unknown)',
+                $this->missingReturnReason($action),
+            ),
+            location: FindingLocation::fromDescriptor($action),
+            fixHint: 'Add a return type to the action, or annotate it with #[Response] / #[ResponseResource].',
+            context: $controllerName !== null ? [Finding::CONTEXT_SOURCE_CLASS => $controllerName] : [],
+        ));
+    }
+
+    private function hasResponseAttribute(ActionDescriptor $descriptor): bool
+    {
+        return $descriptor->attributeInstances(ResponseAttribute::class) !== []
+            || $descriptor->attributeInstances(ResponseResourceAttribute::class) !== [];
+    }
+
+    /**
+     * A return type is "usable" when declared and not `mixed`, `void`, or `never`.
+     */
+    private function hasUsableReturnType(ActionDescriptor $descriptor): bool
+    {
+        $returnType = $descriptor->actionReflector?->getReturnType();
+
+        if ($returnType === null) {
+            return false;
+        }
+
+        // Union/intersection types are still a declared shape.
+        if (!$returnType instanceof ReflectionNamedType) {
+            return true;
+        }
+
+        return !in_array($returnType->getName(), ['mixed', 'void', 'never'], true);
+    }
+
+    /**
+     * Distinguishes an absent return type from an unusable one for the finding's reason.
+     */
+    private function missingReturnReason(ActionDescriptor $descriptor): string
+    {
+        $returnType = $descriptor->actionReflector?->getReturnType();
+
+        if ($returnType instanceof ReflectionNamedType
+            && in_array($returnType->getName(), ['mixed', 'void', 'never'], true)) {
+            return "declares a `{$returnType->getName()}` return type";
+        }
+
+        return 'has no return type or response attribute';
+    }
+
+    /**
+     * Builds the descriptor/reflection pairs for the extractor: signature-derived parameters first,
+     * then any URI placeholder absent from the signature (invokable controllers, `Request`-only
+     * actions, the parent of a scoped/nested binding) synthesized as a string path parameter.
      *
-     * Returns `null` when the route is authed but no scheme is derivable, so the operation omits
-     * `security` rather than emitting `[]` (which would mislabel it as public).
+     * @return list<array{UriParameterDescriptor, ?ReflectionParameter}>
+     *
+     * @throws UnsupportedException
+     */
+    private function resolveUriParameterPairs(ActionDescriptor $action): array
+    {
+        $pairs = [];
+        $declaredNames = [];
+
+        foreach ($action->uriParameters as $parameter) {
+            $name = $parameter->getName();
+            $declaredNames[$name] = true;
+            $pairs[] = [
+                $this->uriResolver->resolve(
+                    $parameter,
+                    $action->constraintFor($name),
+                    $action->bindingFieldFor($name),
+                ),
+                $parameter,
+            ];
+        }
+
+        foreach ($action->uriPlaceholders() as [$name, $optional]) {
+            if (isset($declaredNames[$name])) {
+                continue;
+            }
+
+            $declaredNames[$name] = true;
+            $pairs[] = [
+                $this->uriResolver->resolveUnsignatured(
+                    $name,
+                    $action->constraintFor($name),
+                    $action->bindingFieldFor($name),
+                    $optional,
+                ),
+                null,
+            ];
+        }
+
+        return $pairs;
+    }
+
+    /** @return list<string> */
+    private function explicitQueryParameterNames(ActionDescriptor $action): array
+    {
+        return array_map(
+            static fn(QueryParam $parameter): string => $parameter->name,
+            $this->queryParamReader->read($action->controller, $action->actionReflector),
+        );
+    }
+
+    /**
+     * Precedence: `#[PublicEndpoint]` → `#[Security]` (method shadows class) → middleware-derived.
+     * Returns `null` when authed but no scheme is derivable; omitting `security` is different from
+     * `[]`, which would mislabel the operation as public.
      *
      * @return null|list<array<string, list<string>>>
      */
@@ -285,31 +578,7 @@ final readonly class OperationBuilder
     }
 
     /**
-     * Method-level entries win on name collision; declaration order is otherwise preserved.
-     *
-     * @return list<OA\Parameter>
-     */
-    private function readHeaderAttributes(ActionDescriptor $descriptor): array
-    {
-        /** @var array<string, HeaderAttribute> $byName */
-        $byName = [];
-
-        foreach (
-            [
-                ...$descriptor->controllerAttributes(HeaderAttribute::class),
-                ...$descriptor->actionAttributes(HeaderAttribute::class),
-            ] as $attribute
-        ) {
-            $instance = $attribute->newInstance();
-            $byName[$instance->name] = $instance;
-        }
-
-        return array_values(array_map($this->buildHeaderParameter(...), $byName));
-    }
-
-    /**
-     * When no auto-derived body exists, builds a minimal one from the override so endpoints without
-     * a Data class can still be documented.
+     * When no auto-derived body exists, builds a minimal one from the override.
      */
     private function applyRequestBodyOverride(
         ActionDescriptor $descriptor,
@@ -321,14 +590,22 @@ final readonly class OperationBuilder
             return $auto;
         }
 
+        $mediaTypes = $this->declaredMediaTypes($override->mediaTypes);
+
         if ($auto === null) {
+            // No resolved schema exists, so build a fresh object-fallback schema per entry:
+            // swagger-php can set parent back-references during serialization, so one instance
+            // must not be shared across media types.
+            $content = $mediaTypes !== null
+                ? array_map(
+                    fn(MediaType $type): OA\MediaType => $type->schema(new OA\Schema(['type' => 'object'])),
+                    $mediaTypes,
+                )
+                : [($override->mediaType ?? MediaType::Json)->schema(new OA\Schema(['type' => 'object']))];
+
             $body = new OA\RequestBody([
                 'required' => $override->required ?? true,
-                'content' => [
-                    ($override->mediaType ?? MediaType::Json)->schema(
-                        new OA\Schema(['type' => 'object']),
-                    ),
-                ],
+                'content' => $content,
             ]);
 
             if ($override->description !== null) {
@@ -346,7 +623,19 @@ final readonly class OperationBuilder
             $auto->required = $override->required;
         }
 
-        if ($override->mediaType !== null && is_array($auto->content)) {
+        if ($mediaTypes !== null && is_array($auto->content)) {
+            $resolved = $auto->content[0] ?? null;
+
+            // Fan out the already-resolved auto-body schema across every declared type, sharing
+            // the single resolved schema reference (e.g. a $ref wrapper) across entries.
+            if ($resolved instanceof OA\MediaType && $resolved->schema instanceof OA\Schema) {
+                $schema = $resolved->schema;
+                $auto->content = array_map(
+                    fn(MediaType $type): OA\MediaType => $type->schema($schema),
+                    $mediaTypes,
+                );
+            }
+        } elseif ($override->mediaType !== null && is_array($auto->content)) {
             foreach ($auto->content as $media) {
                 if ($media instanceof OA\MediaType) {
                     $media->mediaType = $override->mediaType->value;
@@ -355,6 +644,40 @@ final readonly class OperationBuilder
         }
 
         return $auto;
+    }
+
+    /**
+     * Normalises a declared `mediaTypes` list, treating null and empty as "not declared".
+     *
+     * @param null|list<MediaType> $mediaTypes
+     *
+     * @return null|non-empty-list<MediaType>
+     */
+    private function declaredMediaTypes(?array $mediaTypes): ?array
+    {
+        return $mediaTypes === null || $mediaTypes === [] ? null : $mediaTypes;
+    }
+
+    /**
+     * Builds the content entries for a resolved schema, one per declared media type or a single
+     * entry under the default when none are declared.
+     *
+     * @param null|list<MediaType> $mediaTypes
+     *
+     * @return non-empty-list<OA\MediaType>
+     */
+    private function contentEntriesFor(OA\Schema $schema, ?array $mediaTypes, MediaType $default): array
+    {
+        $declared = $this->declaredMediaTypes($mediaTypes);
+
+        if ($declared === null) {
+            return [$default->schema($schema)];
+        }
+
+        return array_map(
+            fn(MediaType $type): OA\MediaType => $type->schema($schema),
+            $declared,
+        );
     }
 
     /**
@@ -369,92 +692,22 @@ final readonly class OperationBuilder
         return $source?->newInstance();
     }
 
-    /**
-     * No-op when the method carries no {@see ExampleAttribute}s, when there is no request body,
-     * or when the body has no content schema.
-     *
-     * @throws RuntimeException
-     */
-    private function applyRequestExamples(ActionDescriptor $descriptor, ?OA\RequestBody $body): void
+    private function resolveConvention(ActionDescriptor $descriptor): ?ResolvedConvention
     {
-        if ($body === null) {
-            return;
-        }
+        foreach ($this->operationConventionResolvers as $conventionResolver) {
+            $convention = $this->faultBoundary->isolate(
+                $conventionResolver::class,
+                $descriptor,
+                fn(): ?OperationConvention => $conventionResolver->resolve($descriptor),
+            );
 
-        $content = $body->content;
-
-        if (!is_array($content) || $content === []) {
-            return;
-        }
-
-        $instances = [];
-
-        foreach ($descriptor->actionAttributes(ExampleAttribute::class) as $attribute) {
-            try {
-                $instances[] = $attribute->newInstance();
-            } catch (InvalidArgumentException) {
-                // Malformed #[Example] attribute — skip and continue generating
+            if ($convention !== null) {
+                // Capture which resolver decided, so provenance names it rather than a literal.
+                return new ResolvedConvention($convention, $conventionResolver::class);
             }
         }
 
-        if ($instances === []) {
-            return;
-        }
-
-        $examples = $this->collectExamples($instances);
-
-        foreach ($content as $media) {
-            if ($media instanceof OA\MediaType) {
-                $media->examples = $examples;
-            }
-        }
-    }
-
-    /**
-     * @param list<BaseExampleAttribute> $instances
-     *
-     * @return list<OA\Examples>
-     *
-     * @throws RuntimeException
-     */
-    private function collectExamples(array $instances): array
-    {
-        $out = [];
-
-        foreach ($instances as $instance) {
-            // Resolve file-based examples at generation time; inline value is used as-is.
-            $value = $instance->file !== null
-                ? $this->fileLoader->load($instance->file)
-                : $instance->value;
-
-            $properties = [
-                'example' => $instance->name,
-                // swagger-php's @OA\Examples requires `summary`. Fall back to the example name so
-                // users aren't forced to repeat themselves.
-                'summary' => $instance->summary ?? $instance->name,
-                'value' => $value,
-            ];
-
-            if ($instance->description !== null) {
-                $properties['description'] = $instance->description;
-            }
-
-            $out[] = new OA\Examples($properties);
-        }
-
-        return $out;
-    }
-
-    private function readOperationAttribute(ActionDescriptor $descriptor): ?OperationAttribute
-    {
-        $source = $descriptor->actionAttributes(OperationAttribute::class)[0]
-            ?? $descriptor->controllerAttributes(OperationAttribute::class)[0]
-            ?? null;
-
-        $instance = $source?->newInstance();
-        assert($instance === null || $instance instanceof OperationAttribute);
-
-        return $instance;
+        return null;
     }
 
     /** @return list<string> */
@@ -475,7 +728,7 @@ final readonly class OperationBuilder
     }
 
     /**
-     * Class-level {@see ResponseAttribute}s are not supported — responses are per-operation.
+     * Class-level `#[Response]` attributes are not supported; responses are per-operation.
      *
      * @return list<OA\Response>
      */
@@ -498,84 +751,37 @@ final readonly class OperationBuilder
             'description' => $attribute->description,
         ];
 
+        // An authored body cannot ride on a status that forbids content. It is left out rather
+        // than emitted, and the `response.contentless-status-has-body` lint rule reports it.
+        if (HttpStatus::forbidsContent($attribute->status)) {
+            return new OA\Response($props);
+        }
+
         $mediaType = $attribute->mediaType ?? MediaType::Json;
 
         // Inline schema wins over $ref when both are supplied.
         if ($attribute->schema !== null) {
-            $props['content'] = [
-                $mediaType->schema($this->schemaFromArrayLiteral($attribute->schema)),
-            ];
+            $props['content'] = $this->contentEntriesFor(
+                SchemaFromArrayDefinition::build($attribute->schema),
+                $attribute->mediaTypes,
+                $mediaType,
+            );
         } else {
             $schemaRef = $this->resolveRefSchema($attribute->ref, $descriptor);
 
             if ($schemaRef !== null) {
-                $props['content'] = [
-                    $mediaType->schema(new OA\Schema(['ref' => $schemaRef])),
-                ];
+                $props['content'] = $this->contentEntriesFor(
+                    new OA\Schema(['ref' => $schemaRef]),
+                    $attribute->mediaTypes,
+                    $mediaType,
+                );
             }
         }
 
         return new OA\Response($props);
     }
 
-    /**
-     * Builds an `OA\Schema` from a literal JSON-Schema array, recursively converting `properties`
-     * into `OA\Property` and `items` into `OA\Items`. swagger-php 5.x rejects a raw array left under
-     * `properties`/`items` (`properties is an object literal`), failing validation; a proper object
-     * graph validates on both the 5.x and 6.x lines.
-     *
-     * @param array<string, mixed> $definition
-     */
-    private function schemaFromArrayLiteral(array $definition): OA\Schema
-    {
-        $schema = new OA\Schema([]);
-        $this->applyArraySchema($schema, $definition);
-
-        return $schema;
-    }
-
-    /**
-     * @param array<string, mixed> $definition
-     */
-    private function applyArraySchema(OA\Schema $node, array $definition): void
-    {
-        foreach ($definition as $key => $value) {
-            if ($key === 'properties' && is_array($value)) {
-                $properties = [];
-
-                /** @var mixed $childDefinition */
-                foreach ($value as $name => $childDefinition) {
-                    $property = new OA\Property(['property' => (string) $name]);
-
-                    if (is_array($childDefinition)) {
-                        $this->applyArraySchema($property, $childDefinition);
-                    }
-
-                    $properties[] = $property;
-                }
-
-                $node->properties = $properties;
-
-                continue;
-            }
-
-            if ($key === 'items' && is_array($value)) {
-                $items = new OA\Items([]);
-                $this->applyArraySchema($items, $value);
-                $node->items = $items;
-
-                continue;
-            }
-
-            $node->{$key} = $value;
-        }
-    }
-
-    /**
-     * Iterates registered {@see RefSchemaResolver}s to resolve a ref, first non-null result wins.
-     *
-     * @param null|class-string $ref
-     */
+    /** @param null|class-string $ref */
     private function resolveRefSchema(?string $ref, ActionDescriptor $descriptor): ?string
     {
         if ($ref === null) {
@@ -608,11 +814,11 @@ final readonly class OperationBuilder
                 return $instance->reason ?? '';
             }
 
-            // PHP 8.4 native \Deprecated.
+            // PHP 8.4 native \Deprecated attribute.
             return $instance->message ?? '';
         }
 
-        // Lowest precedence: the plain `@deprecated` PHPDoc tag on the action.
+        // Fall back to the plain `@deprecated` PHPDoc tag.
         $comment = $descriptor->actionReflector?->getDocComment();
 
         return $comment !== false && $comment !== null
@@ -620,17 +826,9 @@ final readonly class OperationBuilder
             : null;
     }
 
-    /**
-     * Returns the first deprecation marker on the method (preferred) or controller class.
-     *
-     * Both the PHP 8.4 native `\Deprecated` and the package's own `#[Deprecated]` are honoured;
-     * method-level attributes always win over class-level ones.
-     *
-     * @return null|ReflectionAttribute<DeprecatedAttribute|NativeDeprecated>
-     */
+    /** @return null|ReflectionAttribute<DeprecatedAttribute|NativeDeprecated> */
     private function firstDeprecatedAttribute(ActionDescriptor $descriptor): ?ReflectionAttribute
     {
-        // Method-level wins over class-level, so check action attributes first.
         foreach ([DeprecatedAttribute::class, NativeDeprecated::class] as $class) {
             $attrs = $descriptor->actionAttributes($class);
 
@@ -667,200 +865,7 @@ final readonly class OperationBuilder
         return new OA\ExternalDocumentation($props);
     }
 
-    /**
-     * Examples for a status without a corresponding response are dropped silently.
-     *
-     * @param list<OA\Response> $responses
-     *
-     * @throws RuntimeException
-     */
-    private function applyResponseExamples(ActionDescriptor $descriptor, array $responses): void
-    {
-        $attributes = $descriptor->actionAttributes(ResponseExampleAttribute::class);
-
-        if ($attributes === []) {
-            return;
-        }
-
-        /** @var array<string, list<ResponseExampleAttribute>> $byStatus */
-        $byStatus = [];
-
-        foreach ($attributes as $attribute) {
-            try {
-                $instance = $attribute->newInstance();
-            } catch (InvalidArgumentException) {
-                // Malformed #[ResponseExample] attribute — skip and continue generating
-                continue;
-            }
-
-            $byStatus[(string) $instance->status][] = $instance;
-        }
-
-        foreach ($responses as $response) {
-            $status = (string) $response->response;
-
-            if (!isset($byStatus[$status])) {
-                continue;
-            }
-
-            $content = $response->content;
-
-            // Scaffold a media type when the response has none; declaring an example implies a body
-            if (!is_array($content) || $content === []) {
-                $content = [MediaType::Json->schema()];
-                $response->content = $content;
-            }
-
-            $examples = $this->collectExamples($byStatus[$status]);
-
-            foreach ($content as $media) {
-                if ($media instanceof OA\MediaType) {
-                    $media->examples = $examples;
-                }
-            }
-        }
-    }
-
-    /**
-     * Method-level entries win on `(status, name)` collision; headers without a matching
-     * response are dropped silently.
-     *
-     * @param list<OA\Response> $responses
-     */
-    private function applyResponseHeaders(ActionDescriptor $descriptor, array $responses): void
-    {
-        /** @var array<string, array<string, ResponseHeaderAttribute>> $byStatus */
-        $byStatus = [];
-
-        foreach (
-            [
-                ...$descriptor->controllerAttributes(ResponseHeaderAttribute::class),
-                ...$descriptor->actionAttributes(ResponseHeaderAttribute::class),
-            ] as $attribute
-        ) {
-            $instance = $attribute->newInstance();
-            $byStatus[(string) $instance->status][$instance->name] = $instance;
-        }
-
-        if ($byStatus === []) {
-            return;
-        }
-
-        foreach ($responses as $response) {
-            $status = (string) $response->response;
-
-            if (!isset($byStatus[$status])) {
-                continue;
-            }
-
-            $existing = is_array($response->headers) ? $response->headers : [];
-
-            foreach ($byStatus[$status] as $headerAttribute) {
-                $existing[] = $this->buildResponseHeader($headerAttribute);
-            }
-
-            $response->headers = $existing;
-        }
-    }
-
-    private function buildResponseHeader(ResponseHeaderAttribute $header): OA\Header
-    {
-        $schemaProps = ['type' => $header->type];
-
-        if ($header->format !== null) {
-            $schemaProps['format'] = $header->format;
-        }
-
-        if ($header->example !== null) {
-            $schemaProps['example'] = $header->example;
-        }
-
-        $props = [
-            'header' => $header->name,
-            'schema' => new OA\Schema($schemaProps),
-        ];
-
-        if ($header->description !== null) {
-            $props['description'] = $header->description;
-        }
-
-        if ($header->required !== null) {
-            $props['required'] = $header->required;
-        }
-
-        if ($header->deprecated !== null) {
-            $props['deprecated'] = $header->deprecated;
-        }
-
-        return new OA\Header($props);
-    }
-
-    /**
-     * Method-level only — links are per-operation, not per-controller.
-     */
-    private function applyLinkAttributes(ActionDescriptor $descriptor, OA\Response $primaryResponse): void
-    {
-        $attrs = $descriptor->actionAttributes(LinkAttribute::class);
-
-        if ($attrs === []) {
-            return;
-        }
-
-        $links = is_array($primaryResponse->links) ? $primaryResponse->links : [];
-
-        foreach ($attrs as $attribute) {
-            $instance = $attribute->newInstance();
-            assert($instance instanceof LinkAttribute);
-
-            $props = ['link' => $instance->name];
-
-            if ($instance->operationId !== null) {
-                $props['operationId'] = $instance->operationId;
-            }
-
-            if ($instance->operationRef !== null) {
-                $props['operationRef'] = $instance->operationRef;
-            }
-
-            if ($instance->parameters !== []) {
-                $props['parameters'] = $instance->parameters;
-            }
-
-            if ($instance->description !== null) {
-                $props['description'] = $instance->description;
-            }
-
-            $links[] = new OA\Link($props);
-        }
-
-        $primaryResponse->links = $links;
-    }
-
-    /**
-     * Consults registered operation-convention resolvers, first non-null wins.
-     */
-    private function resolveConvention(ActionDescriptor $descriptor): ?OperationConvention
-    {
-        foreach ($this->operationConventionResolvers as $conventionResolver) {
-            $convention = $this->faultBoundary->isolate(
-                $conventionResolver::class,
-                $descriptor,
-                fn(): ?OperationConvention => $conventionResolver->resolve($descriptor),
-            );
-
-            if ($convention !== null) {
-                return $convention;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Returns the primary response carrying the convention-derived status code and reason phrase.
-     * A 204 carries no body by definition, so any resolved content is discarded in favour of a
-     * fresh body-less response.
-     */
+    /** A 204 discards any resolved body. */
     private function applyConventionStatus(OA\Response $response, int $statusCode): OA\Response
     {
         if ($statusCode === 204) {
@@ -874,20 +879,12 @@ final readonly class OperationBuilder
     }
 
     /**
-     * Resolves the operation summary across attribute scopes, the docblock, and the convention.
+     * Precedence: action `#[Summary]` → action `#[Operation(summary)]` → docblock →
+     * class `#[Summary]` → class `#[Operation(summary)]` → convention default.
      *
-     * Precedence:
-     *   1. action-level `#[Summary]`
-     *   2. action-level `#[Operation(summary: …)]`
-     *   3. action docblock
-     *   4. class-level `#[Summary]`
-     *   5. class-level `#[Operation(summary: …)]`
-     *   6. convention-derived default summary
-     *
-     * The "action" is the controller method, the `__invoke` method of a single-action controller,
-     * or a route closure — all reached uniformly via {@see ActionDescriptor::$actionReflector}.
+     * @return array{0: ?string, 1: ?FieldProvenance}
      */
-    private function resolveSummary(ActionDescriptor $descriptor, ?OperationConvention $convention): ?string
+    private function resolveSummary(ActionDescriptor $descriptor, ?ResolvedConvention $convention): array
     {
         $methodAttr = $this->readScopedSummary(
             $descriptor->actionAttributes(SummaryAttribute::class),
@@ -897,8 +894,289 @@ final readonly class OperationBuilder
             $descriptor->controllerAttributes(SummaryAttribute::class),
             $descriptor->controllerAttributes(OperationAttribute::class),
         );
+        $conventionSummary = $convention?->convention->summary;
+        $conventionSource = $convention?->resolver !== null
+            ? class_basename($convention->resolver)
+            : 'convention';
 
-        return $methodAttr ?? $descriptor->summary ?? $classAttr ?? $convention?->summary;
+        $resolved = ResolvedField::merge('summary', [
+            $this->candidate($methodAttr, '#[Summary] (method)', 'author override'),
+            $this->candidate($descriptor->summary, 'docblock', 'method docblock summary'),
+            $this->candidate($classAttr, '#[Summary] (class)', 'class-level override'),
+            $this->candidate(
+                $conventionSummary,
+                $conventionSource,
+                $this->conventionReason($descriptor),
+                $conventionSummary !== null ? "convention '{$conventionSummary}'" : null,
+            ),
+        ]);
+
+        if ($resolved === null) {
+            return [null, null];
+        }
+
+        /** @var string $summary */
+        $summary = $resolved->value;
+
+        return [$summary, $resolved->toProvenance($summary)];
+    }
+
+    /**
+     * A present {@see FieldCandidate} when `$value` is non-null, else an absent one. Absent
+     * candidates never win and are never recorded as superseded, so their `$reason` is cosmetic.
+     */
+    private function candidate(
+        mixed $value,
+        string $source,
+        string $reason,
+        ?string $supersededLabel = null,
+    ): FieldCandidate {
+        return $value === null
+            ? FieldCandidate::absent($source, $reason)
+            : FieldCandidate::present($value, $source, $reason, $supersededLabel);
+    }
+
+    /**
+     * Provenance for the resolved success status code: explicit `#[Response(2xx)]`, an explicit
+     * status a resolver read from the action (`$explicitStatusSource`, null when none did), a
+     * content-bearing body overriding the conventional 204, the convention, or
+     * the `200` fallback.
+     */
+    private function statusProvenance(
+        string $status,
+        bool $hasResponseOverride,
+        ?ExplicitStatusSource $explicitStatusSource,
+        bool $conventionSuppressedByBody,
+        ?ResolvedConvention $convention,
+        ActionDescriptor $descriptor,
+    ): FieldProvenance {
+        // The winning status value is already resolved; exactly one branch decided it, so only that
+        // branch's candidate is present. Status records no superseded candidates (matching today's
+        // provenance), which holds because every non-deciding branch is absent, including the
+        // convention candidate when a higher-precedence branch (an explicit #[Response], an
+        // explicit status a resolver read, or a content-bearing body suppressing a 204) already
+        // won, and the `default` fallback. A richer superseded record for status belongs to #484,
+        // not this byte-identical PR.
+        $higherBranchWon = $hasResponseOverride
+            || $explicitStatusSource !== null
+            || $conventionSuppressedByBody;
+        $conventional = !$higherBranchWon && $convention?->convention->successStatusCode !== null;
+        $default = !$higherBranchWon && !$conventional;
+
+        $resolved = ResolvedField::merge('status', [
+            $hasResponseOverride
+                ? FieldCandidate::present($status, '#[Response] (method)', 'author override')
+                : FieldCandidate::absent('#[Response] (method)', 'no 2xx response attribute'),
+            match ($explicitStatusSource) {
+                ExplicitStatusSource::HandlerBody => FieldCandidate::present(
+                    $status,
+                    'response body',
+                    'explicit status in handler body',
+                ),
+                ExplicitStatusSource::DeclaredReturnType => FieldCandidate::present(
+                    $status,
+                    'return type',
+                    'status constrained by the declared return type',
+                ),
+                null => FieldCandidate::absent('response body', 'no explicit status'),
+            },
+            $conventionSuppressedByBody
+                ? FieldCandidate::present(
+                    $status,
+                    'response body',
+                    'content-bearing body overrides the conventional 204',
+                )
+                : FieldCandidate::absent('response body', 'convention not suppressed by body'),
+            $conventional
+                ? FieldCandidate::present(
+                    $status,
+                    class_basename($convention->resolver),
+                    $this->conventionReason($descriptor),
+                )
+                : FieldCandidate::absent('convention', 'no convention status'),
+            $default
+                ? FieldCandidate::present($status, 'default', 'no convention matched')
+                : FieldCandidate::absent('default', 'a higher-precedence branch decided'),
+        ]);
+
+        assert($resolved !== null);
+
+        return $resolved->toProvenance($status);
+    }
+
+    /**
+     * Provenance for the merged tag list. Names the attribute and whether it replaced or merged
+     * with the controller-derived tag; otherwise reports the controller-derived source.
+     *
+     * @param list<string> $tags
+     * @param list<string> $additionalTags
+     */
+    private function tagProvenance(
+        array $tags,
+        ?OperationAttribute $operationOverride,
+        array $additionalTags,
+    ): ?FieldProvenance {
+        if ($tags === []) {
+            return null;
+        }
+
+        $value = implode(', ', $tags);
+        $replaces = $operationOverride?->tags !== null && $operationOverride->replace;
+        $merges = $operationOverride?->tags !== null && !$replaces;
+        $tagAttributes = !$merges && !$replaces && $additionalTags !== [];
+
+        // Exactly one branch describes how the tag list was formed; the rest are absent, so tags
+        // record no superseded candidates (matching today's provenance).
+        $resolved = ResolvedField::merge('tags', [
+            $replaces
+                ? FieldCandidate::present($tags, '#[Operation] (replace)', 'attribute tags replace controller-derived')
+                : FieldCandidate::absent('#[Operation] (replace)', 'no replacing #[Operation] tags'),
+            $merges
+                ? FieldCandidate::present($tags, '#[Operation] (merge)', 'attribute tags merged with controller-derived')
+                : FieldCandidate::absent('#[Operation] (merge)', 'no merging #[Operation] tags'),
+            $tagAttributes
+                ? FieldCandidate::present($tags, '#[Tag]', 'attribute tags merged with controller-derived')
+                : FieldCandidate::absent('#[Tag]', 'no #[Tag] attributes'),
+            !$replaces && !$merges && !$tagAttributes
+                ? FieldCandidate::present($tags, 'controller-derived', 'controller short name')
+                : FieldCandidate::absent('controller-derived', 'a tag attribute decided'),
+        ]);
+
+        assert($resolved !== null);
+
+        return $resolved->toProvenance($value);
+    }
+
+    /**
+     * Provenance for a `true` deprecation flag: the `#[Deprecated]`/native `\Deprecated` attribute
+     * wins over the `@deprecated` docblock tag. Absent when the operation is not deprecated.
+     */
+    private function deprecatedProvenance(ActionDescriptor $descriptor, ?string $deprecation): ?FieldProvenance
+    {
+        if ($deprecation === null) {
+            return null;
+        }
+
+        $hasAttribute = $this->firstDeprecatedAttribute($descriptor) !== null;
+
+        $resolved = ResolvedField::merge('deprecated', [
+            $hasAttribute
+                ? FieldCandidate::present(true, '#[Deprecated]', 'author override')
+                : FieldCandidate::absent('#[Deprecated]', 'no deprecation attribute'),
+            FieldCandidate::present(true, 'docblock', '@deprecated tag'),
+        ]);
+
+        assert($resolved !== null);
+
+        return $resolved->toProvenance('true');
+    }
+
+    /**
+     * Provenance for an author-set `operationId`. Only `#[Operation(operationId)]` supplies one, so
+     * this is a single-source entry; absent when unset.
+     */
+    private function operationIdProvenance(?string $operationId): ?FieldProvenance
+    {
+        $resolved = ResolvedField::merge('operationId', [
+            $this->candidate($operationId, '#[Operation]', 'author override'),
+        ]);
+
+        return $resolved?->toProvenance($operationId ?? '');
+    }
+
+    /**
+     * Provenance for an author-set `externalDocs`. Only `#[ExternalDocs]` supplies it; absent when
+     * unset.
+     */
+    private function externalDocsProvenance(?OA\ExternalDocumentation $externalDocs): ?FieldProvenance
+    {
+        if ($externalDocs === null) {
+            return null;
+        }
+
+        $url = is_string($externalDocs->url) ? $externalDocs->url : '';
+        $resolved = ResolvedField::merge('externalDocs', [
+            FieldCandidate::present($url, '#[ExternalDocs]', 'author override'),
+        ]);
+
+        assert($resolved !== null);
+
+        return $resolved->toProvenance($url);
+    }
+
+    /**
+     * Provenance for the resolved `security`. Precedence mirrors {@see resolveSecurity()}:
+     * `#[PublicEndpoint]` (empty requirement) → `#[Security]` (method shadows class) → middleware.
+     * Absent when security is omitted (`null`): an unauthenticated, non-public operation.
+     *
+     * @param null|list<array<string, list<string>>> $security
+     */
+    private function securityProvenance(ActionDescriptor $descriptor, ?array $security): ?FieldProvenance
+    {
+        if ($security === null) {
+            return null;
+        }
+
+        $isPublic = $this->hasAttribute($descriptor, PublicEndpoint::class);
+        $hasAttribute = !$isPublic && (
+            $descriptor->actionAttributes(SecurityAttribute::class) !== []
+            || $descriptor->controllerAttributes(SecurityAttribute::class) !== []
+        );
+        $value = $this->securityDisplayValue($security);
+        // An empty requirement is public regardless of source; a non-empty one came from middleware
+        // (the attribute and public cases are handled by the higher-precedence candidates).
+        $middlewareReason = $security === [] ? 'no auth middleware on the route' : 'auth middleware on the route';
+
+        $resolved = ResolvedField::merge('security', [
+            $isPublic
+                ? FieldCandidate::present($security, '#[PublicEndpoint]', 'declared public')
+                : FieldCandidate::absent('#[PublicEndpoint]', 'not marked public'),
+            $hasAttribute
+                ? FieldCandidate::present($security, '#[Security]', 'author override')
+                : FieldCandidate::absent('#[Security]', 'no security attribute'),
+            !$isPublic && !$hasAttribute
+                ? FieldCandidate::present($security, 'middleware', $middlewareReason)
+                : FieldCandidate::absent('middleware', 'a higher-precedence source decided'),
+        ]);
+
+        assert($resolved !== null);
+
+        return $resolved->toProvenance($value);
+    }
+
+    /**
+     * A compact display string for a security requirement list: the scheme names, or `public` for
+     * the empty (explicitly public) requirement.
+     *
+     * @param list<array<string, list<string>>> $security
+     */
+    private function securityDisplayValue(array $security): string
+    {
+        if ($security === []) {
+            return 'public';
+        }
+
+        $schemes = [];
+
+        foreach ($security as $requirement) {
+            foreach (array_keys($requirement) as $scheme) {
+                $schemes[$scheme] = true;
+            }
+        }
+
+        return implode(', ', array_keys($schemes));
+    }
+
+    /**
+     * Reconstructs the convention's matched signal (`store → POST`) from Tier-0 reflection
+     * already on hand: the action method name and the HTTP verb being emitted.
+     */
+    private function conventionReason(ActionDescriptor $descriptor): string
+    {
+        $method = $descriptor->method?->getName() ?? '?';
+        $verb = $descriptor->httpMethod?->forDisplay() ?? '?';
+
+        return "{$method} → {$verb}";
     }
 
     /**
@@ -917,9 +1195,13 @@ final readonly class OperationBuilder
     }
 
     /**
-     * Resolves the operation description. Same precedence as {@see resolveSummary()}.
+     * Same precedence as {@see resolveSummary()}: method `#[Description]`/`#[Operation]` → docblock
+     * → class `#[Description]`/`#[Operation]`. Returns the resolved description and its provenance
+     * (null provenance when no source supplied one).
+     *
+     * @return array{0: ?string, 1: ?FieldProvenance}
      */
-    private function resolveDescription(ActionDescriptor $descriptor): ?string
+    private function resolveDescription(ActionDescriptor $descriptor): array
     {
         $methodAttr = $this->readScopedDescription(
             $descriptor->actionAttributes(DescriptionAttribute::class),
@@ -930,7 +1212,20 @@ final readonly class OperationBuilder
             $descriptor->controllerAttributes(OperationAttribute::class),
         );
 
-        return $methodAttr ?? $descriptor->description ?? $classAttr;
+        $resolved = ResolvedField::merge('description', [
+            $this->candidate($methodAttr, '#[Description] (method)', 'author override'),
+            $this->candidate($descriptor->description, 'docblock', 'method docblock description'),
+            $this->candidate($classAttr, '#[Description] (class)', 'class-level override'),
+        ]);
+
+        if ($resolved === null) {
+            return [null, null];
+        }
+
+        /** @var string $description */
+        $description = $resolved->value;
+
+        return [$description, $resolved->toProvenance($description)];
     }
 
     /**
@@ -962,35 +1257,5 @@ final readonly class OperationBuilder
                 static fn(string $tag): bool => $tag !== '',
             ),
         );
-    }
-
-    private function buildHeaderParameter(HeaderAttribute $header): OA\Parameter
-    {
-        $schemaProps = ['type' => $header->type];
-
-        if ($header->format !== null) {
-            $schemaProps['format'] = $header->format;
-        }
-
-        if ($header->example !== null) {
-            $schemaProps['example'] = $header->example;
-        }
-
-        $props = [
-            'name' => $header->name,
-            'in' => 'header',
-            'required' => $header->required,
-            'schema' => new OA\Schema($schemaProps),
-        ];
-
-        if ($header->description !== null) {
-            $props['description'] = $header->description;
-        }
-
-        if ($header->deprecated !== null) {
-            $props['deprecated'] = $header->deprecated;
-        }
-
-        return new OA\Parameter($props);
     }
 }

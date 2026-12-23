@@ -6,6 +6,8 @@ namespace Radiergummi\OpenApi\Lint\Tree;
 
 use LogicException;
 use OpenApi\Annotations as OA;
+use Override;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function sprintf;
 
@@ -40,14 +42,16 @@ final class ComponentSchemaNode implements Node
         $this->parent = $parent;
     }
 
+    #[Override]
     public function parent(): ?Node
     {
         return $this->parent;
     }
 
+    #[Override]
     public function pointer(string $append = ''): string
     {
-        $base = "#/components/schemas/{$this->name}";
+        $base = ComponentReference::pointer($this->name);
 
         return $append !== '' ? "{$base}/{$append}" : $base;
     }

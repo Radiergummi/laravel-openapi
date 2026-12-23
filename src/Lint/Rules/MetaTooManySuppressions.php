@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -15,12 +16,15 @@ use Radiergummi\OpenApi\Lint\Visitors\ApiRule as ApiRuleVisitor;
 use function sprintf;
 
 /**
- * Reports when a single file has too many suppression directives, which may indicate that the
- * file needs refactoring rather than more suppressions.
+ * Reports files with more suppression directives than the configured threshold.
  */
-final readonly class MetaTooManySuppressions implements Rule, ApiRuleVisitor
+final class MetaTooManySuppressions implements Rule, ApiRuleVisitor
 {
-    public function __construct(private int $threshold = 5) {}
+    public string $id = 'meta.too-many-suppressions';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'Symbol carries an excessive number of suppression directives.';
+
+    public function __construct(private readonly int $threshold = 5) {}
 
     /**
      * @return iterable<Finding>
@@ -41,8 +45,8 @@ final readonly class MetaTooManySuppressions implements Rule, ApiRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'File %s has %d suppression directives (threshold: %d) — consider fixing the underlying issues',
                     $file,
@@ -55,21 +59,6 @@ final readonly class MetaTooManySuppressions implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'meta.too-many-suppressions';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Symbol carries an excessive number of suppression directives.';
-    }
 }

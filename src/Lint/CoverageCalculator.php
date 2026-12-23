@@ -12,11 +12,8 @@ use function ltrim;
 use function round;
 
 /**
- * Derives a {@see CoverageSummary} from an in-scope operation set and the final finding list.
- *
- * Pure and container-free so it is unit-testable in isolation. The operation set is keyed by
- * {@see operationKey()}; the same helper computes each finding's key, so the two cannot diverge
- * on slash handling or separator format.
+ * Derives a {@see CoverageSummary} from an operation set and findings list.
+ * Operations and findings share a key via {@see operationKey()} so slash handling cannot diverge.
  *
  * @internal
  */
@@ -25,15 +22,17 @@ final readonly class CoverageCalculator
     private const string UNTAGGED_BUCKET = '(untagged)';
 
     /**
-     * @param array<string, list<string>> $operationTags operation key => its tag list (empty when
-     *                                                   untagged)
-     * @param list<Finding>               $findings      the final, level-filtered finding list
+     * @param array<string, list<string>>                     $operationTags      operation key => tag list
+     * @param list<Finding>                                   $findings           level-filtered finding list
+     * @param array<string, array{file: ?string, line: ?int}> $operationLocations operation key => source location;
+     *                                                                            omit to skip per-operation output
      */
     public function calculate(
         array $operationTags,
         array $findings,
         int $level,
         string $generatorVersion,
+        array $operationLocations = [],
     ): CoverageSummary {
         $uncovered = [];
         $unattributed = 0;
@@ -63,6 +62,7 @@ final readonly class CoverageCalculator
             coveragePercent: self::percent($covered, $total),
             unattributedFindings: $unattributed,
             perTag: $this->rollUpTags($operationTags, $uncovered),
+            perOperation: $this->perOperation($operationTags, $operationLocations, $uncovered),
         );
     }
 
@@ -77,6 +77,11 @@ final readonly class CoverageCalculator
         }
 
         return $spec . "\0" . $method->value . "\0" . ltrim($uri, '/');
+    }
+
+    private static function percent(int $covered, int $total): float
+    {
+        return $total === 0 ? 100.00 : round($covered / $total * 100, 2);
     }
 
     /**
@@ -120,8 +125,31 @@ final readonly class CoverageCalculator
         return $rows;
     }
 
-    private static function percent(int $covered, int $total): float
+    /**
+     * @param array<string, list<string>>                     $operationTags
+     * @param array<string, array{file: ?string, line: ?int}> $operationLocations
+     * @param array<string, true>                             $uncovered
+     *
+     * @return list<array{file: ?string, line: ?int, covered: bool}>
+     */
+    private function perOperation(array $operationTags, array $operationLocations, array $uncovered): array
     {
-        return $total === 0 ? 100.00 : round($covered / $total * 100, 2);
+        if ($operationLocations === []) {
+            return [];
+        }
+
+        $rows = [];
+
+        foreach ($operationTags as $key => $_tags) {
+            $location = $operationLocations[$key] ?? ['file' => null, 'line' => null];
+
+            $rows[] = [
+                'file' => $location['file'],
+                'line' => $location['line'],
+                'covered' => !isset($uncovered[$key]),
+            ];
+        }
+
+        return $rows;
     }
 }

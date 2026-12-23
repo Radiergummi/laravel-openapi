@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Plugins\SpatieData\Resolvers;
 
 use Illuminate\Container\Attributes\Scoped;
+use Override;
 use Radiergummi\OpenApi\Contracts\Registry\RequestSchemaResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Plugins\SpatieData\Support\SchemaFromDataClass;
@@ -18,7 +19,7 @@ use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 
 /**
  * Spatie Data plugin request-schema resolver: builds the request body from a {@see Data} subclass
- * type-hinted on the controller method or discovered via an indirection wrapper (e.g. a Domain
+ * type-hinted on the controller method or discovered via an indirection wrapper (e.g., a Domain
  * Action). Indirection base classes are configured via `config/openapi.php`
  * (`request_payload_indirection`) and injected through {@see PayloadParameterScanner}.
  */
@@ -35,6 +36,7 @@ final readonly class DataClassRequestSchemaResolver implements RequestSchemaReso
      * @throws RuntimeException
      * @throws UnsupportedException
      */
+    #[Override]
     public function resolveRequestSchema(ActionDescriptor $descriptor): ?ResolvedSchema
     {
         if ($descriptor->method === null) {

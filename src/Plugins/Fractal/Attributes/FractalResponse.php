@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Plugins\Fractal\Attributes;
 
 use Attribute;
+use Radiergummi\OpenApi\Contracts\Attributes\PrimaryResponseAuthoringAttribute;
 use Radiergummi\OpenApi\Plugins\Fractal\Support\Serializer;
 
 /**
@@ -13,7 +14,7 @@ use Radiergummi\OpenApi\Plugins\Fractal\Support\Serializer;
  * Method-level: a Fractal transformer is applied inside a method body, which
  * the generator never reads, so the binding is declared explicitly.
  *
- * `paginated: true` implies a paginated collection — the envelope gains
+ * `paginated: true` implies a paginated collection: the envelope gains
  * `meta.pagination` matching Fractal's `IlluminatePaginatorAdapter` shape, and
  * the resolver treats the response as a collection regardless of the
  * `collection` flag.
@@ -32,12 +33,12 @@ use Radiergummi\OpenApi\Plugins\Fractal\Support\Serializer;
  * ```
  */
 #[Attribute(Attribute::TARGET_METHOD)]
-final readonly class FractalResponse
+final readonly class FractalResponse implements PrimaryResponseAuthoringAttribute
 {
     /**
      * @param class-string $transformer The transformer class shaping the response.
      * @param bool         $collection  True when the endpoint returns a (non-paginated) collection.
-     * @param bool         $paginated   True for a paginated collection — implies `collection: true`.
+     * @param bool         $paginated   True for a paginated collection (implies `collection: true`).
      * @param Serializer   $serializer  The Fractal serializer the endpoint uses; defaults to `DataArray`.
      */
     public function __construct(

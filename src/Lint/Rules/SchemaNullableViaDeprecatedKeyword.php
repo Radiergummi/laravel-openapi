@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\FieldNode;
@@ -19,6 +20,10 @@ use function sprintf;
  */
 final class SchemaNullableViaDeprecatedKeyword implements Rule, FieldRuleVisitor
 {
+    public string $id = 'schema.nullable-via-deprecated-keyword';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Schema uses the deprecated OpenAPI 3.0 nullable: true keyword instead of a type array.';
+
     /**
      * @return iterable<Finding>
      */
@@ -36,31 +41,16 @@ final class SchemaNullableViaDeprecatedKeyword implements Rule, FieldRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Field "%s" uses the deprecated nullable keyword; use type union with "null" instead',
                 $field->name,
             ),
-            fixHint: 'Replace nullable: true with a type union, e.g. type: ["string", "null"].',
+            fixHint: 'Replace nullable: true with a type union, e.g., type: ["string", "null"].',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.nullable-via-deprecated-keyword';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Schema uses the deprecated OpenAPI 3.0 nullable: true keyword instead of a type array.';
-    }
 }

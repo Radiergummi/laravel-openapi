@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Lint\Tree;
 
 use LogicException;
+use Override;
 
 use function sprintf;
 
+/**
+ * Lint tree node representing a single OpenAPI webhook entry and its operation.
+ */
 final class WebhookNode implements Node
 {
     private ?Node $parent = null;
@@ -33,11 +37,13 @@ final class WebhookNode implements Node
         $this->parent = $parent;
     }
 
+    #[Override]
     public function parent(): ?Node
     {
         return $this->parent;
     }
 
+    #[Override]
     public function pointer(string $append = ''): string
     {
         $base = '#/webhooks/' . $this->name;

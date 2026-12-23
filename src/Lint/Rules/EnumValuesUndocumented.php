@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\FieldNode;
@@ -25,7 +26,11 @@ use function trim;
  */
 final class EnumValuesUndocumented implements Rule, FieldRuleVisitor
 {
-    private const LIST_PATTERN = "/^\s*[-*]\s+/m";
+    public string $id = 'enum.values-undocumented';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Enum field has no description explaining the allowed values.';
+
+    private const string LIST_PATTERN = "/^\s*[-*]\s+/m";
 
     /**
      * @return iterable<Finding>
@@ -41,8 +46,8 @@ final class EnumValuesUndocumented implements Rule, FieldRuleVisitor
 
         if ($description === null || trim($description) === '') {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Enum field "%s" has no description documenting its values',
                     $field->name,
@@ -58,8 +63,8 @@ final class EnumValuesUndocumented implements Rule, FieldRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Enum field "%s" description does not mention any of its values',
                 $field->name,
@@ -68,38 +73,21 @@ final class EnumValuesUndocumented implements Rule, FieldRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'enum.values-undocumented';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
     /**
      * @param list<mixed> $enumValues
      */
     private function descriptionDocumentsValues(string $description, array $enumValues): bool
     {
-        // Check if the description contains a bullet/list pattern
         if (preg_match(self::LIST_PATTERN, $description) === 1) {
             return true;
         }
 
-        // Check if the description mentions at least one enum value
         return array_any(
             $enumValues,
             fn(mixed $value): bool => str_contains($description, (string) $value),
         );
     }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Enum field has no description explaining the allowed values.';
-    }
 }

@@ -140,7 +140,9 @@ validation rule, switches the request body to `multipart/form-data` with
 `format: binary` on the relevant field. For non-Data bodies:
 
 ```php
-#[OpenApi\RequestBody(description: 'Webhook payload', mediaType: 'application/x-www-form-urlencoded')]
+use Radiergummi\OpenApi\Enums\MediaType;
+
+#[OpenApi\RequestBody(description: 'Webhook payload', mediaType: MediaType::FormUrlEncoded)]
 public function webhook(Request $request): Response { … }
 ```
 
@@ -268,7 +270,7 @@ In hidden-default mode every route is excluded unless it carries an applicable
 
 `visibility.hide-expose-conflict` flags overlapping declarations.
 `visibility.attribute-no-op` flags unconditional attributes with no effect
-under the active default (e.g. `#[Expose]` while `visibility.default = 'public'`).
+under the active default (e.g., `#[Expose]` while `visibility.default = 'public'`).
 
 ## Declare custom security schemes
 
@@ -309,9 +311,11 @@ The route still exists. The generator extracts it normally and diverts it to
 `webhooks` in the spec.
 
 ```php
+use Radiergummi\OpenApi\Enums\MediaType;
+
 #[OpenApi\Webhook(name: 'stripe.webhook')]
 #[OpenApi\PublicEndpoint]
-#[OpenApi\RequestBody(description: 'Stripe event payload', mediaType: 'application/json')]
+#[OpenApi\RequestBody(description: 'Stripe event payload', mediaType: MediaType::Json)]
 public function handleWebhook(Request $request): Response { … }
 ```
 
@@ -353,7 +357,7 @@ document-level or schema-level extensions, use `transformDocument()` and
 
 operationIds default to the route name (`api.v1.projects.index`); the
 `operation_id_strategy` config key switches between `route-name` and
-`method-path`. To reshape them beyond those two presets — e.g. strip a
+`method-path`. To reshape them beyond those two presets — e.g., strip a
 versioned `api.v{N}.` route-name prefix so a generated client reads
 `projects.index` rather than `api.v1.projects.index` — register an operation
 transformer at boot. `OperationContext` exposes the route, so any
@@ -409,12 +413,12 @@ Standard error responses (4xx/5xx derived from `@throws` and auth/scope/throttle
 
 ### How responses appear in the document
 
-- **`none`**: a single shared `components.responses.<Name>` (e.g. `Unauthorized`, `NotFound`, `ValidationFailed`) is emitted per known status, and every operation that returns that status `$ref`s the shared entry.
-- **`laravel` / `rfc7807` / `json-api` / any custom envelope that returns content**: the response is **inlined per operation**. Two operations at the same status can carry different bodies (e.g. `ValidationException` → `ValidationError` vs `UnprocessableEntityHttpException` → generic `Error`, both at 422), so the response wrapper is not shared via `components.responses`. The body schemas referenced from inside the inlined response (e.g. `#/components/schemas/Error`) are still reused via `$ref`.
+- **`none`**: a single shared `components.responses.<Name>` (e.g., `Unauthorized`, `NotFound`, `ValidationFailed`) is emitted per known status, and every operation that returns that status `$ref`s the shared entry.
+- **`laravel` / `rfc7807` / `json-api` / any custom envelope that returns content**: the response is **inlined per operation**. Two operations at the same status can carry different bodies (e.g., `ValidationException` → `ValidationError` vs `UnprocessableEntityHttpException` → generic `Error`, both at 422), so the response wrapper is not shared via `components.responses`. The body schemas referenced from inside the inlined response (e.g., `#/components/schemas/Error`) are still reused via `$ref`.
 
 ### Schema name collisions
 
-The body-bearing presets register short component-schema names: `Error`, `ValidationError` (Laravel); `Problem`, `ValidationProblem` (RFC 7807); `ErrorDocument` (JSON:API). If your application has a Spatie Data class with the same basename (e.g. `App\Errors\Error`), the registry disambiguates the user class via the normal namespace-prefixing rule (`App.Errors.Error`); the preset always keeps the short name. The user class's `$ref` moves with the disambiguated key, so existing usage stays consistent — but downstream consumers that hard-coded `#/components/schemas/Error` for the user class will see the envelope schema there once the envelope is enabled. Rename the conflicting Data class if you need the short name back.
+The body-bearing presets register short component-schema names: `Error`, `ValidationError` (Laravel); `Problem`, `ValidationProblem` (RFC 7807); `ErrorDocument` (JSON:API). If your application has a Spatie Data class with the same basename (e.g., `App\Errors\Error`), the registry disambiguates the user class via the normal namespace-prefixing rule (`App.Errors.Error`); the preset always keeps the short name. The user class's `$ref` moves with the disambiguated key, so existing usage stays consistent — but downstream consumers that hard-coded `#/components/schemas/Error` for the user class will see the envelope schema there once the envelope is enabled. Rename the conflicting Data class if you need the short name back.
 
 ### Custom envelopes
 
@@ -422,8 +426,7 @@ Implement `ErrorResponseResolver` and point `error_envelope` at your class:
 
 ```php
 use Radiergummi\OpenApi\Contracts\Registry\ErrorResponseResolver;
-use Radiergummi\OpenApi\Support\Errors\{ErrorResponse};
-use Radiergummi\OpenApi\Errors\ErrorDescriptor;
+use Radiergummi\OpenApi\Errors\{ErrorDescriptor, ErrorResponse};
 
 final class MyEnvelope implements ErrorResponseResolver
 {
@@ -452,4 +455,72 @@ Contract notes for custom resolvers:
 'error_envelope' => App\OpenApi\MyEnvelope::class,
 ```
 
-> **Note:** This package documents your error shapes; it does not install a Laravel exception handler that emits them. The recipes cookbook for matching runtime handlers is separate.
+> [!NOTE]
+> This package documents your error shapes; it does not install a Laravel exception handler that emits them. The recipes cookbook for matching runtime handlers is separate.
+
+## Serving docs behind a reverse proxy
+
+When the playground is accessed through a reverse proxy, load balancer, or CDN, the spec URL
+embedded in the playground page must reflect the public host and path, not the internal origin
+address. There are two paths, depending on your infrastructure.
+
+### Path A: configure TrustProxies (recommended)
+
+`DocsController::playground()` derives the spec URL via Laravel's `route()` helper, which goes
+through `UrlGenerator`. That generator respects `X-Forwarded-Host`, `X-Forwarded-Proto`,
+`X-Forwarded-Port`, and `X-Forwarded-Prefix` **only when the request has passed through Laravel's
+`TrustProxies` middleware**. Without it, those headers are ignored — a deliberate security boundary.
+
+Enable `TrustProxies` and configure which proxies and headers to trust. On Laravel 11+ this
+middleware is registered in `bootstrap/app.php`:
+
+```php
+// bootstrap/app.php
+$app->withMiddleware(function (Middleware $middleware): void {
+    $middleware->trustProxies(
+        at: '*',  // or a specific CIDR range / IP list
+        headers: Request::HEADER_X_FORWARDED_FOR
+            | Request::HEADER_X_FORWARDED_HOST
+            | Request::HEADER_X_FORWARDED_PORT
+            | Request::HEADER_X_FORWARDED_PREFIX
+            | Request::HEADER_X_FORWARDED_PROTO,
+    );
+});
+```
+
+On Laravel 10 and below, edit `app/Http/Middleware/TrustProxies.php` and add the middleware to
+the `$middleware` stack in `app/Http/Kernel.php`. Once active, the playground's spec URL is
+derived correctly from the forwarded headers and no library config is needed.
+
+> [!IMPORTANT]
+> Trusting `'*'` accepts forwarded headers from any source. In production, prefer a specific IP
+> or CIDR range matching your load balancer so internal traffic cannot spoof the host.
+
+### Path B: set an explicit spec URL
+
+When `TrustProxies` cannot be used — the proxy strips forwarded headers, the spec is hosted on a
+CDN at a fixed URL, or you need the playground to point at a different environment's spec — set the
+`routes.playground.spec_url` config key to the canonical absolute URL:
+
+```php
+// config/openapi.php
+'routes' => [
+    // ...
+    'playground' => [
+        'enabled'  => env('APP_ENV') === 'local',
+        'uri'      => 'docs',
+        'renderer' => 'scalar',
+        'spec_url' => env('OPENAPI_PLAYGROUND_SPEC_URL'),
+    ],
+],
+```
+
+Then set the environment variable in your deploy pipeline:
+
+```dotenv
+OPENAPI_PLAYGROUND_SPEC_URL=https://api.example.com/api/openapi.yaml
+```
+
+When `spec_url` is set to a non-blank value, the playground passes it verbatim to the renderer
+as the `data-url` / `url` attribute, bypassing route derivation. When null or blank (the default),
+the existing route-derived URL is used.

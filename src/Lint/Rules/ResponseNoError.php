@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -14,14 +15,14 @@ use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
 use function sprintf;
 
 /**
- * Reports when an operation has responses defined but none of them is a 4xx or 5xx error response.
- *
- * Consumers need error responses documented to plan error handling. A `default`
- * response counts as error coverage, since it applies to every status code not
- * otherwise listed.
+ * Reports when an operation has responses defined but none is a 4xx/5xx or `default` response.
  */
 final class ResponseNoError implements Rule, OperationRuleVisitor
 {
+    public string $id = 'response.no-error';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Operation has no error responses (4xx/5xx).';
+
     /**
      * @return iterable<Finding>
      */
@@ -31,7 +32,7 @@ final class ResponseNoError implements Rule, OperationRuleVisitor
         $hasDefault = false;
 
         foreach ($operation->responses as $response) {
-            if ($response->isDefault()) {
+            if ($response->isDefault) {
                 $hasDefault = true;
 
                 break;
@@ -44,33 +45,18 @@ final class ResponseNoError implements Rule, OperationRuleVisitor
             && $operation->errorResponses() === []
         ) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Operation %s %s has no error response (4xx/5xx)',
                     $operation->method->forDisplay(),
                     $operation->pathUri,
                 ),
-                fixHint: 'Add at least one error response (e.g. 400, 401, 404, 422, 500) to the operation.',
+                fixHint: 'Add at least one error response (e.g., 400, 401, 404, 422, 500) to the operation.',
             );
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'response.no-error';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation has no error responses (4xx/5xx).';
-    }
 }

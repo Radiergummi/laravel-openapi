@@ -8,28 +8,29 @@ namespace Radiergummi\OpenApi\Lint\Fix;
 /**
  * Outcome of a {@see FixApplicator::apply()} run.
  *
- * `$applied` are the fixes that were written (or, in dry-run, that would be written); `$skipped`
- * are fixes dropped because they overlapped an already-applied edit in the same file; and
- * `$modifiedFiles` lists the distinct paths touched.
+ * Each entry in `$skipped` carries the typed reason it was not applied: a same-node conflict with a
+ * kept fix, a target node that could not be located, or a format-preserving print failure.
  */
-final readonly class FixResult
+final class FixResult
 {
-    /**
-     * @param list<Fix>    $applied
-     * @param list<Fix>    $skipped
-     * @param list<string> $modifiedFiles
-     */
-    public function __construct(
-        public array $applied,
-        public array $skipped,
-        public array $modifiedFiles,
-    ) {}
+    public bool $hasChanges {
+        get => $this->applied !== [];
+    }
 
     /**
-     * Whether any fix was (or would be) applied.
+     * @param list<Fix>        $applied
+     * @param list<SkippedFix> $skipped
+     * @param list<string>     $modifiedFiles
+     * @param list<FileChange> $changes       Original→new contents per modified file, captured for
+     *                                        `--show-diff`. Parallel to `$modifiedFiles`; outside
+     *                                        the frozen JSON envelope.
+     *
+     * @internal `$changes` is a Fix-backend internal, not part of any stable contract.
      */
-    public function hasChanges(): bool
-    {
-        return $this->applied !== [];
-    }
+    public function __construct(
+        public readonly array $applied,
+        public readonly array $skipped,
+        public readonly array $modifiedFiles,
+        public readonly array $changes = [],
+    ) {}
 }

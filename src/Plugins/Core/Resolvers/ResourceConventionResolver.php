@@ -5,31 +5,24 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Plugins\Core\Resolvers;
 
 use Illuminate\Support\Str;
+use Override;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConvention;
 use Radiergummi\OpenApi\Contracts\Registry\OperationConventionResolver;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 
-use function array_intersect;
+use function in_array;
 use function preg_replace;
 
 /**
- * Derives the conventional success status code and a default summary for resourceful controller
- * actions — the seven CRUD methods Laravel's `apiResource`/`resource` registers — from the action
- * method name, the route's HTTP verb, and the controller name. Pure Tier-0: no body parsing.
- *
- * Fires only when the action method name is a known resource action AND the route's verb matches
- * the convention for that action (so a `store` method reached by GET is left alone). The resource
- * noun is taken from the controller short name, consistent with {@see TagDeriver}; it is
- * pluralised for `index` and singularised otherwise.
+ * Derives the conventional success status code and summary for resourceful controller actions.
+ * Fires only when the method name is a known resource action and the HTTP verb matches.
+ * The noun is derived from the controller short name, pluralised for collection actions.
  *
  * @internal
  */
 final readonly class ResourceConventionResolver implements OperationConventionResolver
 {
     /**
-     * Resource action → conventional verbs, success status, summary verb, and whether the resource
-     * noun is pluralised (collection actions) or singular.
-     *
      * @var array<string, array{verbs: list<string>, status: int, verb: string, plural: bool}>
      */
     private const array CONVENTIONS = [
@@ -40,6 +33,7 @@ final readonly class ResourceConventionResolver implements OperationConventionRe
         'destroy' => ['verbs' => ['DELETE'], 'status' => 204, 'verb' => 'Delete', 'plural' => false],
     ];
 
+    #[Override]
     public function resolve(ActionDescriptor $descriptor): ?OperationConvention
     {
         $action = $descriptor->method?->getName();
@@ -49,8 +43,9 @@ final readonly class ResourceConventionResolver implements OperationConventionRe
             return null;
         }
 
-        // Verb gate: the route must use the conventional verb for this action.
-        if (array_intersect($convention['verbs'], $descriptor->route->methods()) === []) {
+        $emittedVerb = $descriptor->httpMethod?->forDisplay();
+
+        if ($emittedVerb === null || !in_array($emittedVerb, $convention['verbs'], true)) {
             return null;
         }
 
@@ -66,8 +61,7 @@ final readonly class ResourceConventionResolver implements OperationConventionRe
     }
 
     /**
-     * The singular resource noun derived from the controller short name (`PostController` → `Post`),
-     * or null when no controller is available or the name reduces to nothing.
+     * Resource noun from the controller short name (`PostController` → `Post`), or null if unavailable.
      */
     private function resourceNoun(ActionDescriptor $descriptor): ?string
     {

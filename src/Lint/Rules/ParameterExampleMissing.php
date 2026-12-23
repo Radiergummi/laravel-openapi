@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ParameterNode;
@@ -18,11 +19,14 @@ use function sprintf;
 /**
  * Reports parameters that have neither an `example` nor an `examples` value.
  *
- * Examples on parameters help API consumers understand what value to supply and make generated
- * documentation and mock servers immediately useful.
+ * Examples make generated documentation and mock servers immediately useful to API consumers.
  */
 final class ParameterExampleMissing implements Rule, ParameterRuleVisitor
 {
+    public string $id = 'parameter.example-missing';
+    public Severity $severity = Severity::Improvable;
+    public string $description = 'Parameter has no example.';
+
     /**
      * @return iterable<Finding>
      */
@@ -45,28 +49,13 @@ final class ParameterExampleMissing implements Rule, ParameterRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf('Parameter "%s" has no example value', $parameter->name),
             fixHint: 'Add an "example" or "examples" property to the parameter to improve documentation.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.example-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 4;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Parameter has no example.';
-    }
 }

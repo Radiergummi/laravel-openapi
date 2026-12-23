@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\PhpStan\Rules;
 
+use Override;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Rules\Rule;
@@ -16,13 +17,14 @@ use Radiergummi\OpenApi\PhpStan\Support\AttributeHelpers;
 use function assert;
 
 /**
- * Flags `#[Hide]` usages that set both `only` and `except`. Mirrors {@see ExposeOnlyExceptRule}
- * — the runtime constructor throws `LogicException` when reflected, but only at spec generation.
+ * Flags `#[Hide]` usages that set both `only` and `except`. Mirrors {@see ExposeOnlyExceptRule}:
+ * the runtime constructor throws `LogicException` when reflected, but only at spec generation.
  *
  * @implements Rule<Node\Attribute>
  */
 final class HideOnlyExceptRule implements Rule
 {
+    #[Override]
     public function getNodeType(): string
     {
         return Node\Attribute::class;
@@ -33,6 +35,7 @@ final class HideOnlyExceptRule implements Rule
      *
      * @throws ShouldNotHappenException
      */
+    #[Override]
     public function processNode(Node $node, Scope $scope): array
     {
         assert($node instanceof Node\Attribute);

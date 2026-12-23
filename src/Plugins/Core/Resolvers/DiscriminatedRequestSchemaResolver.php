@@ -7,9 +7,11 @@ namespace Radiergummi\OpenApi\Plugins\Core\Resolvers;
 use Closure;
 use InvalidArgumentException;
 use OpenApi\Annotations as OA;
+use Override;
 use Radiergummi\OpenApi\Attributes\RequestBody;
 use Radiergummi\OpenApi\Attributes\RequestField;
 use Radiergummi\OpenApi\Attributes\RequestVariant;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Contracts\Registry\RefSchemaResolver;
 use Radiergummi\OpenApi\Contracts\Registry\RequestSchemaResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
@@ -20,6 +22,7 @@ use Radiergummi\OpenApi\Plugins\Core\Support\RequestFieldObjectBuilder;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Registry\ResolvedSchema;
+use ReflectionAttribute;
 use ReflectionMethod;
 
 use function array_map;
@@ -28,24 +31,24 @@ use function preg_replace;
 use function ucfirst;
 
 /**
- * Builds a discriminated (`oneOf` + `discriminator`) request body from a method-level
- * `#[RequestBody(discriminator: '…')]` plus repeatable `#[RequestVariant]`s. Each variant becomes
- * one branch — an inline object built from `#[RequestField]`s, or a class-string resolved through
- * the ref-resolver chain (Task 4). Registered ahead of the flat request-field/FormRequest
- * resolvers; defers (returns null) when the method carries no discriminator.
+ * Builds a discriminated (`oneOf` + `discriminator`) request body from
+ * `#[RequestBody(discriminator: '…')]` plus `#[RequestVariant]`s.
+ * Defers (returns null) when the method carries no discriminator.
  */
 final readonly class DiscriminatedRequestSchemaResolver implements RequestSchemaResolver
 {
     /**
-     * @param Closure(): list<RefSchemaResolver> $refSchemaResolvers Lazy chain consulted for class-string branches.
+     * @param Closure(): list<RefSchemaResolver> $refSchemaResolvers
      */
     public function __construct(
         private ComponentSchemaRegistry $registry,
         private Closure $refSchemaResolvers,
         private FindingsCollector $findings,
+        private RequestFieldObjectBuilder $objectBuilder,
     ) {}
 
     /** @throws InvalidArgumentException */
+    #[Override]
     public function resolveRequestSchema(ActionDescriptor $descriptor): ?ResolvedSchema
     {
         $method = $descriptor->method;
@@ -62,7 +65,7 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
         }
 
         $variants = array_map(
-            static fn($attribute): RequestVariant => $attribute->newInstance(),
+            static fn(ReflectionAttribute $attribute): RequestVariant => $attribute->newInstance(),
             $method->getAttributes(RequestVariant::class),
         );
 
@@ -82,8 +85,7 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
 
         $wrapperKey = $this->wrapperKey($method);
 
-        // Seed with the wrapper key so any branch that would produce the same component key is
-        // detected as a collision and emits a finding instead of silently clobbering the wrapper.
+        // Pre-seed with the wrapper key to detect branch key collisions with the wrapper itself.
         $usedBranchKeys = [$wrapperKey => true];
 
         foreach ($variants as $variant) {
@@ -96,7 +98,10 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
             $seen[$variant->value] = true;
 
             if ($variant->isMalformed()) {
-                $this->emit($descriptor, "#[RequestVariant] '{$variant->value}' must supply exactly one of schema/fields");
+                $this->emit(
+                    $descriptor,
+                    "#[RequestVariant] '{$variant->value}' must supply exactly one of schema/fields",
+                );
 
                 continue;
             }
@@ -105,7 +110,10 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
                 $ref = $this->resolveClassRef($variant->schema);
 
                 if ($ref === null) {
-                    $this->emit($descriptor, "#[RequestVariant] '{$variant->value}' schema '{$variant->schema}' is not resolvable to a component");
+                    $this->emit(
+                        $descriptor,
+                        "#[RequestVariant] '{$variant->value}' schema '{$variant->schema}' is not resolvable to a component",
+                    );
 
                     continue;
                 }
@@ -113,7 +121,10 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
                 $key = $this->branchKey($method, $variant->value);
 
                 if (isset($usedBranchKeys[$key])) {
-                    $this->emit($descriptor, "#[RequestVariant] '{$variant->value}' maps to a component key that collides with another variant or the request-body wrapper; use a value that stays distinct after non-alphanumeric characters are removed");
+                    $this->emit(
+                        $descriptor,
+                        "#[RequestVariant] '{$variant->value}' maps to a component key that collides with another variant or the request-body wrapper; use a value that stays distinct after non-alphanumeric characters are removed",
+                    );
 
                     continue;
                 }
@@ -144,6 +155,59 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
         );
     }
 
+    private function readRequestBody(ReflectionMethod $method): ?RequestBody
+    {
+        $attributes = $method->getAttributes(RequestBody::class);
+
+        if ($attributes === []) {
+            return null;
+        }
+
+        /** @var RequestBody $instance */
+        $instance = $attributes[0]->newInstance();
+
+        return $instance;
+    }
+
+    private function emit(ActionDescriptor $descriptor, string $message): void
+    {
+        $this->findings->emit(
+            new Finding(
+                ruleId: 'request.discriminator-malformed',
+                severity: Severity::Underspecified,
+                message: $message,
+                location: FindingLocation::fromDescriptor($descriptor),
+                fixHint: 'Give each #[RequestVariant] a unique value and exactly one of schema/fields.',
+            ),
+        );
+    }
+
+    private function wrapperKey(ReflectionMethod $method): string
+    {
+        return $method->getDeclaringClass()->getShortName() . ucfirst($method->getName()) . 'RequestBody';
+    }
+
+    /**
+     * @param class-string $class
+     */
+    private function resolveClassRef(string $class): ?string
+    {
+        foreach (($this->refSchemaResolvers)() as $resolver) {
+            if ($resolver->canResolve($class)) {
+                return $resolver->resolveRef($class);
+            }
+        }
+
+        return null;
+    }
+
+    private function branchKey(ReflectionMethod $method, string $value): string
+    {
+        $suffix = ucfirst((string) preg_replace('/[^A-Za-z0-9]/', '', $value));
+
+        return $method->getDeclaringClass()->getShortName() . ucfirst($method->getName()) . 'Request' . $suffix;
+    }
+
     /**
      * @param non-empty-string $discriminatorProperty
      *
@@ -163,18 +227,20 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
             }
         }
 
-        // Auto-inject the discriminator property as a single-value enum string — author override
-        // wins, so only inject when the branch does not already declare it.
+        // Inject the discriminator property as a single-value enum unless the branch already declares it.
         if (!$hasDiscriminator) {
-            array_unshift($fields, new RequestField(
-                name: $discriminatorProperty,
-                required: true,
-                type: 'string',
-                enum: [$variant->value],
-            ));
+            array_unshift(
+                $fields,
+                new RequestField(
+                    name: $discriminatorProperty,
+                    required: true,
+                    type: 'string',
+                    enum: [$variant->value],
+                ),
+            );
         }
 
-        [$properties, $required] = RequestFieldObjectBuilder::propertiesAndRequired($fields);
+        [$properties, $required] = $this->objectBuilder->propertiesAndRequired($fields);
 
         $schemaProps = ['type' => 'object', 'properties' => $properties];
 
@@ -185,58 +251,5 @@ final readonly class DiscriminatedRequestSchemaResolver implements RequestSchema
         $this->registry->registerNamed($key, new OA\Schema($schemaProps));
 
         return $this->registry->qualifyKey($key);
-    }
-
-    /**
-     * Walks the ref-resolver chain and returns the first matching `$ref` string, or null.
-     *
-     * @param class-string $class
-     */
-    private function resolveClassRef(string $class): ?string
-    {
-        foreach (($this->refSchemaResolvers)() as $resolver) {
-            if ($resolver->canResolve($class)) {
-                return $resolver->resolveRef($class);
-            }
-        }
-
-        return null;
-    }
-
-    private function readRequestBody(ReflectionMethod $method): ?RequestBody
-    {
-        $attributes = $method->getAttributes(RequestBody::class);
-
-        if ($attributes === []) {
-            return null;
-        }
-
-        /** @var RequestBody $instance */
-        $instance = $attributes[0]->newInstance();
-
-        return $instance;
-    }
-
-    private function wrapperKey(ReflectionMethod $method): string
-    {
-        return $method->getDeclaringClass()->getShortName() . ucfirst($method->getName()) . 'RequestBody';
-    }
-
-    private function branchKey(ReflectionMethod $method, string $value): string
-    {
-        $suffix = ucfirst((string) preg_replace('/[^A-Za-z0-9]/', '', $value));
-
-        return $method->getDeclaringClass()->getShortName() . ucfirst($method->getName()) . 'Request' . $suffix;
-    }
-
-    private function emit(ActionDescriptor $descriptor, string $message): void
-    {
-        $this->findings->emit(new Finding(
-            ruleId: 'request.discriminator-malformed',
-            level: 2,
-            message: $message,
-            location: FindingLocation::fromDescriptor($descriptor),
-            fixHint: 'Give each #[RequestVariant] a unique value and exactly one of schema/fields.',
-        ));
     }
 }

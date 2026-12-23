@@ -6,23 +6,28 @@ namespace Radiergummi\OpenApi\Support\Generator;
 
 use BackedEnum;
 use OpenApi\Annotations as OA;
-use Radiergummi\OpenApi\Attributes\PathParam;
-use Radiergummi\OpenApi\Attributes\QueryParam;
-use Radiergummi\OpenApi\Attributes\RequestField;
-use Radiergummi\OpenApi\Attributes\ResponseField;
+
+use function is_bool;
+use function Radiergummi\OpenApi\is_undefined;
+use function str_starts_with;
+use function substr;
 
 /**
- * Carries all JSON-Schema field metadata expressible via scoped field
- * attributes ({@see RequestField}, {@see ResponseField}, {@see PathParam}, {@see QueryParam}).
+ * Carries JSON-Schema field metadata from scoped field attributes. Null means "not set":
+ * {@see toOpenApi()} omits null keys so extractors' inferred values are preserved.
  *
- * Null means "not set": {@see toOpenApi()} omits null keys so extractors' inferred values are
- * preserved. `enum` entries are any JSON-Schema scalar (`bool`, `float`, `int`, `string`) or a
- * {@see BackedEnum} case; {@see toOpenApi()} converts BackedEnum cases to their backing values.
+ * @internal
  */
 final readonly class SchemaDescriptor
 {
     /**
      * @param null|list<BackedEnum|bool|float|int|string> $enum
+     * @param null|array<string, mixed>                   $x                    Vendor extensions (`x-*`); keys stored
+     *                                                                          stripped (swagger-php re-adds `x-` on
+     *                                                                          serialize).
+     * @param null|bool|string                            $additionalProperties Map-value override: bool or a type
+     *                                                                          string wrapped into a value schema.
+     *                                                                          `null` leaves inference untouched.
      */
     public function __construct(
         public ?string $title = null,
@@ -47,19 +52,17 @@ final readonly class SchemaDescriptor
         public ?bool $uniqueItems = null,
         public ?bool $readOnly = null,
         public ?bool $writeOnly = null,
+        public ?array $x = null,
+        public bool|string|null $additionalProperties = null,
     ) {}
 
     /**
-     * Builds a standalone `OA\Schema` from this descriptor, applying the OAS 3.1
-     * `type: [..., 'null']` shape when `$this->nullable === true`.
-     *
-     * `toOpenApi()` deliberately omits `nullable`; this helper is the canonical
-     * place to apply it for callers that produce a `Schema` (parameter resolvers)
-     * rather than a `Property` ({@see applyTo()}).
+     * Builds a standalone `OA\Schema`, applying the OAS 3.1 `type: [..., 'null']` shape when
+     * nullable. Use this for parameter resolvers; use {@see applyTo()} for properties.
      */
     public function toSchema(): OA\Schema
     {
-        $schema = new OA\Schema(['type' => 'string', ...$this->toOpenApi()]);
+        $schema = new OA\Schema($this->toOpenApi());
 
         if (($items = $this->itemsSchema()) !== null) {
             $schema->items = $items;
@@ -69,23 +72,10 @@ final readonly class SchemaDescriptor
             NullableSchema::applyTo($schema);
         }
 
+        $this->applyAdditionalProperties($schema);
+        $this->applyVendorExtensions($schema);
+
         return $schema;
-    }
-
-    /**
-     * The `items` schema for an `array` type. Always present for an array (a permissive `{}` when
-     * no element type is declared), because swagger-php rejects an items-less array and would
-     * hard-fail generation.
-     */
-    private function itemsSchema(): ?OA\Items
-    {
-        if ($this->type !== 'array') {
-            return null;
-        }
-
-        return $this->items !== null
-            ? new OA\Items(['type' => $this->items])
-            : new OA\Items([]);
     }
 
     /** @return array<string, mixed> */
@@ -111,7 +101,7 @@ final readonly class SchemaDescriptor
             'uniqueItems' => $this->uniqueItems,
             'readOnly' => $this->readOnly,
             'writeOnly' => $this->writeOnly,
-        ], static fn($value) => $value !== null);
+        ], static fn(mixed $value): bool => $value !== null);
 
         if ($this->enum !== null) {
             $out['enum'] = array_map(
@@ -124,14 +114,20 @@ final readonly class SchemaDescriptor
         return $out;
     }
 
+    /** swagger-php rejects an items-less array; falls back to a permissive `{}` when no type. */
+    private function itemsSchema(): ?OA\Items
+    {
+        if ($this->type !== 'array') {
+            return null;
+        }
+
+        return $this->items !== null
+            ? new OA\Items(['type' => $this->items])
+            : new OA\Items([]);
+    }
+
     /**
-     * Applies this descriptor's non-null fields onto an existing `OA\Property`, and switches the
-     * property to the nullable shape when `$this->nullable === true`.
-     *
-     * Used by the field-attribute consumers ({@see RequestField}, {@see ResponseField},
-     * {@see ResourceField}, {@see RequestField}-on-constants) to mutate a `new OA\Property([…])`
-     * into its fully-described form without each caller re-implementing the `toOpenApi()` + nullable
-     * dance.
+     * Applies this descriptor's non-null fields onto an existing `OA\Property`, including nullable.
      */
     public function applyTo(OA\Property $property): void
     {
@@ -146,5 +142,50 @@ final readonly class SchemaDescriptor
         if ($this->nullable === true) {
             NullableSchema::applyTo($property);
         }
+
+        $this->applyAdditionalProperties($property);
+        $this->applyVendorExtensions($property);
+    }
+
+    /**
+     * Writes `additionalProperties` onto the target unconditionally (author override wins).
+     * Public for {@see UriParametersExtractor}, which builds parameter schemas directly.
+     */
+    public function applyAdditionalProperties(OA\Schema|OA\Property $target): void
+    {
+        $value = $this->additionalPropertiesValue();
+
+        if ($value !== null) {
+            $target->additionalProperties = $value;
+        }
+    }
+
+    /** Bool passes through; a type string is wrapped into a value schema. `null` means "not set". */
+    private function additionalPropertiesValue(): bool|OA\AdditionalProperties|null
+    {
+        return match (true) {
+            $this->additionalProperties === null => null,
+            is_bool($this->additionalProperties) => $this->additionalProperties,
+            default => new OA\AdditionalProperties(['type' => $this->additionalProperties]),
+        };
+    }
+
+    /**
+     * Merges vendor extensions onto swagger-php's `$x` bag. Keys are stored `x-`-stripped because
+     * swagger-php re-adds the prefix on serialize. Public for {@see UriParametersExtractor}.
+     */
+    public function applyVendorExtensions(OA\Schema|OA\Property $target): void
+    {
+        if ($this->x === null) {
+            return;
+        }
+
+        $bag = is_undefined($target->x) ? [] : $target->x;
+
+        foreach ($this->x as $key => $value) {
+            $bag[str_starts_with($key, 'x-') ? substr($key, 2) : $key] = $value;
+        }
+
+        $target->x = $bag;
     }
 }

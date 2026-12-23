@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint;
 use Illuminate\Contracts\Support\Arrayable;
 use JsonSerializable;
 use Override;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 
 /**
  * @implements Arrayable<string, mixed>
@@ -14,9 +15,7 @@ use Override;
 final readonly class Finding implements Arrayable, JsonSerializable
 {
     /**
-     * Context keys identifying the source property a finding was derived from. Stamped by
-     * {@see Rules\AbstractFieldRule} so a property-scoped suppression can match the finding
-     * structurally.
+     * Context keys stamped by {@see Rules\AbstractFieldRule} for property-scoped suppression matching.
      */
     public const string CONTEXT_SOURCE_CLASS = 'sourceClass';
 
@@ -27,7 +26,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
      */
     public function __construct(
         public string $ruleId,
-        public int $level,
+        public Severity $severity,
         public string $message,
         public FindingLocation $location = new FindingLocation(),
         public ?string $fixHint = null,
@@ -36,16 +35,13 @@ final readonly class Finding implements Arrayable, JsonSerializable
     ) {}
 
     /**
-     * Return a copy of this finding whose location has been enriched with default values
-     * (file, line, route info) from `$defaults`.
-     *
-     * Fields that the rule already set explicitly are preserved.
+     * Return a copy with location fields back-filled from `$defaults`; explicitly-set fields are preserved.
      */
     public function withLocationDefaults(FindingLocation $defaults): self
     {
         return new self(
             ruleId: $this->ruleId,
-            level: $this->level,
+            severity: $this->severity,
             message: $this->message,
             location: $this->location->withDefaults($defaults),
             fixHint: $this->fixHint,
@@ -55,16 +51,13 @@ final readonly class Finding implements Arrayable, JsonSerializable
     }
 
     /**
-     * Return a copy of this finding with a different severity level.
-     *
-     * All other fields are preserved. Used by the lint command to apply `severity_overrides`
-     * from config after findings are collected.
+     * Return a copy with a different severity (used to apply config `severity_overrides`).
      */
-    public function withLevel(int $level): self
+    public function withSeverity(Severity $severity): self
     {
         return new self(
             ruleId: $this->ruleId,
-            level: $level,
+            severity: $severity,
             message: $this->message,
             location: $this->location,
             fixHint: $this->fixHint,
@@ -74,8 +67,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
     }
 
     /**
-     * Return a copy of this finding with extra context entries merged in.
-     * Existing keys are overwritten by `$extra`.
+     * Return a copy with extra context entries merged in; existing keys are overwritten.
      *
      * @param array<string, mixed> $extra
      */
@@ -83,7 +75,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
     {
         return new self(
             ruleId: $this->ruleId,
-            level: $this->level,
+            severity: $this->severity,
             message: $this->message,
             location: $this->location,
             fixHint: $this->fixHint,
@@ -92,14 +84,11 @@ final readonly class Finding implements Arrayable, JsonSerializable
         );
     }
 
-    /**
-     * Return a copy of this finding tagged with a spec name.
-     */
     public function withSpec(?string $spec): self
     {
         return new self(
             ruleId: $this->ruleId,
-            level: $this->level,
+            severity: $this->severity,
             message: $this->message,
             location: $this->location,
             fixHint: $this->fixHint,
@@ -122,7 +111,7 @@ final readonly class Finding implements Arrayable, JsonSerializable
     {
         return [
             'rule_id' => $this->ruleId,
-            'level' => $this->level,
+            'level' => $this->severity->value,
             'message' => $this->message,
             'fix_hint' => $this->fixHint,
             'location' => $this->location->toArray(),

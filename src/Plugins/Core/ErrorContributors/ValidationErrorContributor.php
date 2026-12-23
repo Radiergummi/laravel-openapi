@@ -11,16 +11,14 @@ use Illuminate\Validation\ValidationException;
 use Override;
 use Radiergummi\OpenApi\Contracts\Registry\ErrorResponseContributor;
 use Radiergummi\OpenApi\Errors\ErrorDescriptor;
+use Radiergummi\OpenApi\Plugins\Core\Support\InlineValidatorRulesReader;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use ReflectionNamedType;
 
 /**
- * Infers a 422 Validation Failed error response from the presence of a FormRequest parameter.
- *
- * When a controller action declares a {@see FormRequest} subclass as a parameter, Laravel will
- * automatically validate the request and throw a {@see ValidationException} on failure. This
- * contributor detects that pattern and emits the corresponding {@see ErrorDescriptor} based on
- * `config('openapi.exception_responses')[ValidationException::class]`.
+ * Infers a 422 error response from a {@see FormRequest} parameter or a whitelisted inline
+ * `validate()` call. A degraded scan (call matched, rules unreadable) still emits the 422:
+ * the call itself guarantees the {@see ValidationException}.
  */
 #[Scoped]
 final readonly class ValidationErrorContributor implements ErrorResponseContributor
@@ -29,6 +27,7 @@ final readonly class ValidationErrorContributor implements ErrorResponseContribu
      * @param array<string, array{status: int, description: string}> $exceptionMap
      */
     public function __construct(
+        private InlineValidatorRulesReader $inlineValidatorRulesReader,
         #[Config('openapi.exception_responses', default: [])]
         private array $exceptionMap = [],
     ) {}
@@ -39,7 +38,7 @@ final readonly class ValidationErrorContributor implements ErrorResponseContribu
     #[Override]
     public function contribute(ActionDescriptor $descriptor): array
     {
-        if (!$this->hasFormRequestParameter($descriptor)) {
+        if (!$this->hasFormRequestParameter($descriptor) && !$this->hasInlineValidateCall($descriptor)) {
             return [];
         }
 
@@ -80,5 +79,17 @@ final readonly class ValidationErrorContributor implements ErrorResponseContribu
         }
 
         return false;
+    }
+
+    /**
+     * True when the method body contains a whitelisted inline `validate()` call shape.
+     */
+    private function hasInlineValidateCall(ActionDescriptor $descriptor): bool
+    {
+        if ($descriptor->method === null) {
+            return false;
+        }
+
+        return $this->inlineValidatorRulesReader->read($descriptor->method) !== null;
     }
 }

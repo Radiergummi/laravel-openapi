@@ -12,8 +12,11 @@ use Illuminate\Validation\Rules\In;
 use Illuminate\Validation\Rules\NotIn;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\Rules\Unique;
+use Psr\Log\NullLogger;
 use Radiergummi\OpenApi\Support\Extraction\FieldDescriptor;
 use Radiergummi\OpenApi\Support\Extraction\ValidationRulesToSchema;
+use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
+use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
 
 uses()->group('openapi');
 
@@ -508,6 +511,62 @@ it('honors except() on Rule::enum()', function (): void {
 
 // endregion
 
+// region Rule::enum() → shared reusable component ($ref) — #35
+
+/** Builds a mapper wired to a registry so full-set backed enums are promoted to components. */
+function wiredMapper(ComponentSchemaRegistry $registry): ValidationRulesToSchema
+{
+    return new ValidationRulesToSchema(
+        schemaFromType: new JsonSchemaFromType(new NullLogger(), $registry),
+    );
+}
+
+it('promotes a full-set Rule::enum() to a shared component $ref when wired (#35)', function (): void {
+    $registry = new ComponentSchemaRegistry();
+    $d        = field(wiredMapper($registry), [new Enum(StringBackedFixtureEnum::class)]);
+
+    $component = json_decode(
+        json_encode(collect($registry->all())->firstWhere('schema', 'StringBackedFixtureEnum')),
+        true,
+    );
+
+    expect($d->ref)->toBe('#/components/schemas/StringBackedFixtureEnum')
+        ->and($d->enum)->toBeNull()
+        ->and($component['type'])->toBe('string')
+        ->and($component['enum'])->toBe(['draft', 'published', 'archived']);
+});
+
+it('keeps an only() subset inline rather than referencing the full component (#35)', function (): void {
+    $registry = new ComponentSchemaRegistry();
+    $rule     = Rule::enum(StringBackedFixtureEnum::class)->only([StringBackedFixtureEnum::Draft]);
+    $d        = field(wiredMapper($registry), [$rule]);
+
+    expect($d->ref)->toBeNull()
+        ->and($d->enum)->toBe(['draft'])
+        ->and($registry->all())->toBe([]);
+});
+
+it('keeps an except() subset inline rather than referencing the full component (#35)', function (): void {
+    $registry = new ComponentSchemaRegistry();
+    $rule     = Rule::enum(StringBackedFixtureEnum::class)->except([StringBackedFixtureEnum::Archived]);
+    $d        = field(wiredMapper($registry), [$rule]);
+
+    expect($d->ref)->toBeNull()
+        ->and($d->enum)->toBe(['draft', 'published'])
+        ->and($registry->all())->toBe([]);
+});
+
+it('keeps a unit enum inline — only backed enums become components (#35)', function (): void {
+    $registry = new ComponentSchemaRegistry();
+    $d        = field(wiredMapper($registry), [new Enum(UnitFixtureEnum::class)]);
+
+    expect($d->ref)->toBeNull()
+        ->and($d->enum)->toBe(['Alpha', 'Beta'])
+        ->and($registry->all())->toBe([]);
+});
+
+// endregion
+
 // region Rule-order independence — OAPI-004
 
 it('routes min/max to minItems/maxItems when array is declared AFTER (OAPI-004)', function (): void {
@@ -628,6 +687,24 @@ it('composes a deep mixed path (items.*.address.city) into array-of-object with 
         ->and($address->type)->toBe('object')
         ->and($address->properties)->toHaveKey('city')
         ->and($address->properties['city']->type)->toBe('string');
+});
+
+it('lets a wildcard key win the type over a conflicting scalar rule on the parent', function (): void {
+    // `a => 'string'` and `a.*.b => 'integer'` conflict: in Laravel `a.*` means `a` is a list, so
+    // the wildcard's array shape wins over the parent's scalar `string` rule (#271). The parent
+    // must not emit `type: string` with `items` grafted on.
+    $result = $this->mapper->process([
+        'a'       => 'string',
+        'a.*.b'   => 'integer',
+    ]);
+
+    $a = $result['fields']['a'];
+
+    expect($a->type)->toBe('array')
+        ->and($a->items)->not->toBeNull()
+        ->and($a->items->type)->toBe('object')
+        ->and($a->items->properties)->toHaveKey('b')
+        ->and($a->items->properties['b']->type)->toBe('integer');
 });
 
 it('merges a parent rule with its nested children on one descriptor', function (): void {

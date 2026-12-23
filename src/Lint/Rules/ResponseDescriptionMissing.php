@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ResponseNode;
@@ -15,14 +16,15 @@ use function sprintf;
 use function trim;
 
 /**
- * Reports response objects that have no description.
- *
- * The OpenAPI 3.1 specification requires every Response Object to include a `description` field.
- * Missing descriptions make it harder for API consumers to understand what each status code means
- * for a given operation.
+ * Reports response objects that have no description. OAS 3.1 requires a `description` on every
+ * Response Object.
  */
 final class ResponseDescriptionMissing implements Rule, ResponseRuleVisitor
 {
+    public string $id = 'response.description-missing';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Response has no description. OAS 3.1 requires description on every Response Object.';
+
     /**
      * @return iterable<Finding>
      */
@@ -36,8 +38,8 @@ final class ResponseDescriptionMissing implements Rule, ResponseRuleVisitor
         $operation = $response->operation();
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Response %d on %s %s has no description',
                 $response->statusCode,
@@ -48,23 +50,6 @@ final class ResponseDescriptionMissing implements Rule, ResponseRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'response.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        // The OpenAPI 3.1 spec requires `description` on every Response Object —
-        // a missing one is a correctness error, not a documentation nicety.
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Response has no description. OAS 3.1 requires description on every Response Object.';
-    }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -20,6 +21,10 @@ use function sprintf;
  */
 final class ResponseStatusUnconventional implements Rule, ResponseRuleVisitor
 {
+    public string $id = 'response.status-unconventional';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'Response uses a status code that is unusual for the HTTP method.';
+
     /**
      * @return iterable<Finding>
      */
@@ -42,11 +47,10 @@ final class ResponseStatusUnconventional implements Rule, ResponseRuleVisitor
             return;
         }
 
-        // Only emit if the ONLY 2xx response on the operation is 200
         $successCodes = [];
 
         foreach ($operation->responses as $operationResponse) {
-            if ($operationResponse->isSuccess()) {
+            if ($operationResponse->isSuccess) {
                 $successCodes[] = (string) $operationResponse->statusCode;
             }
         }
@@ -55,7 +59,7 @@ final class ResponseStatusUnconventional implements Rule, ResponseRuleVisitor
             return;
         }
 
-        // Returning the deleted/created resource as a body in 200 is valid REST — only flag
+        // Returning the deleted/created resource as a body in 200 is valid REST; only flag
         // when the 200 response carries no schema/body (truly empty success response).
         if ($response->fields !== [] || $response->schemaRef !== null) {
             return;
@@ -64,8 +68,8 @@ final class ResponseStatusUnconventional implements Rule, ResponseRuleVisitor
         $expected = $method === HttpMethod::Post ? '201' : '204';
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Operation %s %s uses status 200 as its only success response; consider using %s instead',
                 $method->forDisplay(),
@@ -80,21 +84,6 @@ final class ResponseStatusUnconventional implements Rule, ResponseRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'response.status-unconventional';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Response uses a status code that is unusual for the HTTP method.';
-    }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ApiNode;
@@ -23,6 +24,10 @@ use const FILTER_VALIDATE_URL;
 
 final class ServerInvalidUrl implements Rule, ApiRuleVisitor
 {
+    public string $id = 'server.invalid-url';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'A servers[].url is malformed.';
+
     /**
      * @return iterable<Finding>
      */
@@ -42,16 +47,12 @@ final class ServerInvalidUrl implements Rule, ApiRuleVisitor
                 continue;
             }
 
-            // Relative URL references (e.g. /v1, /api/v0) are explicitly
-            // permitted by OpenAPI 3.x — accept any non-empty path-rooted string.
+            // OpenAPI 3.x explicitly permits relative paths (e.g., /v1).
             if (str_starts_with($url, '/')) {
                 continue;
             }
 
-            // Replace {var} template segments with a placeholder before
-            // validation so that https://{region}.example.com is treated
-            // as a valid URL (stripping entirely would leave https://.example.com).
-            // Guard against preg_replace returning null on PCRE error.
+            // Replace {var} segments before validation; stripping them would leave an invalid host.
             $stripped = preg_replace('/\{[^}]+}/', 'placeholder', $url) ?? $url;
 
             if (filter_var($stripped, FILTER_VALIDATE_URL) !== false) {
@@ -59,29 +60,14 @@ final class ServerInvalidUrl implements Rule, ApiRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf('Server URL "%s" is not a valid URL.', $url),
-                fixHint: 'Provide a fully-qualified URL (e.g. https://api.example.com/v1), a relative path (e.g. /api/v0), or a valid URL template.',
+                fixHint: 'Provide a fully-qualified URL (e.g., https://api.example.com/v1), a relative path (e.g., /api/v0), or a valid URL template.',
             );
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'server.invalid-url';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A servers[].url is malformed.';
-    }
 }

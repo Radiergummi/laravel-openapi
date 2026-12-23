@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use Override;
 use Radiergummi\OpenApi\Attributes\ExternalDocs;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -22,6 +23,10 @@ use const FILTER_VALIDATE_URL;
 
 final class ExternaldocsInvalidUrl implements Rule, OperationRuleVisitor
 {
+    public string $id = 'externaldocs.invalid-url';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'externalDocs.url is not a valid URL.';
+
     /**
      * @return iterable<Finding>
      */
@@ -59,34 +64,19 @@ final class ExternaldocsInvalidUrl implements Rule, OperationRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'ExternalDocs URL "%s" on %s::%s() is not a valid HTTP(S) URL',
                     $url,
                     $operation->descriptor->controller?->getName() ?? '(unknown)',
                     $operation->descriptor->method->getName(),
                 ),
-                fixHint: 'Provide a fully-qualified URL (e.g. https://example.com/docs).',
+                fixHint: 'Provide a fully-qualified URL (e.g., https://example.com/docs).',
             );
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'externaldocs.invalid-url';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'externalDocs.url is not a valid URL.';
-    }
 }

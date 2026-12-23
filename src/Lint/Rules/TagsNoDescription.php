@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -16,13 +17,14 @@ use function sprintf;
 use function trim;
 
 /**
- * Reports top-level tags that have no description.
- *
- * Tags without descriptions reduce the usefulness of generated API documentation. Every tag
- * declared in the root `tags` array should include a meaningful description.
+ * Reports top-level tags declared in the root `tags` array without a description.
  */
 final class TagsNoDescription implements Rule, ApiRuleVisitor
 {
+    public string $id = 'tags.no-description';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Document-level tag has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -37,8 +39,8 @@ final class TagsNoDescription implements Rule, ApiRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf('Tag "%s" has no description', $tagName),
                 location: new FindingLocation(jsonPointer: '#/tags/' . $index),
                 fixHint: 'Add a description to the tag to improve API documentation.',
@@ -46,21 +48,6 @@ final class TagsNoDescription implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'tags.no-description';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Document-level tag has no description.';
-    }
 }

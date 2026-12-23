@@ -10,11 +10,8 @@ use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocTagValueNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 
 /**
- * A parsed PHPDoc comment, exposing the tag/type nodes the library reads.
- *
- * Wraps a phpstan/phpdoc-parser {@see PhpDocNode}. Typed accessors cover the tags
- * read today; {@see tagValues()} exposes raw value nodes so future complex-shape
- * tag readers build on the same parse rather than re-tokenising.
+ * A parsed PHPDoc comment, exposing typed accessors for the tags the library reads.
+ * Use {@see tagValues()} for tags not covered by the typed accessors.
  *
  * @internal
  */
@@ -28,11 +25,23 @@ final readonly class ParsedDocBlock
     }
 
     /**
-     * The type node of the first `@return` tag, or null when there is none.
+     * The type node of the first `return` tag, or null when there is none.
      */
     public function returnType(): ?TypeNode
     {
         foreach ($this->node->getReturnTagValues() as $tag) {
+            return $tag->type;
+        }
+
+        return null;
+    }
+
+    /**
+     * The type node of the first `@var` tag, or null when there is none.
+     */
+    public function varType(): ?TypeNode
+    {
+        foreach ($this->node->getVarTagValues() as $tag) {
             return $tag->type;
         }
 
@@ -56,8 +65,33 @@ final readonly class ParsedDocBlock
     }
 
     /**
-     * Reason text from a `deprecated` PHPDoc tag: the trailing text, `''` for a bare tag,
-     * or null when no such tag is present.
+     * Each `@param` tag's description text, keyed by bare parameter name (no leading `$`).
+     *
+     * Trimmed; entries without a description are skipped. The `@param` *type* is not exposed:
+     * parameter types already come from the signature, `where` constraints, or route-model binding.
+     *
+     * @return array<string, string>
+     */
+    public function paramDescriptions(): array
+    {
+        $descriptions = [];
+
+        foreach ($this->node->getParamTagValues() as $tag) {
+            $name = ltrim($tag->parameterName, '$');
+            $description = trim($tag->description);
+
+            if ($name === '' || $description === '') {
+                continue;
+            }
+
+            $descriptions[$name] = $description;
+        }
+
+        return $descriptions;
+    }
+
+    /**
+     * Reason from a `@deprecated` tag, `''` for a bare tag, or null when absent.
      */
     public function deprecation(): ?string
     {

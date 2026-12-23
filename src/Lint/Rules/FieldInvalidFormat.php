@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Attributes\FieldAttribute;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use ReflectionProperty;
@@ -16,8 +17,12 @@ use function sprintf;
 
 final class FieldInvalidFormat extends AbstractFieldRule
 {
-    /** @var list<string> Registered OAS 3.1 format values */
-    private const VALID_FORMATS = [
+    public string $id = 'field.invalid-format';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'format value is not a recognised OAS 3.1 format (custom formats are advisory but non-standard).';
+
+    /** @var list<string> */
+    private const array VALID_FORMATS = [
         'date-time',
         'date',
         'time',
@@ -46,11 +51,6 @@ final class FieldInvalidFormat extends AbstractFieldRule
         'uri-template',
     ];
 
-    #[Override]
-    public function description(): string
-    {
-        return 'format value is not a recognised OAS 3.1 format (custom formats are advisory but non-standard).';
-    }
 
     /**
      * @return iterable<Finding>
@@ -70,8 +70,8 @@ final class FieldInvalidFormat extends AbstractFieldRule
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Property %s::$%s uses non-standard format "%s" in #[%s]; consider using a registered OAS 3.1 format',
                 $property->getDeclaringClass()->getName(),
@@ -86,15 +86,5 @@ final class FieldInvalidFormat extends AbstractFieldRule
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'field.invalid-format';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 }

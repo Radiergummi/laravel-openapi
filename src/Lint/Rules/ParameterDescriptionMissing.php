@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ParameterNode;
@@ -16,12 +17,13 @@ use function trim;
 
 /**
  * Reports parameters that have no description.
- *
- * Parameters without descriptions make it harder for API consumers to understand what value to
- * provide and what effect it has.
  */
 final class ParameterDescriptionMissing implements Rule, ParameterRuleVisitor
 {
+    public string $id = 'parameter.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Parameter has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -33,28 +35,13 @@ final class ParameterDescriptionMissing implements Rule, ParameterRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf('Parameter "%s" has no description', $parameter->name),
             fixHint: 'Add a description to the parameter explaining what value it accepts and its effect.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Parameter has no description.';
-    }
 }

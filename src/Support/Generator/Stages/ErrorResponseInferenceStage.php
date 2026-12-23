@@ -4,15 +4,18 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Support\Generator\Stages;
 
+use Exception;
 use Illuminate\Container\Attributes\Scoped;
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
 use Override;
 use Radiergummi\OpenApi\Contracts\Generator\SpecStage;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Contracts\Registry\ErrorResponseContributor;
 use Radiergummi\OpenApi\Contracts\Registry\ErrorResponseResolver;
 use Radiergummi\OpenApi\Enums\ComponentType;
 use Radiergummi\OpenApi\Enums\HttpMethod;
+use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Errors\ErrorDescriptor;
 use Radiergummi\OpenApi\Errors\ErrorResponse;
 use Radiergummi\OpenApi\Generator\GenerationContext;
@@ -21,7 +24,6 @@ use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
 use Radiergummi\OpenApi\Lint\Rules\ErrorsResolverFailed;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
-use Throwable;
 
 use function is_array;
 use function ksort;
@@ -30,31 +32,19 @@ use function sprintf;
 /**
  * Drives the contributor chain and writes inferred error responses into each operation.
  *
- * Iterates every path item and operation in the assembled document. For each operation that
- * has a bound {@see ActionDescriptor}, it collects {@see ErrorDescriptor}s from every
- * registered {@see ErrorResponseContributor}, deduplicates by status (first contributor wins),
- * drops any status already declared by an explicit {@see OA\Response} attribute, resolves the
- * error envelope body via the {@see ErrorResponseResolver} chain, and appends the produced
- * responses to the operation.
- *
  * @internal
  */
 #[Scoped]
 final readonly class ErrorResponseInferenceStage implements SpecStage
 {
     /**
-     * Fix hint emitted with every `errors.resolver-failed` finding. Public, so the lint rule
-     * stub ({@see ErrorsResolverFailed}) can reference it without forcing a Support → Lint import.
+     * Public so {@see ErrorsResolverFailed} can reference it without a Support → Lint import.
      */
     public const string RESOLVER_FAILED_FIX_HINT
         = 'Fix the throwing ErrorResponseResolver — implementations must catch internally and'
         . ' return null on failure.';
 
-    /**
-     * Maps HTTP status codes to stable `components.responses` component names.
-     *
-     * Derived from the description text in `config('openapi.exception_responses')`.
-     */
+    /** Maps HTTP status codes to stable `components.responses` component names. */
     private const array STATUS_COMPONENT_NAMES = [
         400 => 'BadRequest',
         401 => 'Unauthorized',
@@ -117,7 +107,7 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
             return;
         }
 
-        // region Collect descriptors — first contributor wins per status (Precedence rule 2)
+        // region Collect descriptors (first contributor wins per status)
 
         /** @var array<int, ErrorDescriptor> $byStatus */
         $byStatus = [];
@@ -130,7 +120,7 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
 
         // endregion
 
-        // region Drop statuses already declared by explicit #[Response] (Precedence rule 1)
+        // region Drop statuses already declared by explicit #[Response]
 
         $existing = is_array($operation->responses) ? $operation->responses : [];
 
@@ -149,6 +139,14 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
         $additions = [];
 
         foreach ($byStatus as $descriptor) {
+            // A literal body read from the controller wins over the resolver-chain envelope and is
+            // inlined on this operation (never hoisted to a shared component): it is route-specific.
+            if ($descriptor->bodySchema !== null) {
+                $additions[] = $this->buildLiteralBodyResponse($descriptor);
+
+                continue;
+            }
+
             $body = $this->resolveBody($descriptor);
             $componentName = self::STATUS_COMPONENT_NAMES[$descriptor->status] ?? null;
             $additions[] = $this->buildResponse(
@@ -163,25 +161,31 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
 
     // region Body resolution helpers
 
+    /** Literal body from the controller; inlined, never hoisted to a shared component. */
+    private function buildLiteralBodyResponse(ErrorDescriptor $descriptor): OA\Response
+    {
+        return new OA\Response([
+            'response' => (string) $descriptor->status,
+            'description' => $descriptor->description,
+            'content' => [MediaType::Json->schema($descriptor->bodySchema)],
+        ]);
+    }
+
     /**
-     * Walks the resolver chain for one descriptor. First non-null wins. Returns null when every
-     * resolver passes — the stage then emits a bodyless response.
-     *
-     * The {@see ErrorResponseResolver} contract requires implementations to catch internally and
-     * return null on failure, but the stage defends against misbehaving resolvers anyway: a
-     * throwing resolver emits a `errors.resolver-failed` finding and the chain continues, matching
-     * the spec's promise that a single bad resolver does not abort the full generation run.
+     * Walks the resolver chain; first non-null wins. A thrown {@see Exception} emits a finding
+     * and continues (a bad resolver must not abort the run). {@see \Error}/TypeError propagates:
+     * programming bugs surface loudly rather than as silently missing bodies.
      */
     private function resolveBody(ErrorDescriptor $descriptor): ?ErrorResponse
     {
         foreach ($this->errorResponseResolvers as $resolver) {
             try {
                 $body = $resolver->resolveErrorResponse($descriptor);
-            } catch (Throwable $e) {
+            } catch (Exception $e) {
                 $this->findings->emit(
                     new Finding(
                         ruleId: 'errors.resolver-failed',
-                        level: 2,
+                        severity: Severity::Underspecified,
                         message: sprintf(
                             'Error-response resolver %s threw %s while resolving status %d: %s',
                             $resolver::class,
@@ -214,15 +218,9 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
     }
 
     /**
-     * Composes the resolver's body slice with the stage-owned fields: response key, default
-     * description, named-component registration.
-     *
-     * A named component is only used when the body is empty (description-only). When a resolver
-     * produces content, headers, or links, the response is inlined per operation to avoid
-     * first-write-wins collisions on the shared component — e.g. two operations at 422 with
-     * different resolver outputs (generic Error vs. ValidationError) would otherwise silently share
-     * the first registration. The shared schemas referenced inside the content (e.g.
-     * `$ref: '#/components/schemas/Error'`) are still reused; only the response wrapper is inlined.
+     * Builds the final response, hoisting to a named component only when the body is empty
+     * (description-only). Resolver-produced bodies are inlined per operation to avoid
+     * first-write-wins collisions on the shared component (e.g., two 422s with different envelopes).
      */
     private function buildResponse(
         ErrorDescriptor $descriptor,
@@ -233,8 +231,7 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
         $content = $headers = $links = null;
 
         if ($body !== null) {
-            // Only override the curated default description when the resolver supplied a non-empty
-            // string; OpenAPI 3.1 requires response.description to be non-empty.
+            // OpenAPI 3.1 requires response.description to be non-empty.
             if ($body->description !== null && $body->description !== '') {
                 $description = $body->description;
             }
@@ -254,11 +251,8 @@ final readonly class ErrorResponseInferenceStage implements SpecStage
 
         $hasBody = $content !== null || $headers !== null || $links !== null;
 
-        // Share via a named response component only when the body is empty (description-only).
-        // Resolver-produced bodies may vary by descriptor — e.g., validation vs. generic at
-        // status 422 — so we inline them per operation to avoid first-write-wins collisions on the
-        // shared component.
-        if ($componentName !== null && !$hasBody) {
+        // Only share a named component when there is no body and the description is canonical.
+        if ($componentName !== null && !$hasBody && $descriptor->shareableDescription) {
             $this->registry->registerNamedResponse(
                 $componentName,
                 new OA\Response([

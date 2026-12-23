@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -18,11 +19,15 @@ use function is_array;
 use function Radiergummi\OpenApi\is_undefined;
 
 /**
- * Reports schemas that declare an empty `enum` array, which makes the schema unsatisfiable — no
+ * Reports schemas that declare an empty `enum` array, which makes the schema unsatisfiable: no
  * value can ever be valid.
  */
 final class SchemaEnumEmpty implements Rule, FieldRuleVisitor, ComponentSchemaRuleVisitor
 {
+    public string $id = 'schema.enum-empty';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'A schema declares an empty enum (enum: []) and is unsatisfiable.';
+
     /**
      * @return iterable<Finding>
      */
@@ -31,8 +36,8 @@ final class SchemaEnumEmpty implements Rule, FieldRuleVisitor, ComponentSchemaRu
     {
         if ($this->isEmptyEnum($field->enum)) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Field "%s" declares an empty enum (enum: []) and is unsatisfiable',
                     $field->name,
@@ -44,27 +49,14 @@ final class SchemaEnumEmpty implements Rule, FieldRuleVisitor, ComponentSchemaRu
     }
 
     /**
-     * Returns true only when the enum was explicitly set to an empty array.
-     * A null value means the key was absent entirely — not an error.
-     *
      * @param null|list<mixed>|mixed $enum
      */
     private function isEmptyEnum(mixed $enum): bool
     {
-        return is_array($enum) && $enum === [];
+        return $enum === [];
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.enum-empty';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
     /**
      * @return iterable<Finding>
@@ -86,8 +78,8 @@ final class SchemaEnumEmpty implements Rule, FieldRuleVisitor, ComponentSchemaRu
 
         if ($this->isEmptyEnum($enum)) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Component schema "%s" declares an empty enum (enum: []) and is unsatisfiable',
                     $componentSchema->name,
@@ -98,9 +90,4 @@ final class SchemaEnumEmpty implements Rule, FieldRuleVisitor, ComponentSchemaRu
         }
     }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A schema declares an empty enum (enum: []) and is unsatisfiable.';
-    }
 }

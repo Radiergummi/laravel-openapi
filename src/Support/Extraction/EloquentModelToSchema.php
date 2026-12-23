@@ -6,6 +6,11 @@ namespace Radiergummi\OpenApi\Support\Extraction;
 
 use BackedEnum;
 use Illuminate\Container\Attributes\Scoped;
+use Illuminate\Database\Eloquent\Casts\AsArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsCollection;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
+use Illuminate\Database\Eloquent\Casts\AsStringable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use OpenApi\Annotations as OA;
@@ -18,6 +23,7 @@ use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
 use Radiergummi\OpenApi\Support\Generator\NullableSchema;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
+use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use Radiergummi\OpenApi\Support\Types\TypeNodeResolver;
 use ReflectionClass;
 use ReflectionException;
@@ -26,8 +32,12 @@ use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 use Symfony\Component\TypeInfo\Type;
 use Symfony\Component\TypeInfo\TypeResolver\TypeResolver;
 
+use function array_any;
 use function array_diff;
 use function array_filter;
+use function array_intersect;
+use function array_is_list;
+use function array_key_exists;
 use function array_keys;
 use function array_merge;
 use function array_unique;
@@ -37,21 +47,103 @@ use function enum_exists;
 use function explode;
 use function in_array;
 use function is_a;
+use function is_array;
+use function is_bool;
+use function is_float;
+use function is_int;
+use function is_string;
 use function ltrim;
-use function str_contains;
+use function Radiergummi\OpenApi\copy_schema_fields;
+use function Radiergummi\OpenApi\is_defined;
+use function Radiergummi\OpenApi\is_undefined;
 use function str_replace;
+use function str_starts_with;
+use function strtok;
 use function strtolower;
+use function substr;
+use function trim;
 use function ucwords;
 
 /**
- * Builds an OpenAPI schema for an Eloquent model from its metadata:
- * cast keys, fillable fields, appends, and docblock @property names.
+ * Builds an OpenAPI schema for an Eloquent model from its metadata: cast keys, fillable fields,
+ * appends, and docblock at-property names.
  *
  * @internal
  */
 #[Scoped]
 final class EloquentModelToSchema
 {
+    /**
+     * Keywords that constrain a single JSON Schema type class, mapped to the type members they can
+     * apply to. A keyword outside its class is inert, so it is dropped rather than emitted.
+     *
+     * @var array<string, list<string>>
+     */
+    private const array TYPE_SCOPED_KEYWORDS = [
+        'minimum' => ['integer', 'number'],
+        'maximum' => ['integer', 'number'],
+        'exclusiveMinimum' => ['integer', 'number'],
+        'exclusiveMaximum' => ['integer', 'number'],
+        'multipleOf' => ['integer', 'number'],
+        'minLength' => ['string'],
+        'maxLength' => ['string'],
+        'pattern' => ['string'],
+        'minItems' => ['array'],
+        'maxItems' => ['array'],
+        'uniqueItems' => ['array'],
+    ];
+
+    /**
+     * The formats this class can emit, mapped to the type members each is defined for. Unlike the
+     * keywords above, `format` is scoped per format rather than per type class, so it needs its own
+     * table.
+     *
+     * A format absent from this table is kept, never pruned: it is a custom or newly registered
+     * format whose applicable types are unknown here, and pruning on unrecognised would delete
+     * authored information. A new `format` producer therefore adds its row here.
+     *
+     * Every row is string-only today. Should a numeric format ever be added, it must list
+     * `['integer', 'number']` rather than the `number` the OpenAPI format registry spells: JSON
+     * Schema's `integer` is a subset of `number` but a distinct type name, so a literal
+     * transcription would prune the legitimate `{type: integer, format: int64}`.
+     *
+     * @var array<string, list<string>>
+     */
+    private const array FORMAT_TYPES = [
+        'uuid' => ['string'],
+        'ip' => ['string'],
+        'date' => ['string'],
+        'date-time' => ['string'],
+    ];
+
+    /**
+     * Discarded-keyword warnings already emitted, keyed `Model::property.keyword`. propertyFor() is
+     * not memoized, so a model reached from many routes would otherwise repeat the same warning.
+     *
+     * @var array<string, true>
+     */
+    private array $reportedKeywordConflicts = [];
+
+    /**
+     * Per-model metadata memo; null marks a non-instantiable model (warned once).
+     *
+     * @var array<class-string<Model>, null|array{
+     *     reflection: ReflectionClass<Model>,
+     *     casts: array<string, string>,
+     *     propertyTags: array<string, PropertyTagValueNode>,
+     *     appends: list<string>,
+     *     fillable: list<string>,
+     *     hidden: list<string>,
+     *     visible: list<string>,
+     *     timestamps: list<string>,
+     *     attributes: array<string, mixed>,
+     *     primaryKey: string,
+     *     softDeleteColumn: null|string,
+     *     table: string,
+     * }>
+     */
+    private array $metadataCache = [];
+
     public function __construct(
         private readonly ComponentSchemaRegistry $registry,
         private readonly JsonSchemaFromType $jsonSchemaFromType,
@@ -59,47 +151,199 @@ final class EloquentModelToSchema
         private readonly TypeNodeResolver $typeNodeResolver,
         private readonly DocBlockParser $docBlockParser,
         private readonly LoggerInterface $logger,
+        private readonly ModelFactoryExampleReader $factoryExampleReader,
+        private readonly ?MigrationColumnReader $migrationColumnReader = null,
+        private readonly bool $readMigrationColumns = true,
     ) {}
 
     /**
-     * Registers the model's schema and returns the component key.
+     * Schema for one model property by name (from `$casts`, `@property`/`@property-read`, or
+     * appended accessor), or null when the model carries no metadata under that name.
      *
-     * @param class-string<Model> $modelClass
-     */
-    public function build(string $modelClass): string
-    {
-        return $this->registry->buildOnce($modelClass, fn(): OA\Schema => $this->schemaFor($modelClass));
-    }
-
-    /**
+     * No `$hidden`/`$visible` filtering: those govern the model's own serialization, while a
+     * caller resolving a name it found elsewhere has already decided the property is output.
+     *
      * @param class-string<Model> $modelClass
      *
      * @throws ReflectionException
      */
-    private function schemaFor(string $modelClass): OA\Schema
+    public function propertyFor(string $modelClass, string $propertyName): ?OA\Property
     {
+        $metadata = $this->metadataFor($modelClass);
+
+        if ($metadata === null) {
+            return null;
+        }
+
+        $property = $this->buildPropertyFor($metadata, $propertyName);
+
+        if ($property === null) {
+            return null;
+        }
+
+        $tag = $metadata['propertyTags'][$propertyName] ?? null;
+        $this->applyTagDescription($property, $tag);
+        $this->applyMigrationColumn(
+            $property,
+            $this->migrationColumnsFor($metadata['table'])[$propertyName] ?? null,
+            $metadata['attributes'],
+        );
+        $this->dropInapplicableKeywords($modelClass, $property);
+
+        return $property;
+    }
+
+    /**
+     * Builds the property for a name without decorating it; the caller applies the docblock
+     * description once to the single result, so every branch (cast, enum, timestamp, untyped
+     * fallback) is covered by one chokepoint.
+     *
+     * @param array{
+     *     reflection: ReflectionClass<Model>,
+     *     casts: array<string, string>,
+     *     propertyTags: array<string, PropertyTagValueNode>,
+     *     appends: list<string>,
+     *     fillable: list<string>,
+     *     hidden: list<string>,
+     *     visible: list<string>,
+     *     timestamps: list<string>,
+     *     attributes: array<string, mixed>,
+     *     primaryKey: string,
+     *     softDeleteColumn: null|string,
+     *     table: string,
+     * } $metadata
+     *
+     * @throws ReflectionException
+     */
+    private function buildPropertyFor(array $metadata, string $propertyName): ?OA\Property
+    {
+        $castString = $metadata['casts'][$propertyName] ?? null;
+        $tag = $metadata['propertyTags'][$propertyName] ?? null;
+
+        if ($castString !== null) {
+            if (enum_exists($castString) && is_a($castString, BackedEnum::class, allow_string: true)) {
+                return $this->propertyFromSchema(
+                    $propertyName,
+                    $this->jsonSchemaFromType->fromBackedEnumClass($castString),
+                );
+            }
+
+            $property = $this->castToProperty($propertyName, $castString, $tag?->type);
+
+            if ($property !== null) {
+                return $property;
+            }
+
+            // Unrecognised cast (custom CastsAttributes): defer to the `@property` tag, or fall
+            // back to an untyped property.
+            if ($tag !== null) {
+                $property = $this->propertyFromTag($propertyName, $tag->type, $metadata['reflection']);
+
+                if ($property !== null) {
+                    return $property;
+                }
+            }
+
+            return new OA\Property(['property' => $propertyName]);
+        }
+
+        if ($tag !== null) {
+            $property = $this->propertyFromTag($propertyName, $tag->type, $metadata['reflection']);
+
+            if ($property !== null) {
+                return $property;
+            }
+        }
+
+        if (in_array($propertyName, $metadata['appends'], strict: true)) {
+            $property = $this->propertyFromAccessor($metadata['reflection'], $propertyName);
+
+            if ($property !== null) {
+                return $property;
+            }
+        }
+
+        // Timestamp columns carry no explicit metadata; type below cast/tag, above untyped fallback.
+        if (in_array($propertyName, $metadata['timestamps'], strict: true)) {
+            return $this->timestampProperty($propertyName);
+        }
+
+        // Name is known but type is not derivable: emit an untyped property.
+        if (
+            $tag !== null
+            || in_array($propertyName, $metadata['appends'], strict: true)
+            || in_array($propertyName, $metadata['fillable'], strict: true)
+        ) {
+            return new OA\Property(['property' => $propertyName]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Sets a `@property`/`@property-read` tag's trailing prose as the property description, unless
+     * one is already present or the tag carries none. A description sibling to `$ref` is valid in
+     * OpenAPI 3.1, so a relation `@property-read Author $author The author.` keeps its prose. Lets
+     * an authored attribute or an inline documented-enum case list pre-empt the free prose.
+     */
+    private function applyTagDescription(
+        OA\Property $property,
+        ?PropertyTagValueNode $tag,
+    ): OA\Property {
+        if ($tag === null) {
+            return $property;
+        }
+
+        $description = trim($tag->description);
+
+        if ($description !== '' && is_undefined($property->description)) {
+            $property->description = $description;
+        }
+
+        return $property;
+    }
+
+    /**
+     * Gathers (and memoises) reflection-level metadata for a model class, or null when
+     * the model is not instantiable. Non-instantiable models (abstract, etc.) would throw
+     * from `new $modelClass()`; returning null lets callers degrade without aborting the run.
+     *
+     * @param class-string<Model> $modelClass
+     *
+     * @return null|array{
+     *     reflection: ReflectionClass<Model>,
+     *     casts: array<string, string>,
+     *     propertyTags: array<string, PropertyTagValueNode>,
+     *     appends: list<string>,
+     *     fillable: list<string>,
+     *     hidden: list<string>,
+     *     visible: list<string>,
+     *     timestamps: list<string>,
+     *     attributes: array<string, mixed>,
+     *     primaryKey: string,
+     *     softDeleteColumn: null|string,
+     *     table: string,
+     * }
+     *
+     * @throws ReflectionException
+     */
+    private function metadataFor(string $modelClass): ?array
+    {
+        if (array_key_exists($modelClass, $this->metadataCache)) {
+            return $this->metadataCache[$modelClass];
+        }
+
         $reflection = new ReflectionClass($modelClass);
 
-        // An abstract or otherwise non-instantiable model (reachable as a return type or a
-        // @property-read relation) would throw an Error from `new $modelClass()` — which the
-        // resolver fault boundary deliberately does not catch. Degrade to an unknown-shape schema
-        // here instead, so one such model does not abort the whole generation run.
-        if (! $reflection->isInstantiable()) {
+        if (!$reflection->isInstantiable()) {
             $this->logger->warning('EloquentModelToSchema: model is not instantiable, using empty fallback', [
                 'model' => $modelClass,
             ]);
 
-            return new OA\Schema(['type' => 'object']);
+            return $this->metadataCache[$modelClass] = null;
         }
 
         $model = new $modelClass();
-
-        $casts = $model->getCasts();
-        $hidden = $model->getHidden();
-        $visible = $model->getVisible();
-        $fillable = $model->getFillable();
-
-        $appends = $model->getAppends();
 
         $docComment = $reflection->getDocComment();
 
@@ -122,142 +366,212 @@ final class EloquentModelToSchema
             }
         }
 
-        // Union of all known property names.
-        $allNames = array_unique(array_merge(
-            array_keys($casts),
-            $fillable,
-            $appends,
-            array_keys($propertyTags),
-        ));
+        $timestamps = [];
 
-        // Apply visibility/hidden filters.
-        if ($visible !== []) {
-            $allNames = array_values(array_filter(
-                $allNames,
-                static fn(string $name): bool => in_array($name, $visible, strict: true),
-            ));
-        }
-
-        $names = array_values(array_diff($allNames, $hidden));
-
-        $properties = [];
-
-        foreach ($names as $name) {
-            $castString = $casts[$name] ?? null;
-
-            if ($castString !== null) {
-                // Enum-class cast takes priority: produce an inline enum schema.
-                if (enum_exists($castString) && is_a($castString, BackedEnum::class, allow_string: true)) {
-                    $properties[] = $this->propertyFromSchema($name, $this->jsonSchemaFromType->fromBackedEnumClass($castString));
-
-                    continue;
-                }
-
-                $properties[] = $this->castToProperty($name, $castString) ?? new OA\Property(['property' => $name]);
-
-                continue;
-            }
-
-            $tag = $propertyTags[$name] ?? null;
-
-            if ($tag !== null) {
-                $property = $this->propertyFromTag($name, $tag->type, $reflection);
-
-                if ($property !== null) {
-                    $properties[] = $property;
-
-                    continue;
+        if ($model->usesTimestamps()) {
+            foreach ([$model->getCreatedAtColumn(), $model->getUpdatedAtColumn()] as $column) {
+                if ($column !== null) {
+                    $timestamps[] = $column;
                 }
             }
-
-            // For appended attributes not typed via @property, try the accessor method.
-            if (in_array($name, $appends, strict: true)) {
-                $property = $this->propertyFromAccessor($reflection, $name);
-
-                if ($property !== null) {
-                    $properties[] = $property;
-
-                    continue;
-                }
-            }
-
-            $properties[] = new OA\Property(['property' => $name]);
         }
 
-        // A property is required when it has a @property/@property-read annotation whose
-        // type is non-nullable — regardless of whether the schema type came from a cast.
-        $required = [];
-
-        foreach ($names as $name) {
-            $tag = $propertyTags[$name] ?? null;
-
-            if ($tag !== null && ! $this->typeNodeResolver->isNullable($tag->type)) {
-                $required[] = $name;
-            }
-        }
-
-        $schemaArgs = ['type' => 'object', 'properties' => $properties];
-
-        if ($required !== []) {
-            $schemaArgs['required'] = $required;
-        }
-
-        return new OA\Schema($schemaArgs);
+        return $this->metadataCache[$modelClass] = [
+            'reflection' => $reflection,
+            'casts' => $model->getCasts(),
+            'propertyTags' => $propertyTags,
+            'appends' => array_values($model->getAppends()),
+            'fillable' => array_values($model->getFillable()),
+            'hidden' => array_values($model->getHidden()),
+            'visible' => array_values($model->getVisible()),
+            'timestamps' => $timestamps,
+            // A model's static $attributes declares per-column defaults; getAttributes() on a fresh
+            // instance returns them verbatim (raw, uncast), the lowest-precedence default source.
+            'attributes' => $model->getAttributes(),
+            'primaryKey' => $model->getKeyName(),
+            // The SoftDeletes trait adds getDeletedAtColumn(); guard rather than checking the trait
+            // so a custom trait exposing the same contract is also recognised.
+            'softDeleteColumn' => method_exists($model, 'getDeletedAtColumn')
+                ? $model->getDeletedAtColumn()
+                : null,
+            'table' => $model->getTable(),
+        ];
     }
 
     /**
-     * Builds a named OA\Property from a docblock type node, applying nullability via the
-     * OAS 3.1 idiom ({@see NullableSchema}). Returns null when the node is unresolvable, so the
-     * caller falls through to the empty-property fallback.
+     * Documents a `date` / `immutable_date` cast by what a stock model puts on the wire.
      *
-     * @param ReflectionClass<Model> $reflection
+     * Both serialise through `serializeDate()`, which emits a full timestamp by default, so the
+     * bare cast is a `date-time`. Only an explicit `:Y-m-d` format is a calendar date; any other
+     * format is an authored string shape no standard format describes.
      *
-     * @throws ReflectionException
+     * @return array{type: 'string', format?: 'date'|'date-time'}
      */
-    private function propertyFromTag(string $name, TypeNode $node, ReflectionClass $reflection): ?OA\Property
+    private function dateCastDefinition(string $cast): array
     {
-        $schema = $this->schemaFromTagType($node, $reflection, $name);
+        $format = explode(':', $cast, limit: 2)[1] ?? null;
 
-        if ($schema === null) {
+        return match ($format) {
+            null => ['type' => 'string', 'format' => 'date-time'],
+            'Y-m-d' => ['type' => 'string', 'format' => 'date'],
+            default => ['type' => 'string'],
+        };
+    }
+
+    /**
+     * Converts an OA\Schema into a named OA\Property by copying every defined JSON-Schema field.
+     */
+    private function propertyFromSchema(string $name, OA\Schema $schema): OA\Property
+    {
+        return copy_schema_fields(
+            $schema,
+            new OA\Property(['property' => $name]),
+        );
+    }
+
+    /**
+     * Maps an Eloquent cast string to an OA\Property, or null when the cast type is not
+     * recognised. The model's `@property` tag disambiguates list from map for JSON casts.
+     */
+    private function castToProperty(string $name, string $cast, ?TypeNode $declaredType = null): ?OA\Property
+    {
+        // The part before `:` is the bare keyword or class-string; `?: $cast` guards against an
+        // empty token when strtok returns false.
+        $castHead = strtok($cast, ':') ?: $cast;
+
+        // Modern `casts()` style spells JSON casts as class-strings; getCasts() returns the FQCN,
+        // which the keyword match below would never recognise.
+        $classFormDefinition = $this->classFormCastDefinition($castHead, $declaredType);
+
+        if ($classFormDefinition !== null) {
+            return new OA\Property(['property' => $name, ...$classFormDefinition]);
+        }
+
+        // Normalise to lowercase keyword (e.g. `decimal:2` → `decimal`).
+        $normalised = strtolower($castHead);
+
+        // `encrypted:<type>` decrypts to the inner type; bare `encrypted` is just a string.
+        if ($normalised === 'encrypted' && str_starts_with($cast, 'encrypted:')) {
+            $inner = substr($cast, strlen('encrypted:'));
+
+            return $this->castToProperty($name, $inner, $declaredType);
+        }
+
+        // Scalar keywords resolve via the common map; cast-only keywords are handled here.
+        $definition = $this->scalarKeywordToDefinition($normalised) ?? match ($normalised) {
+            'real' => ['type' => 'number'],
+            'decimal',
+            'hashed',
+            'encrypted' => ['type' => 'string'],
+            'date',
+            'immutable_date' => $this->dateCastDefinition($cast),
+            'datetime',
+            'immutable_datetime',
+            'timestamp',
+            'custom_datetime' => ['type' => 'string', 'format' => 'date-time'],
+            'array',
+            'json',
+            'collection' => $this->jsonCastDefinition($declaredType),
+            'object' => ['type' => 'object'],
+            default => null,
+        };
+
+        if ($definition === null) {
             return null;
         }
 
-        if ($this->typeNodeResolver->isNullable($node)) {
-            $schema = NullableSchema::wrap($schema);
-        }
-
-        return $this->propertyFromSchema($name, $schema);
+        return new OA\Property(['property' => $name, ...$definition]);
     }
 
     /**
-     * Builds the type schema for a docblock node — scalar keyword, related-model `$ref`, or a
-     * non-model class via {@see JsonSchemaFromType} — or returns null when the node is a generic,
-     * array, or otherwise unresolvable type (caller falls through to the empty-property fallback).
+     * Schema definition for a class-form object cast (modern `casts()` style using class-strings).
+     * Returns null for unknown castables; the caller falls back to the `@property` tag.
      *
-     * Nullability is applied by the caller; this method only shapes the underlying type.
+     * @return null|array<string, mixed>
+     */
+    private function classFormCastDefinition(string $castClass, ?TypeNode $declaredType): ?array
+    {
+        if (!class_exists($castClass)) {
+            return null;
+        }
+
+        return match (true) {
+            is_a($castClass, AsCollection::class, allow_string: true),
+            is_a($castClass, AsEncryptedCollection::class, allow_string: true),
+            is_a($castClass, AsArrayObject::class, allow_string: true),
+            is_a($castClass, AsEncryptedArrayObject::class, allow_string: true) => $this->jsonCastDefinition(
+                $declaredType,
+            ),
+            is_a($castClass, AsStringable::class, allow_string: true) => ['type' => 'string'],
+            default => null,
+        };
+    }
+
+    /**
+     * Schema definition for an `array`/`json`/`collection` cast: a list when the `@property`
+     * tag is list-shaped, otherwise `object`. Items typed only for scalar element keywords.
+     *
+     * @return array<string, mixed>
+     */
+    private function jsonCastDefinition(?TypeNode $declaredType): array
+    {
+        $elementNode = $declaredType === null
+            ? null
+            : $this->typeNodeResolver->listValueType($declaredType);
+
+        if ($elementNode === null) {
+            return ['type' => 'object'];
+        }
+
+        // swagger-php rejects an items-less array; provide an empty OA\Items for non-scalar elements.
+        $definition = ['type' => 'array', 'items' => new OA\Items([])];
+
+        if ($elementNode instanceof IdentifierTypeNode) {
+            $itemDefinition = $this->scalarKeywordToDefinition($elementNode->name);
+
+            if ($itemDefinition !== null) {
+                $definition['items'] = new OA\Items($itemDefinition);
+            }
+        }
+
+        return $definition;
+    }
+
+    /**
+     * Maps a scalar PHPDoc/cast keyword to an OpenAPI type definition, or null for non-scalars.
+     *
+     * @return null|array<string, string>
+     */
+    private function scalarKeywordToDefinition(string $keyword): ?array
+    {
+        return match (strtolower($keyword)) {
+            'int', 'integer' => ['type' => 'integer'],
+            'float', 'double' => ['type' => 'number'],
+            'string' => ['type' => 'string'],
+            'bool', 'boolean',
+            'true', 'false' => ['type' => 'boolean'],
+            default => null,
+        };
+    }
+
+    /**
+     * Builds a named OA\Property from a docblock type node, or null when unresolvable.
      *
      * @param ReflectionClass<Model> $reflection
      *
      * @throws ReflectionException
      */
-    private function schemaFromTagType(TypeNode $node, ReflectionClass $reflection, string $name): ?OA\Schema
-    {
-        // GenericTypeNode (e.g. Collection<Tag>) and ArrayTypeNode are intentionally not descended
-        // into — Tier-0 doesn't parse deep generics (see docs/auto-derivation.md). The scalar
-        // fast-path peeks at the unwrapped identifier before the class path is tried.
-        $inner = $this->typeNodeResolver->unwrapNullable($node);
+    private function propertyFromTag(
+        string $name,
+        TypeNode $node,
+        ReflectionClass $reflection,
+    ): ?OA\Property {
+        // The unified engine handles array shapes, list/map forms, and scalars; classTagSchema (the
+        // leaf-class callback) handles model $refs and non-model classes. Nullability is applied by
+        // the engine. The boundary returns null for an unresolvable type string, so we degrade.
+        $type = $this->typeNodeResolver->toType($node, $reflection);
 
-        if ($inner instanceof IdentifierTypeNode) {
-            $definition = $this->scalarKeywordToDefinition($inner->name);
-
-            if ($definition !== null) {
-                return new OA\Schema($definition);
-            }
-        }
-
-        $className = $this->typeNodeResolver->resolveClassName($node, $reflection);
-
-        if ($className === null || ! class_exists($className)) {
+        if ($type === null) {
             $this->logger->warning('EloquentModelToSchema: unresolvable @property type, using empty fallback', [
                 'model' => $reflection->getName(),
                 'property' => $name,
@@ -267,39 +581,16 @@ final class EloquentModelToSchema
             return null;
         }
 
-        if (is_a($className, Model::class, allow_string: true)) {
-            /** @var class-string<Model> $className */
-            return new OA\Schema(['ref' => $this->registry->qualifyKey($this->build($className))]);
-        }
-
-        return $this->jsonSchemaFromType->fromType(Type::object($className));
+        return $this->propertyFromSchema(
+            $name,
+            $this->jsonSchemaFromType->fromType($type, $this->classTagSchema(...)),
+        );
     }
 
     /**
-     * Maps a scalar PHPDoc/cast keyword to an OpenAPI type definition array,
-     * or returns null for class names and non-scalar keywords.
-     *
-     * @return null|array<string, string>
-     */
-    private function scalarKeywordToDefinition(string $keyword): ?array
-    {
-        return match (strtolower($keyword)) {
-            'int', 'integer'        => ['type' => 'integer'],
-            'float', 'double'       => ['type' => 'number'],
-            'string'                => ['type' => 'string'],
-            'bool', 'boolean',
-            'true', 'false'         => ['type' => 'boolean'],
-            default                 => null,
-        };
-    }
-
-    /**
-     * Resolves the return type of an accessor method to an OA\Property, or returns null when
-     * no reflectable typed accessor exists for the property name.
-     *
-     * Checks the new-style studly-cased method (e.g. `readingTime`) and the legacy
-     * `getReadingTimeAttribute` form. If the return type is `Attribute` (the new
-     * `Attribute::get(...)` style), the value type is not reflectable so null is returned.
+     * Resolves an accessor's return type to an OA\Property, checking both the studly-cased and
+     * legacy `get…Attribute` forms. Returns null when no typed accessor exists, or when the
+     * return type is `Attribute` (new-style `Attribute::get()`; value type is not reflectable).
      *
      * @param ReflectionClass<Model> $reflection
      *
@@ -311,13 +602,13 @@ final class EloquentModelToSchema
         $candidates = [$studly, 'get' . $studly . 'Attribute'];
 
         foreach ($candidates as $methodName) {
-            if (! $reflection->hasMethod($methodName)) {
+            if (!$reflection->hasMethod($methodName)) {
                 continue;
             }
 
             $returnType = $reflection->getMethod($methodName)->getReturnType();
 
-            if (! $returnType instanceof ReflectionNamedType) {
+            if (!$returnType instanceof ReflectionNamedType) {
                 continue;
             }
 
@@ -339,59 +630,567 @@ final class EloquentModelToSchema
     }
 
     /**
-     * Converts an OA\Schema into a named OA\Property by copying every defined JSON-Schema field.
-     *
-     * OA\Property extends OA\Schema, so the field set is identical; swagger-php internals are
-     * underscore-prefixed and skipped, as is the component-key `schema` field.
+     * Nullable date-time property for a timestamp column (unsaved models and NULL columns carry no value).
      */
-    private function propertyFromSchema(string $name, OA\Schema $schema): OA\Property
+    private function timestampProperty(string $name): OA\Property
     {
-        $property = new OA\Property(['property' => $name]);
-
-        foreach (get_object_vars($schema) as $field => $value) {
-            if ($field === 'property' || $field === 'schema' || $field[0] === '_') {
-                continue;
-            }
-
-            if ($value !== Generator::UNDEFINED) {
-                $property->{$field} = $value;
-            }
-        }
-
-        return $property;
+        return new OA\Property(['property' => $name, 'type' => ['string', 'null'], 'format' => 'date-time']);
     }
 
     /**
-     * Maps an Eloquent cast string to an OA\Property with the given name,
-     * or returns null when the cast type is not recognised.
+     * Migration-declared column metadata for a table, keyed by column. Empty when migration reading
+     * is disabled or no reader is wired.
+     *
+     * @return array<string, ColumnMetadata>
      */
-    private function castToProperty(string $name, string $cast): ?OA\Property
+    private function migrationColumnsFor(string $table): array
     {
-        // Normalise: take the part before `:` (e.g. `decimal:2` → `decimal`) and lowercase.
-        $normalised = strtolower(
-            str_contains($cast, ':') ? explode(':', $cast, 2)[0] : $cast,
-        );
-
-        // Shared scalar keywords (int/float/string/bool) resolve via the common map; the cast-only
-        // keywords (decimal/date/datetime/array/…) are handled here.
-        $definition = $this->scalarKeywordToDefinition($normalised) ?? match ($normalised) {
-            'real'
-                => ['type' => 'number'],
-            'decimal', 'hashed', 'encrypted'
-                => ['type' => 'string'],
-            'date'
-                => ['type' => 'string', 'format' => 'date'],
-            'datetime', 'immutable_date', 'immutable_datetime', 'timestamp', 'custom_datetime'
-                => ['type' => 'string', 'format' => 'date-time'],
-            'array', 'json', 'object', 'collection'
-                => ['type' => 'object'],
-            default => null,
-        };
-
-        if ($definition === null) {
-            return null;
+        if (!$this->readMigrationColumns || $this->migrationColumnReader === null) {
+            return [];
         }
 
-        return new OA\Property(['property' => $name, ...$definition]);
+        return $this->migrationColumnReader->columnsForTable($table);
+    }
+
+    /**
+     * Enriches a property with migration-declared signals, but only where the cast / `@property` /
+     * attribute left the field undefined. The migration is authored and never-wrong, yet ranks below
+     * those richer sources, so every write is guarded by `is_undefined`. Nullability only makes the
+     * property admit `null`; it never touches the `required` derivation.
+     *
+     * The model's static `$attributes` is the lowest-precedence `default` source: it fills only where
+     * the cast / `@property` / attribute and the migration `->default()` all left `default` undefined.
+     *
+     * @param array<string, mixed> $attributes The model's static `$attributes`, keyed by column name.
+     */
+    private function applyMigrationColumn(OA\Property $property, ?ColumnMetadata $column, array $attributes): void
+    {
+        // A `$ref` property (a relation or enum cast) takes only a description sibling in OAS 3.1;
+        // type-shaping keywords next to a `$ref` would be ignored or invalid, so apply none of them.
+        // A `default` sibling is likewise dropped, so the $attributes fill is skipped here too.
+        //
+        // A composed property gets the same treatment. Its constraints live in the branches (a
+        // nullable `$ref` or structured tag arrives already split into a `oneOf`), so a keyword
+        // written here would have to hold in addition to a branch: a json column's `object` type
+        // beside a list branch matches nothing. The raw column default describes no branch either.
+        if (is_defined($property->ref) || $this->isComposed($property)) {
+            if ($column?->description !== null && is_undefined($property->description)) {
+                $property->description = $column->description;
+            }
+
+            return;
+        }
+
+        if ($column !== null) {
+            if ($column->type !== null && is_undefined($property->type)) {
+                $property->type = $column->type;
+            }
+
+            if ($column->format !== null && is_undefined($property->format)) {
+                $property->format = $column->format;
+            }
+
+            if ($column->pattern !== null && is_undefined($property->pattern)) {
+                $property->pattern = $column->pattern;
+            }
+
+            if ($column->maxLength !== null && is_undefined($property->maxLength)) {
+                $property->maxLength = $column->maxLength;
+            }
+
+            if ($column->minimum !== null && is_undefined($property->minimum)) {
+                $property->minimum = $column->minimum;
+            }
+
+            if ($column->multipleOf !== null && is_undefined($property->multipleOf)) {
+                $property->multipleOf = $column->multipleOf;
+            }
+
+            if ($column->enum !== null && is_undefined($property->enum)) {
+                $property->enum = $column->enum;
+            }
+
+            if ($column->hasDefault && is_undefined($property->default)) {
+                $property->default = $column->default;
+            }
+
+            if ($column->description !== null && is_undefined($property->description)) {
+                $property->description = $column->description;
+            }
+
+            if ($column->nullable) {
+                $this->relaxToNullable($property);
+            }
+        }
+
+        // Lowest-precedence default: runs after the migration default write above, so a migration
+        // (or any earlier) default wins by leaving `default` already defined.
+        $this->applyAttributeDefault($property, $attributes);
+    }
+
+    /**
+     * Reports whether a property is expressed through `oneOf`, `anyOf` or `allOf` branches.
+     */
+    private function isComposed(OA\Property $property): bool
+    {
+        return is_defined($property->oneOf)
+            || is_defined($property->anyOf)
+            || is_defined($property->allOf);
+    }
+
+    /**
+     * Fills a property's `default` from the model's static `$attributes` entry for its column, but
+     * only when no higher-precedence source already set it. `array_key_exists` (not `isset`) honours
+     * an explicit `'column' => null` default, distinguishing it from an absent entry.
+     *
+     * @param array<string, mixed> $attributes
+     */
+    private function applyAttributeDefault(OA\Property $property, array $attributes): void
+    {
+        $name = $property->property;
+
+        if (is_string($name) && is_undefined($property->default) && array_key_exists($name, $attributes)) {
+            $property->default = $attributes[$name];
+        }
+    }
+
+    /**
+     * Makes a property admit null, the OAS 3.1 way. A resolved type is widened in place (`string` →
+     * `['string', 'null']`), and an already-nullable union is left alone.
+     *
+     * A property with no resolved type goes through the shared nullability rule instead. That
+     * leaves it untouched unless it carries a keyword that rejects null, which for a migration
+     * column means the members of an `enum()`: those are split into a `oneOf` beside a null branch.
+     */
+    private function relaxToNullable(OA\Property $property): void
+    {
+        $type = $property->type;
+
+        // The undefined sentinel is itself a string, so guard it first.
+        if (is_undefined($type)) {
+            NullableSchema::applyTo($property);
+
+            return;
+        }
+
+        if (is_string($type)) {
+            if ($type !== 'null') {
+                $property->type = [$type, 'null'];
+            }
+
+            return;
+        }
+
+        if (is_array($type) && !in_array('null', $type, strict: true)) {
+            $property->type = [...$type, 'null'];
+        }
+    }
+
+    /**
+     * Removes keywords the resolved type cannot apply to, once every source has contributed. A cast
+     * or `@property` tag that disagrees with the migration otherwise leaves an inert pairing behind,
+     * such as an `increments()` column's `minimum: 0` on a property a tag typed as a string.
+     *
+     * A union keeps a keyword as long as one member of that keyword's class remains, so
+     * `['string', 'null']` keeps `maxLength` and `['integer', 'string']` keeps both families.
+     *
+     * `format` and `enum` are checked separately afterwards. Neither is scoped to a type class:
+     * `format` is defined per format, and `enum` is a value-level constraint whose applicability
+     * depends on its members' own types.
+     *
+     * Only the outer node is read, which is complete solely because a typed property is split
+     * before the migration writes, and those skip a property that is already split: no migration
+     * keyword ever sits inside a typed branch. Move that split downstream of them and a split
+     * property would carry an inapplicable keyword inside its branch, where this pass cannot see
+     * it. The one split that does run after the writes is a nullable column with no resolved
+     * type, and a branch without a type has no keyword that is inapplicable to it.
+     *
+     * @param class-string<Model> $modelClass
+     */
+    private function dropInapplicableKeywords(string $modelClass, OA\Property $property): void
+    {
+        $type = $property->type;
+
+        // Without a resolved type every keyword still constrains whatever instance arrives, so none
+        // is inert (the undefined sentinel is itself a string, so guard it first).
+        if (is_undefined($type)) {
+            return;
+        }
+
+        $members = array_values(is_array($type) ? $type : [$type]);
+
+        foreach (self::TYPE_SCOPED_KEYWORDS as $keyword => $applicableTypes) {
+            if (
+                is_undefined($property->{$keyword})
+                || array_intersect($applicableTypes, $members) !== []
+            ) {
+                continue;
+            }
+
+            $this->discardKeyword($modelClass, $property, $keyword, $members);
+        }
+
+        $this->dropInapplicableFormat($modelClass, $property, $members);
+        $this->dropInapplicableEnum($modelClass, $property, $members);
+        $this->admitNullInEnum($property, $members);
+    }
+
+    /**
+     * Names null in an `enum` kept beside a type that admits null.
+     *
+     * The type and the members come from different sources (a tag or a nullable column on one
+     * side, the column's `enum()` list on the other), and the list is closed: left as it is, it
+     * would go on rejecting the null the type has just allowed.
+     *
+     * @param list<string> $members
+     */
+    private function admitNullInEnum(OA\Property $property, array $members): void
+    {
+        // On a type that already admits null the shared rule does nothing except this repair.
+        if (in_array('null', $members, strict: true)) {
+            NullableSchema::applyTo($property);
+        }
+    }
+
+    /**
+     * Removes a `format` none of the resolved type members is defined for.
+     *
+     * A mismatched `format` is inert to validators (JSON Schema leaves an out-of-set instance type
+     * to pass) but client generators do read it, so an integer property left carrying `date` makes
+     * them emit a date accessor over an integer.
+     *
+     * @param class-string<Model> $modelClass
+     * @param list<string>        $members
+     */
+    private function dropInapplicableFormat(string $modelClass, OA\Property $property, array $members): void
+    {
+        $format = $property->format;
+
+        if (is_undefined($format) || !is_string($format)) {
+            return;
+        }
+
+        $applicableTypes = self::FORMAT_TYPES[$format] ?? null;
+
+        if ($applicableTypes === null || array_intersect($applicableTypes, $members) !== []) {
+            return;
+        }
+
+        $this->discardKeyword($modelClass, $property, 'format', $members);
+    }
+
+    /**
+     * Removes an `enum` no member of which could ever match the resolved type.
+     *
+     * The serious half of the disagreement: `enum` is checked against the instance value whatever
+     * the `type` says, so `{type: integer, enum: ['draft', 'published']}` matches nothing at all,
+     * an integer failing the `enum` and a string failing the `type`.
+     *
+     * One compatible member is enough to keep the whole `enum`, since it still narrows the instance
+     * meaningfully. Filtering individual members out of a mixed set is deliberately not done here.
+     *
+     * @param class-string<Model> $modelClass
+     * @param list<string>        $members
+     */
+    private function dropInapplicableEnum(string $modelClass, OA\Property $property, array $members): void
+    {
+        $enum = $property->enum;
+
+        // An empty enum (a caseless backed enum cast produces one) carries no member that could
+        // contradict the type, so pruning it here would report a model/migration disagreement that
+        // does not exist. Whether such a schema should be emitted at all is the producer's question.
+        if (is_undefined($enum) || !is_array($enum) || $enum === []) {
+            return;
+        }
+
+        $matches = fn(mixed $member): bool => $this->enumMemberMatches($member, $members);
+
+        if (!array_any($enum, $matches)) {
+            $this->discardKeyword($modelClass, $property, 'enum', $members);
+        }
+    }
+
+    /**
+     * Reports whether one `enum` member's own JSON Schema type is among the resolved type members.
+     *
+     * An integer member names `number` too, and a float names `integer` too: JSON Schema's
+     * `integer` is a subset of `number`, and it counts a zero-fraction `1.0` as an integer instance.
+     *
+     * @param list<string> $types
+     */
+    private function enumMemberMatches(mixed $member, array $types): bool
+    {
+        $memberTypes = match (true) {
+            is_string($member) => ['string'],
+            is_bool($member) => ['boolean'],
+            is_int($member), is_float($member) => ['integer', 'number'],
+            $member === null => ['null'],
+            is_array($member) => array_is_list($member) ? ['array'] : ['object'],
+
+            // A member type the mapping does not name cannot be judged, so it counts as matching.
+            default => [],
+        };
+
+        return $memberTypes === [] || array_intersect($memberTypes, $types) !== [];
+    }
+
+    /**
+     * Resets one keyword to the undefined sentinel, warning about it once per run. A discard means
+     * the model and its migration genuinely disagree about a column, which the user should hear
+     * rather than have papered over.
+     *
+     * @param class-string<Model> $modelClass
+     * @param list<string>        $members
+     */
+    private function discardKeyword(
+        string $modelClass,
+        OA\Property $property,
+        string $keyword,
+        array $members,
+    ): void {
+        $property->{$keyword} = Generator::UNDEFINED;
+
+        $key = "{$modelClass}::{$property->property}.{$keyword}";
+
+        if (array_key_exists($key, $this->reportedKeywordConflicts)) {
+            return;
+        }
+
+        $this->reportedKeywordConflicts[$key] = true;
+
+        $this->logger->warning(
+            'EloquentModelToSchema: dropped a keyword inapplicable to the resolved type; the model '
+            . 'and its migration disagree on this column',
+            [
+                'model' => $modelClass,
+                'property' => $property->property,
+                'keyword' => $keyword,
+                'type' => $members,
+            ],
+        );
+    }
+
+    /**
+     * Related models become a pooled `$ref`; other classes are shaped by JsonSchemaFromType.
+     * Supplied as the leaf-class callback to JsonSchemaFromType.
+     *
+     * @param class-string $className
+     *
+     * @throws ReflectionException
+     */
+    private function classTagSchema(string $className): OA\Schema
+    {
+        if (is_a($className, Model::class, allow_string: true)) {
+            /** @var class-string<Model> $className */
+            return new OA\Schema([
+                'ref' => $this->registry->qualifyKey($this->build($className)),
+            ]);
+        }
+
+        return $this->jsonSchemaFromType->fromType(Type::object($className));
+    }
+
+    /**
+     * @param class-string<Model> $modelClass
+     *
+     * @throws ReflectionException
+     */
+    public function build(string $modelClass): string
+    {
+        return $this->registry->buildOnce(
+            $modelClass,
+            fn(): OA\Schema => $this->schemaFor($modelClass),
+            new SchemaProvenance(self::class),
+        );
+    }
+
+    /**
+     * @param class-string<Model> $modelClass
+     *
+     * @throws ReflectionException
+     */
+    private function schemaFor(string $modelClass): OA\Schema
+    {
+        $metadata = $this->metadataFor($modelClass);
+
+        if ($metadata === null) {
+            return new OA\Schema(['type' => 'object']);
+        }
+
+        $reflection = $metadata['reflection'];
+        $casts = $metadata['casts'];
+        $hidden = $metadata['hidden'];
+        $visible = $metadata['visible'];
+        $fillable = $metadata['fillable'];
+        $appends = $metadata['appends'];
+        $propertyTags = $metadata['propertyTags'];
+        $timestamps = $metadata['timestamps'];
+
+        $allNames = array_unique(
+            array_merge(
+                array_keys($casts),
+                $fillable,
+                $appends,
+                array_keys($propertyTags),
+                $timestamps,
+            ),
+        );
+
+        if ($visible !== []) {
+            $allNames = array_values(
+                array_filter(
+                    $allNames,
+                    static fn(string $name): bool => in_array($name, $visible, strict: true),
+                ),
+            );
+        }
+
+        $names = array_values(array_diff($allNames, $hidden));
+        $examples = $this->factoryExampleReader->examplesFor($modelClass);
+        $properties = [];
+
+        foreach ($names as $name) {
+            $castString = $casts[$name] ?? null;
+            $tag = $propertyTags[$name] ?? null;
+
+            if ($castString !== null) {
+                /** @noinspection NotOptimalIfConditionsInspection */
+                if (
+                    enum_exists($castString)
+                    && is_a($castString, BackedEnum::class, allow_string: true)
+                ) {
+                    $properties[] = $this->propertyFromSchema(
+                        $name,
+                        $this->jsonSchemaFromType->fromBackedEnumComponent($castString),
+                    );
+
+                    continue;
+                }
+
+                $property = $this->castToProperty($name, $castString, $tag?->type);
+
+                // Unrecognised cast: defer to the `@property` tag, or fall back to untyped.
+                if ($property === null && $tag !== null) {
+                    $property = $this->propertyFromTag($name, $tag->type, $reflection);
+                }
+
+                $properties[] = $property ?? new OA\Property(['property' => $name]);
+
+                continue;
+            }
+
+            if ($tag !== null) {
+                $property = $this->propertyFromTag($name, $tag->type, $reflection);
+
+                if ($property !== null) {
+                    $properties[] = $property;
+
+                    continue;
+                }
+            }
+
+            if (in_array($name, $appends, strict: true)) {
+                $property = $this->propertyFromAccessor($reflection, $name);
+
+                if ($property !== null) {
+                    $properties[] = $property;
+
+                    continue;
+                }
+            }
+
+            // Timestamp columns carry no explicit metadata; type below cast/tag, above untyped.
+            if (in_array($name, $timestamps, strict: true)) {
+                $properties[] = $this->timestampProperty($name);
+
+                continue;
+            }
+
+            $properties[] = new OA\Property(['property' => $name]);
+        }
+
+        if ($examples !== []) {
+            foreach ($properties as $property) {
+                if (array_key_exists($property->property, $examples)) {
+                    $property->example = $examples[$property->property];
+                }
+            }
+        }
+
+        foreach ($properties as $property) {
+            $this->applyTagDescription($property, $propertyTags[$property->property] ?? null);
+        }
+
+        $migrationColumns = $this->migrationColumnsFor($metadata['table']);
+
+        foreach ($properties as $property) {
+            $this->applyMigrationColumn(
+                $property,
+                $migrationColumns[$property->property] ?? null,
+                $metadata['attributes'],
+            );
+            $this->dropInapplicableKeywords($modelClass, $property);
+        }
+
+        // Server-managed columns (primary key, timestamps, soft-delete) must never be sent by a
+        // client; mark them readOnly. is_undefined guards against clobbering an authored value.
+        $readOnlyNames = $this->readOnlyNames($metadata);
+
+        foreach ($properties as $property) {
+            if (in_array($property->property, $readOnlyNames, strict: true) && is_undefined($property->readOnly)) {
+                $property->readOnly = true;
+            }
+        }
+
+        // Non-nullable @property tags mark the property required, regardless of the cast type.
+        $required = [];
+
+        foreach ($names as $name) {
+            $tag = $propertyTags[$name] ?? null;
+
+            if ($tag !== null && !$this->typeNodeResolver->isNullable($tag->type)) {
+                $required[] = $name;
+            }
+        }
+
+        $schemaArgs = ['type' => 'object', 'properties' => $properties];
+
+        if ($required !== []) {
+            $schemaArgs['required'] = $required;
+        }
+
+        return new OA\Schema($schemaArgs);
+    }
+
+    /**
+     * The server-managed column names that should be marked readOnly: the primary key, the timestamp
+     * columns, and the soft-delete column (when the model soft-deletes).
+     *
+     * @param array{
+     *     reflection: ReflectionClass<Model>,
+     *     casts: array<string, string>,
+     *     propertyTags: array<string, PropertyTagValueNode>,
+     *     appends: list<string>,
+     *     fillable: list<string>,
+     *     hidden: list<string>,
+     *     visible: list<string>,
+     *     timestamps: list<string>,
+     *     attributes: array<string, mixed>,
+     *     primaryKey: string,
+     *     softDeleteColumn: null|string,
+     *     table: string,
+     * } $metadata
+     *
+     * @return list<string>
+     */
+    private function readOnlyNames(array $metadata): array
+    {
+        $names = [$metadata['primaryKey'], ...$metadata['timestamps']];
+
+        if ($metadata['softDeleteColumn'] !== null) {
+            $names[] = $metadata['softDeleteColumn'];
+        }
+
+        return $names;
     }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -15,12 +16,13 @@ use function sprintf;
 
 /**
  * Reports operations that have no tags assigned.
- *
- * Tags help organize operations in generated documentation and client SDKs. Every operation
- * should have at least one tag.
  */
 final class OperationTagMissing implements Rule, OperationRuleVisitor
 {
+    public string $id = 'operation.tag-missing';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Operation has no tags.';
+
     /**
      * @return iterable<Finding>
      */
@@ -29,8 +31,8 @@ final class OperationTagMissing implements Rule, OperationRuleVisitor
     {
         if ($operation->tags === []) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Operation %s %s has no tags',
                     $operation->method->forDisplay(),
@@ -41,21 +43,6 @@ final class OperationTagMissing implements Rule, OperationRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'operation.tag-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation has no tags.';
-    }
 }

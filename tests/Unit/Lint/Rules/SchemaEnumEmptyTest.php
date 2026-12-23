@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use OpenApi\Annotations as OA;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Rules\SchemaEnumEmpty;
 use Radiergummi\OpenApi\Tests\Support\OperationNodeFactory;
 
@@ -11,8 +12,9 @@ uses()->group('openapi', 'lint');
 it('reports its id and level', function (): void {
     $rule = new SchemaEnumEmpty();
 
-    expect($rule->id())->toBe('schema.enum-empty')
-        ->and($rule->level())->toBe(1);
+    expect($rule->id)
+        ->toBe('schema.enum-empty')
+        ->and($rule->severity)->toBe(Severity::Degraded);
 });
 
 it('emits a finding for a field schema with an empty enum array', function (): void {
@@ -22,9 +24,10 @@ it('emits a finding for a field schema with an empty enum array', function (): v
         new SchemaEnumEmpty()->checkField($field, OperationNodeFactory::emptyContext()),
     );
 
-    expect($findings)->toHaveCount(1)
+    expect($findings)
+        ->toHaveCount(1)
         ->and($findings[0]->ruleId)->toBe('schema.enum-empty')
-        ->and($findings[0]->level)->toBe(1);
+        ->and($findings[0]->severity)->toBe(Severity::Degraded);
 });
 
 it('emits no finding for a field whose enum is non-empty or absent', function (?array $enum): void {
@@ -37,7 +40,7 @@ it('emits no finding for a field whose enum is non-empty or absent', function (?
     expect($findings)->toBe([]);
 })->with([
     'non-empty enum' => [['a', 'b']],
-    'null enum'      => [null],
+    'null enum' => [null],
 ]);
 
 it('emits a finding for a component schema with an empty enum array', function (): void {
@@ -50,9 +53,10 @@ it('emits a finding for a component schema with an empty enum array', function (
         new SchemaEnumEmpty()->checkComponentSchema($node, OperationNodeFactory::emptyContext()),
     );
 
-    expect($findings)->toHaveCount(1)
+    expect($findings)
+        ->toHaveCount(1)
         ->and($findings[0]->ruleId)->toBe('schema.enum-empty')
-        ->and($findings[0]->level)->toBe(1);
+        ->and($findings[0]->severity)->toBe(Severity::Degraded);
 });
 
 it('emits no finding for a component schema with a non-empty enum', function (): void {

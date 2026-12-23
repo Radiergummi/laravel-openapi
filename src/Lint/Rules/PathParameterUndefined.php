@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -23,6 +24,10 @@ use function str_contains;
  */
 final class PathParameterUndefined implements Rule, OperationRuleVisitor
 {
+    public string $id = 'path.parameter-undefined';
+    public Severity $severity = Severity::Broken;
+    public string $description = "A declared path parameter doesn't appear in the path template.";
+
     /**
      * @return iterable<Finding>
      */
@@ -54,8 +59,8 @@ final class PathParameterUndefined implements Rule, OperationRuleVisitor
                 );
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: $message,
                 fixHint: sprintf(
                     'Remove the parameter or add {%s} to the path template.',
@@ -65,21 +70,6 @@ final class PathParameterUndefined implements Rule, OperationRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'path.parameter-undefined';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return "A declared path parameter doesn't appear in the path template.";
-    }
 }

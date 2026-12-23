@@ -2,26 +2,30 @@
 
 For plugin authors and contributors. Library users don't need this page.
 
-The codebase splits into four namespaces with distinct roles:
+The codebase splits into three primary namespaces with distinct roles:
 
 - **`Contracts\`** — the public extension surface (interfaces like `Plugin`,
   `RequestSchemaResolver`, `RefSchemaResolver`, `QueryParameterResolver`,
   `PrimaryResponseResolver`, `ErrorResponseResolver`, `SpecStage`,
   `RouteFilter`). Implement these to extend the library.
-- **`Core\`** — the bundled **Core Plugin**: concrete extraction and
-  processing strategies that ship by default (FormRequest extractor,
-  error-envelope strategies, paginator response resolver, standard-response
-  extractor, the default query-parameter resolver, the Faker example
-  synthesiser, route introspection). It registers itself via
-  `Core\Registration` before any third-party plugin.
-- **`Support\`** — internal infrastructure used by Core and every plugin
-  (the generator pipeline, registry, spec resolution, inclusion evaluator,
-  visibility resolver, extraction primitives). Treat as `@internal`; not a
-  stable extension point.
-- **`Plugins\`** — third-party convention packages bundled with the library
-  (Spatie Data, API Resources, Fractal, QueryBuilder); see [Plugins](plugins.md).
+- **`Support\`** — internal infrastructure used by every plugin (the generator
+  pipeline, the registry and its assembly in
+  `Support\Generator\BaselineRegistration`, spec resolution, the inclusion
+  evaluator, the visibility resolver, extraction primitives, and the shared
+  Faker example synthesiser). Treat as `@internal`; not a stable extension
+  point.
+- **`Plugins\`** — the bundled plugins. **Core** (`Plugins\Core\CorePlugin`) is
+  the **Core Plugin**: the concrete strategies that understand vanilla Laravel
+  (FormRequest request-body extraction, paginator and Eloquent-model response
+  resolvers, the default query-parameter resolver, the `@throws` / middleware /
+  validation / route-model-binding error contributors, resourceful-action
+  conventions, route introspection). It is registered first, ahead of the
+  convention plugins (SpatieData, ApiResources, QueryBuilder, Fractal) and the
+  swagger-php harvester (SwaggerPhp). See [Plugins](plugins.md).
 
-The `Plugin` interface is public; see [Plugin authoring](plugin-authoring.md).
+The package stays functional with Core disabled — just without the smarts to
+read those vanilla patterns. The `Plugin` interface is public; see
+[Plugin authoring](plugin-authoring.md).
 
 ## Generation pipeline
 
@@ -44,8 +48,10 @@ Laravel routes                      │
                                                                     │
                                                                     ▼  ErrorResponseInferenceStage
                                     ┌── ErrorResponseContributor(s)   ← Core: ThrowsErrorContributor
+                                    │                                 ← Core: AbortErrorContributor
                                     │                                 ← Core: MiddlewareErrorContributor
-                                    └──                               ← Core: ValidationErrorContributor
+                                    │                                 ← Core: ValidationErrorContributor
+                                    └──                               ← Core: RouteModelBindingErrorContributor
                                                                     │  (dedupes by status; explicit #[Response] wins)
                                                                     ▼
                                                           ComponentSchemaRegistry
@@ -73,8 +79,10 @@ Laravel routes                      │
 4. **`ErrorResponseInferenceStage`** runs the registered
    `ErrorResponseContributor` chain per operation, collects
    `ErrorDescriptor`s from each contributor (`ThrowsErrorContributor`,
-   `MiddlewareErrorContributor`, `ValidationErrorContributor`), dedupes by
-   status (first contributor wins), and appends inferred error responses.
+   `AbortErrorContributor`, `MiddlewareErrorContributor`,
+   `ValidationErrorContributor`, `RouteModelBindingErrorContributor`),
+   dedupes by status (first contributor
+   wins), and appends inferred error responses.
    Explicit `#[Response(status: X)]` attributes on the action always
    override inferred responses for that status.
 5. **`ComponentSchemaRegistry`** is the shared `$ref` pool for reusable
@@ -105,11 +113,14 @@ interface Plugin
 Plugins are listed in `config/openapi.plugins` and resolved from the container.
 `BaselineRegistration::assemble()` assembles everything in one place: it adds the
 pre-plugin baseline stages, runs each plugin's `register()` in declaration order
-(starting with `CorePlugin`), then adds the post-plugin stages (the
-`ComponentsStage` flush, `SecurityStage`, and the terminal `OverridesStage` →
-`TransformersStage`), registers the baseline and `config/openapi.lint.rules` lint
-rules, and finally **seals** the registry so no further registration is accepted
-out-of-band. The `OpenApiServiceProvider` factory closure owns only the
+(starting with `CorePlugin`), registers the Support-level `TypedReturnResponseResolver`
+**immediately after the plugin loop** (so it is the last `PrimaryResponseResolver`
+and, since `OperationBuilder` is first-non-null-wins, the language-level typed-return
+fallback fires only when every convention plugin declines), then adds the post-plugin
+stages (the `ComponentsStage` flush, `SecurityStage`, and the terminal
+`OverridesStage` → `TransformersStage`), registers the baseline and
+`config/openapi.lint.rules` lint rules, and finally **seals** the registry so no
+further registration is accepted out-of-band. The `OpenApiServiceProvider` factory closure owns only the
 Laravel/config glue and passes the plugin list, config rules, and resolved
 error-envelope class into `assemble()` as class-strings, keeping that assembly
 plugin-agnostic.
@@ -124,7 +135,7 @@ For the registry surface and a worked plugin example, see
 or more visitor interfaces (`Rules/Visitors/*Rule`) and emits `Finding`s into
 a `FindingsCollector`. `RuleRegistry` holds the active rules with
 config-driven severity overrides. `SuppressionCollector` reads `#[IgnoreLint]`
-attributes. Each lint rule has a stable string ID (e.g. `operation.id-missing`).
+attributes. Each lint rule has a stable string ID (e.g., `operation.id-missing`).
 
 For the rule catalog and severity scale, see [Linting](linting.md).
 

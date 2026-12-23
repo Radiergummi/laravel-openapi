@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\RequestBodyNode;
@@ -17,6 +18,10 @@ use Radiergummi\OpenApi\Lint\Visitors\RequestBodyRule as RequestBodyRuleVisitor;
  */
 final class RequestBodyNoContent implements Rule, RequestBodyRuleVisitor
 {
+    public string $id = 'request-body.no-content';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'A requestBody object has no media-type entries.';
+
     /**
      * @return iterable<Finding>
      */
@@ -28,28 +33,13 @@ final class RequestBodyNoContent implements Rule, RequestBodyRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: 'A requestBody object has no media-type entries',
-            fixHint: 'Add at least one content entry (e.g. application/json) with a schema.',
+            fixHint: 'Add at least one content entry (e.g., application/json) with a schema.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'request-body.no-content';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A requestBody object has no media-type entries.';
-    }
 }

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Lint\Rules;
 
-use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
 use Radiergummi\OpenApi\Lint\RuleRegistry;
 use Radiergummi\OpenApi\Support\Extraction\RequestBodyExtractor;
@@ -24,26 +24,12 @@ use Radiergummi\OpenApi\Support\Extraction\RequestBodyExtractor;
  */
 final class RequestEmpty implements Rule
 {
-    /**
-     * fixHint: emitted by RequestBodyExtractor alongside every request.empty finding.
-     */
+    public string $id = 'request.empty';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'POST/PUT/PATCH action has no resolvable request-body schema. Add a Data class or FormRequest.';
+
     public const string FIX_HINT = 'Type-hint a Data class or FormRequest on the controller or injected Action.';
 
-    #[Override]
-    public function id(): string
-    {
-        return 'request.empty';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'POST/PUT/PATCH action has no resolvable request-body schema. Add a Data class or FormRequest.';
-    }
 }

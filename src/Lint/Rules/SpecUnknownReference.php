@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
@@ -14,31 +15,21 @@ use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use Radiergummi\OpenApi\Support\Spec\SpecResolver;
 
 /**
- * Reports every #[Spec(name:)] argument that does not match any spec declared
- * in config('openapi.specs'). These references are silently dropped at generation
- * time; the rule makes them visible at lint time.
- *
- * Uses {@see SpecResolver} so the same method-shadows-class precedence the generator
- * applies at runtime is also applied here — a class-level #[Spec] that the method
- * overrides is not flagged, because it never reaches generation.
+ * Reports `#[Spec(name:)]` arguments that do not match any spec in `config('openapi.specs')`.
+ * Uses {@see SpecResolver} to apply the same method-shadows-class precedence as generation,
+ * so overridden class-level attributes are not flagged.
  */
-final readonly class SpecUnknownReference implements Rule, PreBuildRule
+final class SpecUnknownReference implements Rule, PreBuildRule
 {
+    public string $id = self::ID;
+    public Severity $severity = Severity::Broken;
+    public string $description = "#[Spec(name:)] references a spec name not declared in config('openapi.specs').";
+
     public const string ID = 'spec.unknown-reference';
 
-    public function __construct(private SpecResolver $resolver) {}
+    public function __construct(private readonly SpecResolver $resolver) {}
 
-    #[Override]
-    public function id(): string
-    {
-        return self::ID;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return "#[Spec(name:)] references a spec name not declared in config('openapi.specs').";
-    }
 
     #[Override]
     public function checkConfiguration(
@@ -54,7 +45,7 @@ final readonly class SpecUnknownReference implements Rule, PreBuildRule
                     $findings->emit(
                         new Finding(
                             ruleId: self::ID,
-                            level: $this->level(),
+                            severity: $this->severity,
                             message: "Spec name '{$name}' referenced by #[Spec] is not declared in config('openapi.specs').",
                             location: FindingLocation::fromDescriptor($descriptor),
                             fixHint: "Add '{$name}' to config('openapi.specs') or remove the attribute argument.",
@@ -65,9 +56,4 @@ final readonly class SpecUnknownReference implements Rule, PreBuildRule
         }
     }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 }

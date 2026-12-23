@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -18,12 +19,13 @@ use function trim;
 
 /**
  * Reports documents whose info.description is missing or empty.
- *
- * The info object's description field gives consumers an overview of the API's purpose, audience,
- * and usage. Leaving it blank results in generated documentation that lacks essential context.
  */
 final class InfoDescriptionMissing implements Rule, ApiRuleVisitor
 {
+    public string $id = 'info.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'The document info.description is empty.';
+
     /**
      * @return iterable<Finding>
      */
@@ -32,11 +34,11 @@ final class InfoDescriptionMissing implements Rule, ApiRuleVisitor
     {
         $info = $context->rawSpec->info;
 
-        // info itself may be UNDEFINED if the spec is incomplete
+        // UNDEFINED when spec is incomplete, not merely null
         if (is_undefined($info) || $info === null) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: 'The document info object is missing',
                 location: new FindingLocation(jsonPointer: '#/info'),
                 fixHint: 'Add an info.description to the OpenAPI document.',
@@ -53,8 +55,8 @@ final class InfoDescriptionMissing implements Rule, ApiRuleVisitor
             || trim($description) === ''
         ) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: 'The document info.description is empty',
                 location: new FindingLocation(jsonPointer: '#/info/description'),
                 fixHint: 'Add a description to info explaining the API purpose and intended audience.',
@@ -62,21 +64,6 @@ final class InfoDescriptionMissing implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'info.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'The document info.description is empty.';
-    }
 }

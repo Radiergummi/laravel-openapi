@@ -9,14 +9,18 @@ use OpenApi\Annotations as OA;
 use Radiergummi\OpenApi\Attributes\FieldAttribute;
 use Radiergummi\OpenApi\Support\Generator\JsonSchemaFromType;
 use Radiergummi\OpenApi\Support\Generator\SchemaDescriptor;
+use Radiergummi\OpenApi\Support\Provenance\FieldCandidate;
 use Radiergummi\OpenApi\Support\Routing\RouteModelBinding;
 use Radiergummi\OpenApi\Support\Routing\UriParameterDescriptor;
 use Radiergummi\OpenApi\Support\Routing\WhereKind;
 use ReflectionAttribute;
 use ReflectionParameter;
 
+use function array_key_exists;
 use function array_map;
-use function class_basename;
+use function is_string;
+use function Radiergummi\OpenApi\class_resource_name;
+use function Radiergummi\OpenApi\is_defined;
 use function sprintf;
 
 /**
@@ -24,55 +28,66 @@ use function sprintf;
  *
  * Enriches each parameter with `description` and `example` from a `#[PathParam]` (or any
  * FieldAttribute subclass) declared on the corresponding ReflectionParameter.
+ *
+ * @internal
  */
 #[Scoped]
 final readonly class UriParametersExtractor
 {
     public function __construct(
         private JsonSchemaFromType $schemaFromType,
+        private FieldMetadataOverlay $overlay = new FieldMetadataOverlay(),
     ) {}
 
     /**
-     * Builds swagger-php path parameter annotations from descriptor/parameter pairs.
-     *
-     * @param list<array{UriParameterDescriptor, ?ReflectionParameter}> $parameters Each pair is a
-     *                                                                              descriptor and the
-     *                                                                              ReflectionParameter it was resolved
-     *                                                                              from (used to read FieldAttribute
-     *                                                                              annotations); the parameter is null
-     *                                                                              when none is available.
+     * @param list<array{UriParameterDescriptor, ?ReflectionParameter}> $parameters        Descriptor/reflection pairs.
+     *                                                                                     ReflectionParameter is null
+     *                                                                                     when unavailable.
+     * @param array<string, string>                                     $paramDescriptions Action `@param` description
+     *                                                                                     text keyed by parameter name;
+     *                                                                                     lowest-precedence fallback.
      *
      * @return list<OA\Parameter>
      */
-    public function extract(array $parameters): array
+    public function extract(array $parameters, array $paramDescriptions = []): array
     {
         return array_map(
-            fn(array $pair): OA\Parameter => $this->buildParameter($pair[0], $pair[1]),
+            fn(array $pair): OA\Parameter => $this->buildParameter($pair[0], $pair[1], $paramDescriptions),
             $parameters,
         );
     }
 
+    /**
+     * @param array<string, string> $paramDescriptions
+     */
     private function buildParameter(
         UriParameterDescriptor $descriptor,
         ?ReflectionParameter $reflectionParameter,
+        array $paramDescriptions,
     ): OA\Parameter {
         $schema = $this->schemaFromType->fromType($descriptor->type);
 
-        // Apply WhereKind overrides — the constraint semantics take precedence over what the type
-        // alone would produce (e.g., a plain string type with a WhereUuid constraint should expose
-        // `format: uuid`).
+        // WhereKind constraints take precedence over the bare type (e.g., a string with WhereUuid
+        // gets `format: uuid`).
         $schema = $this->applyWhereKindOverrides($schema, $descriptor);
 
         $fieldDescriptor = $this->resolveFieldDescriptor($reflectionParameter);
 
-        if ($fieldDescriptor?->example !== null) {
-            $schema->example = $fieldDescriptor->example;
-        }
+        // The attribute's example wins when present; an absent candidate leaves the inferred schema.
+        $this->overlay->apply($schema, [
+            'example' => [
+                $fieldDescriptor?->example !== null
+                    ? FieldCandidate::present($fieldDescriptor->example, '#[PathParam]', 'attribute example')
+                    : FieldCandidate::absent('#[PathParam]', 'no attribute example'),
+            ],
+        ]);
 
-        // OpenAPI 3.x §4.8.12.1: path parameters MUST have `required: true`. Laravel's `{param?}`
-        // optional-segment signal is not expressible in OAS on a single operation; we preserve it
-        // as a description suffix instead. A future release may expand `{param?}` into two
-        // operations (long form with the segment, short form without) to describe both surfaces.
+        $fieldDescriptor?->applyAdditionalProperties($schema);
+        $fieldDescriptor?->applyVendorExtensions($schema);
+
+        // OAS 3.x §4.8.12.1: path parameters MUST have `required: true`. Laravel's `{param?}`
+        // optional segments are not expressible in OAS on a single operation; preserved as a
+        // description suffix instead.
         $props = [
             'name' => $descriptor->name,
             'in' => 'path',
@@ -80,9 +95,7 @@ final readonly class UriParametersExtractor
             'schema' => $schema,
         ];
 
-        $description = $fieldDescriptor !== null
-            ? ($fieldDescriptor->description ?? $this->buildDescription($descriptor))
-            : $this->buildDescription($descriptor);
+        $description = $this->resolveDescription($fieldDescriptor, $descriptor, $paramDescriptions);
 
         if ($descriptor->optional) {
             $note = 'Optional in URL — the segment may be omitted when calling this route.';
@@ -98,12 +111,42 @@ final readonly class UriParametersExtractor
         return new OA\Parameter($props);
     }
 
+    /**
+     * Lowest-precedence chain: `#[PathParam]` description, then the action `@param` description, then
+     * a synthetic description. The synthetic fallback is always present, so a winner always resolves.
+     *
+     * @param array<string, string> $paramDescriptions
+     */
+    private function resolveDescription(
+        ?SchemaDescriptor $fieldDescriptor,
+        UriParameterDescriptor $descriptor,
+        array $paramDescriptions,
+    ): string {
+        $resolved = $this->overlay->resolve('description', [
+            $fieldDescriptor?->description !== null
+                ? FieldCandidate::present($fieldDescriptor->description, '#[PathParam]', 'attribute description')
+                : FieldCandidate::absent('#[PathParam]', 'no attribute description'),
+            array_key_exists($descriptor->name, $paramDescriptions)
+                ? FieldCandidate::present($paramDescriptions[$descriptor->name], '@param', 'action @param description')
+                : FieldCandidate::absent('@param', 'no @param description'),
+            FieldCandidate::present($this->buildDescription($descriptor), 'convention', 'synthetic description'),
+        ]);
+
+        return is_string($resolved?->value) ? $resolved->value : '';
+    }
+
     private function applyWhereKindOverrides(
         OA\Schema $schema,
         UriParameterDescriptor $descriptor,
     ): OA\Schema {
-        // An explicit route `where*` constraint is the author's stated intent and wins. Only when
-        // none is present (whereKind === null) do we fall back to the bound model's key metadata.
+        // A backed-enum parameter resolves to a `$ref`; inline keywords alongside a `$ref` are
+        // ignored in OAS 3.1.
+        if (is_defined($schema->ref)) {
+            return $schema;
+        }
+
+        // An explicit `where*` constraint wins; fall back to bound model key metadata only when
+        // none is present.
         match ($descriptor->whereKind) {
             WhereKind::Uuid => $schema->format = 'uuid',
             WhereKind::Number => $schema->type = 'integer',
@@ -120,9 +163,8 @@ final readonly class UriParametersExtractor
     }
 
     /**
-     * Types a model-bound parameter from its binding metadata. The resolver populates the key
-     * type/format only when the route binds by the model's typed primary key, so it is applied
-     * unconditionally here — a custom `{param:field}` or non-Eloquent binding carries a null type.
+     * Applies key type/format from binding metadata. A custom `{param:field}` or non-Eloquent
+     * binding carries a null type and is a no-op.
      */
     private function applyModelBindingType(
         OA\Schema $schema,
@@ -142,8 +184,7 @@ final readonly class UriParametersExtractor
     }
 
     /**
-     * Reads a FieldAttribute subclass (e.g. #[PathParam]) off the ReflectionParameter to obtain
-     * description and example for the path parameter.
+     * Reads a FieldAttribute subclass (e.g., `#[PathParam]`) off the parameter for description/example.
      */
     private function resolveFieldDescriptor(?ReflectionParameter $parameter): ?SchemaDescriptor
     {
@@ -162,12 +203,11 @@ final readonly class UriParametersExtractor
     private function buildDescription(UriParameterDescriptor $descriptor): string
     {
         if ($descriptor->modelBinding !== null) {
-            // Render the model by its short class name — the FQCN is an internal source detail that
-            // should not leak into a public spec.
+            // Use a human-readable resource name; the FQCN should not leak into the spec.
             return sprintf(
                 'Bound by %s of %s.',
                 $descriptor->modelBinding->key,
-                class_basename($descriptor->modelBinding->modelClass),
+                class_resource_name($descriptor->modelBinding->modelClass),
             );
         }
 

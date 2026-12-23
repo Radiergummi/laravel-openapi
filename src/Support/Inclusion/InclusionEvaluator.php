@@ -9,6 +9,7 @@ use Radiergummi\OpenApi\Attributes\Hide;
 use Radiergummi\OpenApi\Contracts\Routing\RouteFilter;
 use Radiergummi\OpenApi\Events\SkipReason;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
 use Radiergummi\OpenApi\Support\Spec\SpecDefinition;
 use Radiergummi\OpenApi\Support\Spec\SpecMatcher;
 use Radiergummi\OpenApi\Support\Spec\SpecResolver;
@@ -36,6 +37,8 @@ use function in_array;
  * 3. Visibility: the route is excluded when `#[Hide]` applies in the current environment.
  * 4. Visibility default + `#[Expose]`: included when `visibility.default = 'public'` OR an
  *    `#[Expose]` resolves true for the current environment.
+ *
+ * @internal
  */
 final readonly class InclusionEvaluator
 {
@@ -47,16 +50,13 @@ final readonly class InclusionEvaluator
         private SpecMatcher $matcher,
         private SpecResolver $specResolver,
         private VisibilityResolver $visibility,
+        private RouteMiddlewareGatherer $middlewareGatherer,
     ) {}
 
     /**
-     * Fast spec-independent global-filter check.
-     *
-     * Used by callers that need to discard vendor routes (Telescope/Nova/Ignition/Passport
-     * and any user-configured filter) before per-spec evaluation runs — the lint pipeline
-     * iterates descriptors once for pre-build rules and the tree walk, regardless of which
-     * specs they end up in, so it filters here rather than running {@see decide()} once per
-     * (route × spec) just to drop the same routes from every spec.
+     * Spec-independent global-filter check. Used by callers that need to discard vendor routes
+     * before per-spec evaluation, and by the lint pipeline which iterates descriptors once
+     * regardless of spec membership.
      */
     public function passesGlobalFilters(ActionDescriptor $descriptor): bool
     {
@@ -132,7 +132,7 @@ final readonly class InclusionEvaluator
                     middleware: array_values(
                         array_map(
                             static fn(mixed $entry): string => (string) $entry,
-                            $descriptor->route->gatherMiddleware(),
+                            $this->middlewareGatherer->middlewareFor($descriptor->route),
                         ),
                     ),
                     controller: $descriptor->controller?->getName(),

@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -20,19 +21,16 @@ use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
 
 /**
- * Reports when an operation's `security` array references a scheme name that is not declared in
- * `components.securitySchemes`.
- *
- * This is distinct from {@see SecurityInvalidScope}, which checks scope names within a declared
- * scheme.
+ * Reports when an operation's `security` array references a scheme not declared in
+ * `components.securitySchemes`. Distinct from {@see SecurityInvalidScope}, which checks scope names.
  */
 final class SecuritySchemeUndefined implements Rule, OperationRuleVisitor, Resettable
 {
-    /**
-     * Declared scheme names, memoized for the duration of a single walk.
-     *
-     * @var null|list<string>
-     */
+    public string $id = 'security.scheme-undefined';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Operation references a security scheme not declared at the document level.';
+
+    /** @var null|list<string> Memoized for the duration of a single walk. */
     private ?array $declaredSchemes = null;
 
     #[Override]
@@ -58,8 +56,8 @@ final class SecuritySchemeUndefined implements Rule, OperationRuleVisitor, Reset
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Operation %s %s references undefined security scheme "%s"',
                     $operation->method->forDisplay(),
@@ -72,8 +70,6 @@ final class SecuritySchemeUndefined implements Rule, OperationRuleVisitor, Reset
     }
 
     /**
-     * Collect all security scheme names declared in `components.securitySchemes`.
-     *
      * @return list<string>
      */
     private function collectDeclaredSchemes(OA\OpenApi $spec): array
@@ -108,21 +104,6 @@ final class SecuritySchemeUndefined implements Rule, OperationRuleVisitor, Reset
         return $names;
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'security.scheme-undefined';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation references a security scheme not declared at the document level.';
-    }
 }

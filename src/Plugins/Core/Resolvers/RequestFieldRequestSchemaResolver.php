@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Plugins\Core\Resolvers;
 
 use Illuminate\Container\Attributes\Scoped;
 use OpenApi\Annotations as OA;
+use Override;
 use Radiergummi\OpenApi\Attributes\RequestBody;
 use Radiergummi\OpenApi\Attributes\RequestField;
 use Radiergummi\OpenApi\Contracts\Registry\RequestSchemaResolver;
@@ -14,27 +15,27 @@ use Radiergummi\OpenApi\Plugins\Core\Support\RequestFieldObjectBuilder;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
 use Radiergummi\OpenApi\Support\Registry\ResolvedSchema;
+use ReflectionAttribute;
 use ReflectionMethod;
 
 use function array_map;
 use function ucfirst;
 
 /**
- * Core request-schema resolver
+ * Builds the request body from `#[RequestField]` attributes on a controller action.
  *
- * Builds the request body from method-level `#[RequestField]` attributes stacked on a controller
- * action — the escape hatch for actions that validate outside a FormRequest/Data class (e.g. in an
- * Action/service). Each `#[RequestField]` becomes one property; `required: true` fields populate the
- * schema's `required` list. Composes with `#[RequestBody]` for the media type. Registered ahead of
- * the FormRequest resolver, so an explicit author declaration wins over a type-hinted FormRequest.
+ * Escape hatch for actions that validate outside a FormRequest/Data class. Registered before
+ * the FormRequest resolver so explicit attribute declarations win.
  */
 #[Scoped]
 final readonly class RequestFieldRequestSchemaResolver implements RequestSchemaResolver
 {
     public function __construct(
         private ComponentSchemaRegistry $registry,
+        private RequestFieldObjectBuilder $objectBuilder,
     ) {}
 
+    #[Override]
     public function resolveRequestSchema(ActionDescriptor $descriptor): ?ResolvedSchema
     {
         $method = $descriptor->method;
@@ -50,11 +51,12 @@ final readonly class RequestFieldRequestSchemaResolver implements RequestSchemaR
         }
 
         $fields = array_map(
-            static fn($attribute): RequestField => $attribute->newInstance(),
+            /** @param ReflectionAttribute<RequestField> $attribute */
+            static fn(ReflectionAttribute $attribute): RequestField => $attribute->newInstance(),
             $attributes,
         );
 
-        [$properties, $required] = RequestFieldObjectBuilder::propertiesAndRequired($fields);
+        [$properties, $required] = $this->objectBuilder->propertiesAndRequired($fields);
 
         if ($properties === []) {
             return null;
@@ -66,7 +68,7 @@ final readonly class RequestFieldRequestSchemaResolver implements RequestSchemaR
             $schemaProperties['required'] = $required;
         }
 
-        $key = $this->componentKey($method);
+        $key = $this->registry->reserveKey($this->syntheticName($method));
         $this->registry->registerNamed($key, new OA\Schema($schemaProperties));
 
         return new ResolvedSchema(
@@ -75,9 +77,16 @@ final readonly class RequestFieldRequestSchemaResolver implements RequestSchemaR
         );
     }
 
-    private function componentKey(ReflectionMethod $method): string
+    /**
+     * Builds a synthetic `{Namespace}\{ControllerShortName}{Method}Request` name for
+     * {@see ComponentSchemaRegistry::reserveKey()}.
+     */
+    private function syntheticName(ReflectionMethod $method): string
     {
-        return $method->getDeclaringClass()->getShortName() . ucfirst($method->getName()) . 'Request';
+        $declaringClass = $method->getDeclaringClass();
+        $basename = $declaringClass->getShortName() . ucfirst($method->getName()) . 'Request';
+
+        return $declaringClass->getNamespaceName() . '\\' . $basename;
     }
 
     private function mediaType(ReflectionMethod $method): MediaType

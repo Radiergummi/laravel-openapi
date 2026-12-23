@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Plugins\Core\RouteFilters;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Routing\Route;
+use Override;
 use Radiergummi\OpenApi\Contracts\Routing\RouteFilter;
 
 use function ltrim;
@@ -29,10 +30,11 @@ final readonly class SkipNovaRoutes implements RouteFilter
         $this->novaPath = ltrim($novaPath, '/');
     }
 
+    #[Override]
     public function shouldSkip(Route $route): bool
     {
         // Beyond the configured `nova.path`, Nova also registers internal tool and
-        // asset routes under a fixed `nova-` URI prefix (e.g. `nova-api/*`,
+        // asset routes under a fixed `nova-` URI prefix (e.g., `nova-api/*`,
         // `nova-vendor/*`). Those are independent of `nova.path`, so the literal
         // prefix is matched explicitly to exclude them as well.
         return

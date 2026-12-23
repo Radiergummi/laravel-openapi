@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\AnnotationWalker;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
@@ -17,12 +18,14 @@ use function sprintf;
 
 /**
  * Reports components that are defined but never referenced via `$ref`.
- *
- * Orphaned components increase spec size and cognitive load without adding value. This rule checks
- * all component types from the raw spec against the precomputed index of referenced components.
+ * Checks all component types against the precomputed index of referenced components.
  */
 final class ComponentOrphaned implements Rule, ApiRuleVisitor
 {
+    public string $id = 'component.orphaned';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'Component schema is registered but never referenced.';
+
     /**
      * @return iterable<Finding>
      */
@@ -41,8 +44,8 @@ final class ComponentOrphaned implements Rule, ApiRuleVisitor
                 }
 
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Component #/components/%s/%s is defined but never referenced',
                         $type,
@@ -56,21 +59,6 @@ final class ComponentOrphaned implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'component.orphaned';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Component schema is registered but never referenced.';
-    }
 }

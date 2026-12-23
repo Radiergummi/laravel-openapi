@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -14,14 +15,13 @@ use Radiergummi\OpenApi\Lint\Visitors\QueryParameterRule as QueryParameterRuleVi
 
 use function sprintf;
 
-/**
- * Reports query parameters that have no schema defined.
- *
- * Query parameters should declare a schema so that clients and documentation tools know the
- * expected type and format of the parameter.
- */
+/** Reports query parameters that have no schema defined. */
 final class ParameterQueryNoSchema implements Rule, QueryParameterRuleVisitor
 {
+    public string $id = 'parameter.query-no-schema';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Query parameter has no schema.';
+
     /**
      * @return iterable<Finding>
      */
@@ -37,8 +37,8 @@ final class ParameterQueryNoSchema implements Rule, QueryParameterRuleVisitor
         $operation = $queryParameter->parent();
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Query parameter "%s" on %s %s has no schema',
                 $queryParameter->name,
@@ -49,21 +49,6 @@ final class ParameterQueryNoSchema implements Rule, QueryParameterRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.query-no-schema';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Query parameter has no schema.';
-    }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -18,11 +19,15 @@ use function trim;
 /**
  * Reports named component schemas that have no description.
  *
- * Named schemas in the components section are reused throughout the API. A description on each
- * schema makes generated documentation significantly more useful for consumers.
+ * Schemas in the components section are reused throughout the API; a description on each makes
+ * generated documentation significantly more useful for consumers.
  */
 final class SchemaDescriptionMissing implements Rule, ComponentSchemaRuleVisitor
 {
+    public string $id = 'schema.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Named component schema has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -34,29 +39,14 @@ final class SchemaDescriptionMissing implements Rule, ComponentSchemaRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf('Component schema "%s" has no description', $componentSchema->name),
             location: new FindingLocation(jsonPointer: $componentSchema->pointer()),
             fixHint: 'Add a description to the component schema explaining what it represents.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Named component schema has no description.';
-    }
 }

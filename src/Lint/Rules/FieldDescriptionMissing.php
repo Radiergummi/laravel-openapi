@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\FieldNode;
@@ -15,13 +16,14 @@ use function sprintf;
 use function trim;
 
 /**
- * Reports schema properties (fields) that have no description.
- *
- * Every property in a schema should have a description so that API consumers understand the
- * semantics and constraints of each field.
+ * Reports schema properties that have no description.
  */
 final class FieldDescriptionMissing implements Rule, FieldRuleVisitor
 {
+    public string $id = 'field.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Schema property has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -33,28 +35,13 @@ final class FieldDescriptionMissing implements Rule, FieldRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf('Schema property "%s" has no description', $field->name),
             fixHint: 'Add a description to the schema property explaining its meaning and constraints.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'field.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Schema property has no description.';
-    }
 }

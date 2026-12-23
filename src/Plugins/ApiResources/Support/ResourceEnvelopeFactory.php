@@ -7,9 +7,8 @@ namespace Radiergummi\OpenApi\Plugins\ApiResources\Support;
 use OpenApi\Annotations as OA;
 
 /**
- * Builds the `data` / `data+links+meta` envelope Laravel serializes API Resource responses into.
- * The single shape is `{data}`; the collection shape models the paginated `{data, links, meta}`
- * form (the dominant convention).
+ * Builds the envelope schemas for Laravel API Resource responses: `{data}` for single resources
+ * and `{data, links, meta}` for paginated collections.
  */
 final readonly class ResourceEnvelopeFactory
 {
@@ -19,6 +18,23 @@ final readonly class ResourceEnvelopeFactory
             'type' => 'object',
             'properties' => [
                 new OA\Property(['property' => 'data', 'ref' => $ref]),
+            ],
+        ]);
+    }
+
+    /**
+     * The `{data: [...]}` envelope for an unpaginated collection (no `links`/`meta`).
+     */
+    public function unpaginatedCollection(string $ref): OA\Schema
+    {
+        return new OA\Schema([
+            'type' => 'object',
+            'properties' => [
+                new OA\Property([
+                    'property' => 'data',
+                    'type' => 'array',
+                    'items' => new OA\Items(['ref' => $ref]),
+                ]),
             ],
         ]);
     }

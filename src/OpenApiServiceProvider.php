@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi;
 
+use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Container\BindingResolutionException;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
+use Override;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Console\ClearCommand;
 use Radiergummi\OpenApi\Console\DiffConfigCommand;
@@ -31,9 +33,12 @@ use Radiergummi\OpenApi\Plugins\Core\Envelopes\NoneEnvelope;
 use Radiergummi\OpenApi\Plugins\Core\Envelopes\Rfc7807Envelope;
 use Radiergummi\OpenApi\Plugins\Core\Resolvers\PaginatorResponseResolver;
 use Radiergummi\OpenApi\Plugins\Core\Support\PaginatorSchemaFactory;
+use Radiergummi\OpenApi\Plugins\Fractal\FractalPlugin;
 use Radiergummi\OpenApi\Plugins\Fractal\Resolvers\TransformerRefSchemaResolver;
 use Radiergummi\OpenApi\Plugins\Fractal\Support\SchemaFromTransformer;
+use Radiergummi\OpenApi\Plugins\QueryBuilder\QueryBuilderPlugin;
 use Radiergummi\OpenApi\Registry\OpenApiRegistry;
+use Radiergummi\OpenApi\Support\Diagnostics\PluginHintInspector;
 use Radiergummi\OpenApi\Support\Extraction\FakerExampleSynthesiser;
 use Radiergummi\OpenApi\Support\Generator\BaselineRegistration;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
@@ -44,11 +49,13 @@ use Radiergummi\OpenApi\Support\Generator\Stages\ErrorResponseInferenceStage;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
 use Radiergummi\OpenApi\Support\PhpDoc\DocBlockParser;
 use Radiergummi\OpenApi\Support\Routing\ReturnTypeExtractor;
+use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
 use Radiergummi\OpenApi\Support\Routing\UriParameterResolver;
 use Radiergummi\OpenApi\Support\Spec\SpecDefinition;
 use Radiergummi\OpenApi\Support\Spec\SpecMatcher;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use Radiergummi\OpenApi\Support\Spec\SpecResolver;
+use Radiergummi\OpenApi\Support\Spec\SpecRouteConfig;
 use Radiergummi\OpenApi\Support\Types\TypeNodeResolver;
 use Radiergummi\OpenApi\Support\Visibility\VisibilityResolver;
 use RuntimeException;
@@ -61,15 +68,7 @@ use function is_a;
 use function sprintf;
 
 /**
- * OpenAPI Service Provider
- *
- * The pipeline is registered as `scoped `, so Octane resets it between requests —
- * {@see ComponentSchemaRegistry} and {@see ExampleFileLoader} carry mutable per-run state that
- * would otherwise corrupt concurrent runs. To re-run generation within a single scope (e.g. tests),
- * call `$app->forgetScopedInstances()` first.
- *
- * Classes with fully container-resolvable constructors carry `#[Scoped]` and self-register;
- * this provider only contains bindings that need explicit closures.
+ * Registers and wires all OpenAPI pipeline services.
  */
 class OpenApiServiceProvider extends ServiceProvider
 {
@@ -106,17 +105,12 @@ class OpenApiServiceProvider extends ServiceProvider
     }
 
     /**
-     * Conditionally mounts one spec + playground route per defined spec.
+     * Mounts one spec + playground route per defined spec.
      *
-     * Reads route URIs directly from config rather than resolving {@see SpecRegistry}. The registry
-     * would force eager materialisation of `info`/`servers`/`tags` at boot, which is too early —
-     * later-booting providers (e.g. example flavors) are still entitled to override those keys
-     * before generation runs. Only the URI fields are needed here, and URI resolution is replicated
-     * inline to keep `default`'s name correct even when an explicit `'specs.default'` entry exists.
-     *
-     * Route names follow the convention:
-     *   - default spec: `openapi.spec` / `openapi.playground`
-     *   - named specs:  `openapi.spec.{name}` / `openapi.playground.{name}`
+     * Reads URIs directly from config rather than resolving {@see SpecRegistry}: the registry
+     * would force eager materialisation of `info`/`servers`/`tags` at boot, before later providers
+     * can override those keys. Route names: `openapi.spec` / `openapi.playground` for the default
+     * spec, `openapi.spec.{name}` / `openapi.playground.{name}` for named ones.
      *
      * @throws RuntimeException
      */
@@ -131,28 +125,20 @@ class OpenApiServiceProvider extends ServiceProvider
         /** @var array<string, array<string, mixed>> $specs */
         $specs = is_array(config('openapi.specs')) ? config('openapi.specs') : [];
 
-        $rootRouteUri = is_string($config['spec']['uri'] ?? null)
-            ? $config['spec']['uri']
-            : 'openapi.yaml';
-        $rootPlaygroundUri = is_string($config['playground']['uri'] ?? null)
-            ? $config['playground']['uri']
-            : 'docs';
+        $routeConfig = new SpecRouteConfig(
+            rootRouteUri: is_string($config['spec']['uri'] ?? null) ? $config['spec']['uri'] : 'openapi.yaml',
+            rootPlaygroundUri: is_string($config['playground']['uri'] ?? null) ? $config['playground']['uri'] : 'docs',
+        );
 
         /** @var array<string, array{route_uri: false|string, playground_uri: false|string}> $entries */
         $entries = [];
 
         foreach (['default' => [], ...$specs] as $name => $overrides) {
             $name = (string) $name;
-            $isDefault = $name === 'default';
-
-            $rawRoute = $overrides['route_uri']
-                ?? ($isDefault ? $rootRouteUri : sprintf('openapi-%s.yaml', $name));
-            $rawPlayground = $overrides['playground_uri']
-                ?? ($isDefault ? $rootPlaygroundUri : sprintf('docs/%s', $name));
 
             $entries[$name] = [
-                'route_uri' => $rawRoute === false ? false : (string) $rawRoute,
-                'playground_uri' => $rawPlayground === false ? false : (string) $rawPlayground,
+                'route_uri' => $routeConfig->routeUri($name, $overrides),
+                'playground_uri' => $routeConfig->playgroundUri($name, $overrides),
             ];
         }
 
@@ -176,6 +162,7 @@ class OpenApiServiceProvider extends ServiceProvider
         });
     }
 
+    #[Override]
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/openapi.php', 'openapi');
@@ -189,11 +176,37 @@ class OpenApiServiceProvider extends ServiceProvider
         $this->registerApiResourcesPlugin();
         $this->registerFractalPlugin();
         $this->registerSwaggerPhpPlugin();
+        $this->registerPluginHints();
         $this->registerGenerator();
     }
 
     /**
-     * Binds the spec-related services: SpecMatcher, SpecResolver, SpecRegistry, InclusionEvaluator.
+     * Binds the installed-but-disabled plugin diagnostic.
+     *
+     * The package-to-plugin map lives here because this is the glue layer permitted to name plugin
+     * classes; {@see PluginHintInspector} itself stays plugin-agnostic.
+     */
+    private function registerPluginHints(): void
+    {
+        $this->app->scoped(
+            PluginHintInspector::class,
+            static fn(): PluginHintInspector => new PluginHintInspector([
+                [
+                    'markers' => ['League\Fractal\Manager', 'Spatie\Fractal\Fractal'],
+                    'package' => 'league/fractal',
+                    'plugin' => FractalPlugin::class,
+                ],
+                [
+                    'markers' => ['Spatie\QueryBuilder\QueryBuilder'],
+                    'package' => 'spatie/laravel-query-builder',
+                    'plugin' => QueryBuilderPlugin::class,
+                ],
+            ]),
+        );
+    }
+
+    /**
+     * Binds spec-resolution and route-inclusion services.
      */
     private function registerSpec(): void
     {
@@ -215,31 +228,30 @@ class OpenApiServiceProvider extends ServiceProvider
                     matcher: $app->make(SpecMatcher::class),
                     specResolver: $app->make(SpecResolver::class),
                     visibility: $app->make(VisibilityResolver::class),
+                    middlewareGatherer: $app->make(RouteMiddlewareGatherer::class),
                 );
             },
         );
     }
 
     /**
-     * Binds the route introspection services and the route exclusion filters.
+     * Binds PHPDoc/type-resolution services used by the route introspection layer.
      */
     private function registerRouting(): void
     {
-        // PHPDoc parsing + type resolution. ThrowsExtractor and ReturnTypeExtractor autowire
-        // these via #[Scoped]; both carry per-run caches, so they are scoped (Octane-reset).
+        // Per-run caches; scoped so Octane resets them between requests.
         $this->app->scoped(DocBlockParser::class, static fn(): DocBlockParser => DocBlockParser::create());
         $this->app->scoped(TypeNodeResolver::class, static fn(): TypeNodeResolver => TypeNodeResolver::create());
 
-        $this->app->scoped(TypeResolver::class, static fn() => TypeResolver::create());
+        $this->app->scoped(TypeResolver::class, static fn(): TypeResolver => TypeResolver::create());
     }
 
     /**
-     * Binds the plugin/core registry and the lint rule registry derived from it.
+     * Binds the OpenAPI registry and the lint rule registry derived from it.
      */
     private function registerRegistries(): void
     {
-        // OverrideMatcher needs the raw config array, so it cannot autowire from an empty
-        // constructor. Scoped to match the rest of the pipeline (Octane-reset per run).
+        // Needs the raw config array; cannot autowire.
         $this->app->scoped(
             OverrideMatcher::class,
             static fn(): OverrideMatcher => new OverrideMatcher(
@@ -247,20 +259,20 @@ class OpenApiServiceProvider extends ServiceProvider
             ),
         );
 
-        // BaselineRegistration::assemble() owns the ordered stage pipeline + rules + sealing. The
-        // provider supplies only the Laravel/config-derived inputs (the plugin list — Core first —,
-        // the config lint rules, and the resolved error-envelope class), keeping the plugin-agnostic
-        // assembly in Support while the plugin references stay here.
+        // BaselineRegistration::assemble() owns the ordered stage pipeline, rules, and sealing;
+        // the provider only supplies Laravel/config-derived inputs (plugin list, lint rules,
+        // resolved envelope class).
         $this->app->scoped(
             OpenApiRegistry::class,
-            static fn(Container $app): OpenApiRegistry => BaselineRegistration::assemble(
-                $app,
-                plugins: [CorePlugin::class, ...config('openapi.plugins', [])],
-                configRules: config('openapi.lint.rules', []),
-                errorEnvelopeResolver: OpenApiServiceProvider::resolveErrorEnvelopeClass(
-                    (string) config('openapi.error_envelope', 'none'),
+            static fn(Container $app): OpenApiRegistry
+                => BaselineRegistration::assemble(
+                    $app,
+                    plugins: [CorePlugin::class, ...config('openapi.plugins', [])],
+                    configRules: config('openapi.lint.rules', []),
+                    errorEnvelopeResolver: OpenApiServiceProvider::resolveErrorEnvelopeClass(
+                        (string) config('openapi.error_envelope', 'none'),
+                    ),
                 ),
-            ),
         );
 
         $this->app->scoped(
@@ -269,38 +281,28 @@ class OpenApiServiceProvider extends ServiceProvider
                 $registry = $app->make(OpenApiRegistry::class);
 
                 return new RuleRegistry(
-                    array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->rules,
-                    ),
+                    self::makeAll($app, $registry->rules),
                     severityOverrides: (array) config('openapi.lint.severity_overrides', []),
                 );
             },
         );
 
-        // The rule needs the registered ref-schema resolver chain to answer "would this ref
-        // resolve?" — the container can't autowire the resolver list, so build it explicitly.
+        // The container can't autowire the resolver list; build it explicitly.
         $this->app->scoped(
             ResponseRefUnresolvable::class,
             static function (Container $app): ResponseRefUnresolvable {
                 $registry = $app->make(OpenApiRegistry::class);
 
                 return new ResponseRefUnresolvable(
-                    refSchemaResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->refSchemaResolvers,
-                    ),
+                    refSchemaResolvers: self::makeAll($app, $registry->refSchemaResolvers),
                 );
             },
         );
     }
 
     /**
-     * Resolve the configured error envelope to its resolver class.
-     *
-     * Accepts the four preset names (`'none'`, `'laravel'`, `'rfc7807'`, `'json-api'`) or a
-     * fully-qualified class name of a custom {@see ErrorResponseResolver}. Throws on an
-     * unknown preset name so failures surface at boot, not later as an autoload error.
+     * Maps a preset name or custom FQCN to the concrete {@see ErrorResponseResolver} class.
+     * Throws at boot on an unknown preset rather than silently deferring to an autoload error.
      *
      * @return class-string<ErrorResponseResolver>
      *
@@ -350,7 +352,27 @@ class OpenApiServiceProvider extends ServiceProvider
     }
 
     /**
-     * Binds the schema registry and the operation-data extractors.
+     * @template TInstance of object
+     *
+     * @param list<class-string<TInstance>> $classes
+     *
+     * @return list<TInstance>
+     *
+     * @throws BindingResolutionException
+     */
+    private static function makeAll(Container $app, array $classes): array
+    {
+        $instances = [];
+
+        foreach ($classes as $class) {
+            $instances[] = $app->make($class);
+        }
+
+        return $instances;
+    }
+
+    /**
+     * Binds extractors and the findings collector.
      */
     private function registerExtractors(): void
     {
@@ -366,22 +388,18 @@ class OpenApiServiceProvider extends ServiceProvider
 
                 return new PaginatorResponseResolver(
                     returnTypeExtractor: $app->make(ReturnTypeExtractor::class),
+                    shapeResolver: $app->make(Support\Routing\ReturnShapeResolver::class),
                     schemaFactory: $app->make(PaginatorSchemaFactory::class),
+                    paginatorCallReader: $app->make(Plugins\Core\Support\PaginatorCallReader::class),
                     logger: $app->make(LoggerInterface::class),
-                    refSchemaResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->refSchemaResolvers,
-                    ),
+                    refSchemaResolvers: self::makeAll($app, $registry->refSchemaResolvers),
                 );
             },
         );
     }
 
     /**
-     * Binds the Core request/response extractors and the FormRequest schema resolver.
-     *
-     * These bindings carry no dependency on any plugin convention package and are needed
-     * regardless of which plugins are enabled.
+     * Binds request-schema resolvers and related extractors (no plugin convention dependency).
      */
     private function registerRequestSchemas(): void
     {
@@ -395,33 +413,77 @@ class OpenApiServiceProvider extends ServiceProvider
             ),
         );
 
+        // Core registers no RefSchemaResolver of its own, so no exclusion is needed here.
+        $this->app->scoped(
+            Plugins\Core\Support\RequestFieldObjectBuilder::class,
+            static function (Container $app): Plugins\Core\Support\RequestFieldObjectBuilder {
+                $registry = $app->make(OpenApiRegistry::class);
+
+                return new Plugins\Core\Support\RequestFieldObjectBuilder(
+                    refSchemaResolvers: self::refSchemaResolverFactory($app, $registry),
+                );
+            },
+        );
+
+        // Closure constructor argument; cannot auto-resolve.
+        $this->app->scoped(
+            Plugins\Core\Resolvers\RequestFieldRequestSchemaResolver::class,
+            static fn(Container $app): Plugins\Core\Resolvers\RequestFieldRequestSchemaResolver
+                => new Plugins\Core\Resolvers\RequestFieldRequestSchemaResolver(
+                    registry: $app->make(ComponentSchemaRegistry::class),
+                    objectBuilder: $app->make(Plugins\Core\Support\RequestFieldObjectBuilder::class),
+                ),
+        );
+
+        $this->app->scoped(
+            Support\Extraction\ModelFactoryExampleReader::class,
+            static fn(Container $app): Support\Extraction\ModelFactoryExampleReader
+                => new Support\Extraction\ModelFactoryExampleReader(
+                    // Null seed when auto-examples are off or no fixed seed is set: factory values
+                    // would otherwise be non-deterministic.
+                    seed: (bool) (config('openapi.examples.synthesise') ?? true)
+                    && config('openapi.examples.faker_seed') !== null
+                        ? (int) config('openapi.examples.faker_seed')
+                        : null,
+                    logger: $app->make(LoggerInterface::class),
+                ),
+        );
+
+        $this->app->scoped(
+            Support\Extraction\MigrationColumnReader::class,
+            static fn(Container $app): Support\Extraction\MigrationColumnReader
+                => new Support\Extraction\MigrationColumnReader(
+                    migrationsDirectory: database_path('migrations'),
+                    logger: $app->make(LoggerInterface::class),
+                ),
+        );
+
+        $this->app->scoped(
+            Support\Extraction\EloquentModelToSchema::class,
+            static fn(Container $app): Support\Extraction\EloquentModelToSchema
+                => new Support\Extraction\EloquentModelToSchema(
+                    registry: $app->make(ComponentSchemaRegistry::class),
+                    jsonSchemaFromType: $app->make(Support\Generator\JsonSchemaFromType::class),
+                    typeResolver: $app->make(TypeResolver::class),
+                    typeNodeResolver: $app->make(TypeNodeResolver::class),
+                    docBlockParser: $app->make(DocBlockParser::class),
+                    logger: $app->make(LoggerInterface::class),
+                    factoryExampleReader: $app->make(Support\Extraction\ModelFactoryExampleReader::class),
+                    migrationColumnReader: $app->make(Support\Extraction\MigrationColumnReader::class),
+                    readMigrationColumns: (bool) (config('openapi.read_migration_columns') ?? true),
+                ),
+        );
+
         $this->app->scoped(
             Plugins\Core\Resolvers\DiscriminatedRequestSchemaResolver::class,
             static function (Container $app): Plugins\Core\Resolvers\DiscriminatedRequestSchemaResolver {
                 $registry = $app->make(OpenApiRegistry::class);
 
-                $resolversFactory = static function () use ($app, $registry): array {
-                    /** @var null|list<RefSchemaResolver> $cache */
-                    static $cache = null;
-
-                    if ($cache !== null) {
-                        return $cache;
-                    }
-
-                    /** @var list<RefSchemaResolver> $resolvers */
-                    $resolvers = [];
-
-                    foreach ($registry->refSchemaResolvers as $class) {
-                        $resolvers[] = $app->make($class);
-                    }
-
-                    return $cache = $resolvers;
-                };
-
                 return new Plugins\Core\Resolvers\DiscriminatedRequestSchemaResolver(
                     registry: $app->make(ComponentSchemaRegistry::class),
-                    refSchemaResolvers: $resolversFactory,
+                    refSchemaResolvers: self::refSchemaResolverFactory($app, $registry),
                     findings: $app->make(FindingsCollector::class),
+                    objectBuilder: $app->make(Plugins\Core\Support\RequestFieldObjectBuilder::class),
                 );
             },
         );
@@ -432,10 +494,7 @@ class OpenApiServiceProvider extends ServiceProvider
                 $registry = $app->make(OpenApiRegistry::class);
 
                 return new Support\Extraction\RequestBodyExtractor(
-                    resolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->requestSchemaResolvers,
-                    ),
+                    resolvers: self::makeAll($app, $registry->requestSchemaResolvers),
                     findings: $app->make(FindingsCollector::class),
                     faultBoundary: $app->make(Support\Registry\ResolverFaultBoundary::class),
                 );
@@ -448,14 +507,8 @@ class OpenApiServiceProvider extends ServiceProvider
                 $registry = $app->make(OpenApiRegistry::class);
 
                 return new ErrorResponseInferenceStage(
-                    contributors: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->errorResponseContributors,
-                    ),
-                    errorResponseResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->errorResponseResolvers,
-                    ),
+                    contributors: self::makeAll($app, $registry->errorResponseContributors),
+                    errorResponseResolvers: self::makeAll($app, $registry->errorResponseResolvers),
                     registry: $app->make(ComponentSchemaRegistry::class),
                     findings: $app->make(FindingsCollector::class),
                 );
@@ -464,12 +517,43 @@ class OpenApiServiceProvider extends ServiceProvider
     }
 
     /**
-     * Binds the Spatie Laravel Data plugin services.
+     * Returns a memoized lazy factory over the registry's ref-schema resolver list.
      *
-     * `spatie/laravel-data` is an optional runtime dependency. When the package is not
-     * installed every binding is skipped — {@see SpatieDataPlugin::register()} also no-ops
-     * under the same guard, so the plugin entry in `config/openapi.plugins` stays inert
-     * without producing autoload errors when Spatie types are referenced via the container.
+     * Pass `$exclude` to omit a resolver and break cross-plugin construction cycles.
+     *
+     * @param null|class-string<RefSchemaResolver> $exclude
+     *
+     * @return Closure(): list<RefSchemaResolver>
+     */
+    private static function refSchemaResolverFactory(
+        Container $app,
+        OpenApiRegistry $registry,
+        ?string $exclude = null,
+    ): Closure {
+        /** @var null|list<RefSchemaResolver> $cache */
+        $cache = null;
+
+        return static function () use ($app, $registry, $exclude, &$cache) {
+            if ($cache !== null) {
+                return $cache;
+            }
+
+            $resolvers = [];
+
+            foreach ($registry->refSchemaResolvers as $class) {
+                if ($class === $exclude) {
+                    continue;
+                }
+
+                $resolvers[] = $app->make($class);
+            }
+
+            return $cache = $resolvers;
+        };
+    }
+
+    /**
+     * Binds Spatie Laravel Data plugin services. Skipped when the package is not installed.
      */
     private function registerSpatieDataPlugin(): void
     {
@@ -477,26 +561,16 @@ class OpenApiServiceProvider extends ServiceProvider
             return;
         }
 
-        // FilePropertyChecker is an interface implemented by SchemaFromDataClass; share the
-        // same scoped instance instead of constructing a second one. The concrete classes
-        // self-register via `#[Scoped]`.
+        // FilePropertyChecker is implemented by SchemaFromDataClass; reuse the same instance.
         $this->app->scoped(
             Plugins\SpatieData\Support\FilePropertyChecker::class,
-            static fn(Container $app) => $app->make(Plugins\SpatieData\Support\SchemaFromDataClass::class),
+            static fn(Container $app): Plugins\SpatieData\Support\SchemaFromDataClass => $app->make(Plugins\SpatieData\Support\SchemaFromDataClass::class),
         );
     }
 
     /**
-     * Binds the ApiResources plugin services.
-     *
-     * `SchemaFromResource` receives a LAZY factory for the ref-resolver
-     * list — every registered ref resolver except this plugin's own
-     * `ResourceRefSchemaResolver`. Eager construction would form a
-     * cross-plugin construction cycle with `SchemaFromTransformer` (each
-     * plugin's builder lists the other plugin's resolver). Deferring resolution
-     * to first use lets the container finish constructing both sides first; the
-     * factory memoises its result with a closure-local static so repeated
-     * resolveClassRef calls don't re-walk the registry.
+     * Binds ApiResources plugin services. Excludes {@see Plugins\ApiResources\Resolvers\ResourceRefSchemaResolver}
+     * from the ref-resolver factory to break the construction cycle with the Fractal plugin.
      */
     private function registerApiResourcesPlugin(): void
     {
@@ -510,47 +584,26 @@ class OpenApiServiceProvider extends ServiceProvider
             static function (Container $app): SchemaFromResource {
                 $registry = $app->make(OpenApiRegistry::class);
 
-                /** @throws BindingResolutionException */
-                $resolversFactory = static function () use ($app, $registry): array {
-                    /** @var null|list<RefSchemaResolver> $cache */
-                    static $cache = null;
-
-                    if ($cache !== null) {
-                        return $cache;
-                    }
-
-                    /** @var list<RefSchemaResolver> $resolvers */
-                    $resolvers = [];
-
-                    foreach ($registry->refSchemaResolvers as $class) {
-                        if ($class === Plugins\ApiResources\Resolvers\ResourceRefSchemaResolver::class) {
-                            continue;
-                        }
-
-                        $resolvers[] = $app->make($class);
-                    }
-
-                    return $cache = $resolvers;
-                };
-
                 return new SchemaFromResource(
                     registry: $app->make(ComponentSchemaRegistry::class),
-                    refSchemaResolvers: $resolversFactory,
+                    refSchemaResolvers: self::refSchemaResolverFactory(
+                        $app,
+                        $registry,
+                        Plugins\ApiResources\Resolvers\ResourceRefSchemaResolver::class,
+                    ),
+                    toArrayReader: $app->make(Plugins\ApiResources\Support\ResourceToArrayReader::class),
+                    wrappedModelLocator: $app->make(Plugins\ApiResources\Support\WrappedModelLocator::class),
+                    modelToSchema: $app->make(Support\Extraction\EloquentModelToSchema::class),
+                    logger: $app->make(LoggerInterface::class),
+                    explicitSchema: $app->make(Support\Generator\ExplicitClassSchema::class),
                 );
             },
         );
     }
 
     /**
-     * Binds the Fractal plugin services.
-     *
-     * {@see SchemaFromTransformer} receives a LAZY factory for the ref-resolver list — every
-     * registered ref resolver except this plugin's own {@see TransformerRefSchemaResolver}.
-     * Eager construction would form a cross-plugin construction cycle with
-     * {@see SchemaFromResource} (each plugin's builder lists the other plugin's resolver).
-     * Deferring resolution to first use lets the container finish constructing both sides first;
-     * the factory memoises its result with a closure-local static so repeated `resolveClassRef`
-     * calls don't re-walk the registry.
+     * Binds Fractal plugin services. Excludes {@see TransformerRefSchemaResolver} from the
+     * ref-resolver factory to break the construction cycle with the ApiResources plugin.
      */
     private function registerFractalPlugin(): void
     {
@@ -559,45 +612,23 @@ class OpenApiServiceProvider extends ServiceProvider
             static function (Container $app): SchemaFromTransformer {
                 $registry = $app->make(OpenApiRegistry::class);
 
-                /** @throws BindingResolutionException */
-                $resolversFactory = static function () use ($app, $registry): array {
-                    /** @var null|list<RefSchemaResolver> $cache */
-                    static $cache = null;
-
-                    if ($cache !== null) {
-                        return $cache;
-                    }
-
-                    /** @var list<RefSchemaResolver> $resolvers */
-                    $resolvers = [];
-
-                    foreach ($registry->refSchemaResolvers as $class) {
-                        if ($class === TransformerRefSchemaResolver::class) {
-                            continue;
-                        }
-
-                        $resolvers[] = $app->make($class);
-                    }
-
-                    return $cache = $resolvers;
-                };
-
                 return new SchemaFromTransformer(
                     registry: $app->make(ComponentSchemaRegistry::class),
-                    refSchemaResolvers: $resolversFactory,
+                    refSchemaResolvers: self::refSchemaResolverFactory(
+                        $app,
+                        $registry,
+                        TransformerRefSchemaResolver::class,
+                    ),
+                    transformReader: $app->make(Plugins\Fractal\Support\TransformerTransformReader::class),
+                    logger: $app->make(LoggerInterface::class),
                 );
             },
         );
     }
 
     /**
-     * Binds the SwaggerPhp plugin services.
-     *
-     * The scanner runs swagger-php over the host app once per generation, so it is scoped (the
-     * per-run scan is shared across stages and reset between Octane requests). Its scan path is an
-     * internal default — the app directory — not user config; tests rebind this to a fixture
-     * directory. swagger-php is a hard dependency, so the binding is always registered; the plugin
-     * stays inert until listed in `config/openapi.plugins`.
+     * Binds SwaggerPhp plugin services. The binding is always registered (swagger-php is a hard
+     * dependency); the plugin is inert until listed in `config/openapi.plugins`.
      */
     private function registerSwaggerPhpPlugin(): void
     {
@@ -612,7 +643,7 @@ class OpenApiServiceProvider extends ServiceProvider
     }
 
     /**
-     * Binds the operation builder and the top-level generator that drives the pipeline.
+     * Binds the operation builder and the top-level generator.
      */
     private function registerGenerator(): void
     {
@@ -629,22 +660,13 @@ class OpenApiServiceProvider extends ServiceProvider
                     fileLoader: $app->make(ExampleFileLoader::class),
                     faultBoundary: $app->make(Support\Registry\ResolverFaultBoundary::class),
                     docBlockParser: $app->make(DocBlockParser::class),
-                    refSchemaResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->refSchemaResolvers,
-                    ),
-                    queryParameterResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->queryParameterResolvers,
-                    ),
-                    primaryResponseResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->primaryResponseResolvers,
-                    ),
-                    operationConventionResolvers: array_map(
-                        static fn(string $class) => $app->make($class),
-                        $registry->operationConventionResolvers,
-                    ),
+                    middlewareGatherer: $app->make(RouteMiddlewareGatherer::class),
+                    queryParamReader: $app->make(Support\Attributes\QueryParamReader::class),
+                    findings: $app->make(FindingsCollector::class),
+                    refSchemaResolvers: self::makeAll($app, $registry->refSchemaResolvers),
+                    queryParameterResolvers: self::makeAll($app, $registry->queryParameterResolvers),
+                    primaryResponseResolvers: self::makeAll($app, $registry->primaryResponseResolvers),
+                    operationConventionResolvers: self::makeAll($app, $registry->operationConventionResolvers),
                 );
             },
         );

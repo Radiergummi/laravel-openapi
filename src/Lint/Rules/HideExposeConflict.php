@@ -8,13 +8,13 @@ use Override;
 use Radiergummi\OpenApi\Attributes\Expose;
 use Radiergummi\OpenApi\Attributes\Hide;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Visitors\RouteRule;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 
 use function array_filter;
-use function in_array;
 use function sprintf;
 
 /**
@@ -24,11 +24,10 @@ use function sprintf;
  */
 final class HideExposeConflict implements Rule, RouteRule
 {
-    #[Override]
-    public function description(): string
-    {
-        return 'Route carries overlapping #[Hide] and #[Expose] in the current environment.';
-    }
+    public string $id = 'visibility.hide-expose-conflict';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Route carries overlapping #[Hide] and #[Expose] in the current environment.';
+
 
     /**
      * @return iterable<Finding>
@@ -38,29 +37,23 @@ final class HideExposeConflict implements Rule, RouteRule
     {
         $env = app()->environment();
 
-        $hides = $this->collectInstances($descriptor, Hide::class);
-        $exposes = $this->collectInstances($descriptor, Expose::class);
+        $hides = $descriptor->attributeInstances(Hide::class);
+        $exposes = $descriptor->attributeInstances(Expose::class);
 
         if ($hides === [] || $exposes === []) {
             return;
         }
 
-        $hideMatches = array_filter(
-            $hides,
-            fn(Hide $hide): bool => $this->scopeMatches($hide->only, $hide->except, $env),
-        );
-        $exposeMatches = array_filter(
-            $exposes,
-            fn(Expose $expose): bool => $this->scopeMatches($expose->only, $expose->except, $env),
-        );
+        $hideMatches = array_filter($hides, static fn(Hide $hide): bool => $hide->appliesIn($env));
+        $exposeMatches = array_filter($exposes, static fn(Expose $expose): bool => $expose->appliesIn($env));
 
         if ($hideMatches === [] || $exposeMatches === []) {
             return;
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Route carries both #[Hide] and #[Expose] attributes that apply in environment "%s". #[Hide] wins.',
                 $env,
@@ -69,54 +62,5 @@ final class HideExposeConflict implements Rule, RouteRule
         );
     }
 
-    /**
-     * @template T of object
-     *
-     * @param class-string<T> $class
-     *
-     * @return list<T>
-     */
-    private function collectInstances(ActionDescriptor $descriptor, string $class): array
-    {
-        $out = [];
 
-        foreach ($descriptor->actionAttributes($class) as $attribute) {
-            $out[] = $attribute->newInstance();
-        }
-
-        foreach ($descriptor->controllerAttributes($class) as $attribute) {
-            $out[] = $attribute->newInstance();
-        }
-
-        return $out;
-    }
-
-    /**
-     * @param null|list<string> $only
-     * @param null|list<string> $except
-     */
-    private function scopeMatches(?array $only, ?array $except, string $env): bool
-    {
-        if ($only === null && $except === null) {
-            return true;
-        }
-
-        if ($only !== null) {
-            return in_array($env, $only, true);
-        }
-
-        return !in_array($env, $except ?? [], true);
-    }
-
-    #[Override]
-    public function id(): string
-    {
-        return 'visibility.hide-expose-conflict';
-    }
-
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 }

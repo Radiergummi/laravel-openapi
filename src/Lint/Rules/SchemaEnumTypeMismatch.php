@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -25,6 +26,10 @@ use function sprintf;
  */
 final class SchemaEnumTypeMismatch implements Rule, FieldRuleVisitor
 {
+    public string $id = 'schema.enum-type-mismatch';
+    public Severity $severity = Severity::Broken;
+    public string $description = "Schema enum contains values that don't match the declared type.";
+
     /**
      * @return iterable<Finding>
      */
@@ -51,8 +56,8 @@ final class SchemaEnumTypeMismatch implements Rule, FieldRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Field "%s" declares type "%s" but enum value at index %d is %s (%s)',
                     $field->name,
@@ -71,8 +76,7 @@ final class SchemaEnumTypeMismatch implements Rule, FieldRuleVisitor
     }
 
     /**
-     * Return a type-checking closure for the given OpenAPI type, or null if
-     * the type is not one we validate.
+     * Returns null for types we do not validate (e.g., `object`, `array`).
      *
      * @return null|callable(mixed): bool
      */
@@ -87,21 +91,6 @@ final class SchemaEnumTypeMismatch implements Rule, FieldRuleVisitor
         };
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.enum-type-mismatch';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return "Schema enum contains values that don't match the declared type.";
-    }
 }

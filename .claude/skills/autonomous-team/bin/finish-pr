@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Squash-merge a green, approved, non-controversial PR and clean up after it:
+# merge + delete remote branch (the PR's `Closes #N` auto-closes the issue),
+# remove the branch's worktrees (per-agent copies included), prune, and post the closing
+# annotation.
+#
+# Usage: finish-pr <pr-number> [comment...]
+# Run from the primary checkout (not from inside the worktree being removed).
+set -euo pipefail
+
+pr="${1:?usage: finish-pr <pr-number> [comment...]}"
+shift || true
+comment="${*:-🤖 **[lead]** all gates green + non-controversial → squash-merged and cleaned up.}"
+
+branch=$(gh pr view "$pr" --json headRefName --jq '.headRefName')
+
+# A PR scaffolded with PR_DRAFT=1 is still a draft, and `gh pr merge` refuses those.
+# Already-ready PRs make this a no-op.
+gh pr ready "$pr" >/dev/null 2>&1 || true
+
+# Merge first (squash). Defer branch deletion until after the worktree is gone:
+# `gh pr merge --delete-branch` cannot remove the local branch while its worktree
+# still references it, so we delete the branch explicitly below instead.
+gh pr merge "$pr" --squash
+
+# Everything past this point is best-effort: the merge already happened, so a
+# cleanup failure must never abort before the closing annotation is posted.
+# (Worktree removal in particular can be refused by the sandbox.)
+leftovers=()
+
+root=$(git rev-parse --show-toplevel)
+slug=$(printf '%s' "$branch" | tr '/' '-')
+path="${root}/.claude/worktrees/${slug}"
+# The branch's own worktree, then every per-agent copy of it (<slug>--<agent>).
+for candidate in "$path" "$path"--*; do
+  if [ -d "$candidate" ]; then
+    git worktree remove "$candidate" --force 2>/dev/null || leftovers+=("worktree ${candidate}")
+  fi
+done
+git worktree prune 2>/dev/null || true
+
+# Branch is now unreferenced — delete it locally and on the remote.
+git branch -D "$branch" 2>/dev/null || leftovers+=("local branch ${branch}")
+git push origin --delete "$branch" 2>/dev/null || leftovers+=("remote branch ${branch}")
+
+gh pr comment "$pr" --body "$comment" >/dev/null
+echo "merged: PR #${pr} (${branch})"
+if [ ${#leftovers[@]} -gt 0 ]; then
+  printf 'warning: manual cleanup still needed: %s\n' "${leftovers[*]}" >&2
+fi

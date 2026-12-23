@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -16,14 +17,17 @@ use function sprintf;
 use function trim;
 
 /**
- * Reports webhook operations that have no description.
+ * Reports webhook operations missing a description.
  *
- * Webhook consumers need more context than REST consumers because they receive unexpected
- * incoming requests. Each webhook operation should include a description explaining when and why
- * the webhook fires.
+ * Webhook consumers receive unexpected incoming requests; a description explaining when and why
+ * the webhook fires is essential context for them.
  */
 final class WebhookDescriptionMissing implements Rule, WebhookRuleVisitor
 {
+    public string $id = 'webhook.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Webhook operation has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -37,29 +41,14 @@ final class WebhookDescriptionMissing implements Rule, WebhookRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf('Webhook "%s" has no description', $webhook->name),
             location: new FindingLocation(jsonPointer: $webhook->pointer()),
             fixHint: 'Add a description explaining when and why this webhook fires.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'webhook.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Webhook operation has no description.';
-    }
 }

@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\ComponentType;
 use Radiergummi\OpenApi\Lint\AnnotationWalker;
 use Radiergummi\OpenApi\Lint\Finding;
@@ -14,21 +15,22 @@ use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ApiNode;
 use Radiergummi\OpenApi\Lint\Visitors\ApiRule as ApiRuleVisitor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function is_string;
-use function preg_match;
 use function property_exists;
 use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
 
 /**
- * Reports broken `$ref` references that point to non-existent components.
- *
- * Walks all annotations recursively and checks every `$ref` string against the available component
- * maps (schemas, responses, parameters, etc.).
+ * Reports `$ref` references that point to non-existent components.
  */
 final class RefBroken implements Rule, ApiRuleVisitor
 {
+    public string $id = 'ref.broken';
+    public Severity $severity = Severity::Broken;
+    public string $description = "A \$ref points to a component that doesn't exist in the spec.";
+
     /**
      * @return iterable<Finding>
      */
@@ -56,8 +58,8 @@ final class RefBroken implements Rule, ApiRuleVisitor
 
             if (!$this->refExists($ref, $componentIndex)) {
                 $findings[] = new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf('Broken $ref "%s": referenced component does not exist', $ref),
                     location: new FindingLocation(jsonPointer: $ref),
                     fixHint: 'Ensure the referenced component is defined under #/components/.',
@@ -70,9 +72,7 @@ final class RefBroken implements Rule, ApiRuleVisitor
     }
 
     /**
-     * Convert the shared defined-components map into a set for O(1) existence checks.
-     *
-     * @param array<string, list<string>> $defined Output of AnnotationWalker::collectDefinedComponents
+     * @param array<string, list<string>> $defined
      *
      * @return array<string, array<string, true>>
      */
@@ -85,22 +85,20 @@ final class RefBroken implements Rule, ApiRuleVisitor
     }
 
     /**
-     * Check whether a `$ref` string points to an existing component.
-     *
      * @param array<string, array<string, true>> $componentIndex
      */
     private function refExists(string $ref, array $componentIndex): bool
     {
-        if (!preg_match('~^#/components/([^/]+)/(.+)$~', $ref, $matches)) {
-            // Not a local component ref (could be external) – skip
+        $parsed = ComponentReference::parse($ref);
+
+        if ($parsed === null) {
+            // Not a local component ref (may be external).
             return true;
         }
 
-        [, $type, $name] = $matches;
+        ['type' => $type, 'name' => $name] = $parsed;
 
-        // pathItems are not indexed as components (they live inline on
-        // operations as callbacks), so skip ref validation for them rather
-        // than report a false positive.
+        // pathItems live inline on operations, not in the components index.
         if ($type === ComponentType::PathItems->value) {
             return true;
         }
@@ -112,21 +110,6 @@ final class RefBroken implements Rule, ApiRuleVisitor
         return isset($componentIndex[$type][$name]);
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'ref.broken';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return "A \$ref points to a component that doesn't exist in the spec.";
-    }
 }

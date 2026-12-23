@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Attributes\FieldAttribute;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Fix\FixableRule;
 use Radiergummi\OpenApi\Lint\Fix\Fixer;
@@ -19,17 +20,12 @@ use function sprintf;
 
 final class FieldNoEffect extends AbstractFieldRule implements FixableRule
 {
-    #[Override]
-    public function description(): string
-    {
-        return 'A field attribute was applied but has no visible effect on the schema.';
-    }
+    public string $id = 'field.no-effect';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'A field attribute was applied but has no visible effect on the schema.';
 
-    /**
-     * The no-op field attribute carries no information, so it is removed outright. The owning
-     * property is identified by the {@see Finding::CONTEXT_SOURCE_CLASS} /
-     * {@see Finding::CONTEXT_SOURCE_MEMBER} keys {@see AbstractFieldRule} already stamps.
-     */
+
+    /** Removes the no-op attribute; location is identified via context keys stamped by {@see AbstractFieldRule}. */
     #[Override]
     public function fixer(): Fixer
     {
@@ -54,8 +50,8 @@ final class FieldNoEffect extends AbstractFieldRule implements FixableRule
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 '#[%s] on %s::$%s has no parameters set — the attribute has no effect',
                 $this->attributeName($field),
@@ -63,7 +59,7 @@ final class FieldNoEffect extends AbstractFieldRule implements FixableRule
                 $property->getName(),
             ),
             fixHint: sprintf(
-                'Remove the #[%s] attribute or set at least one parameter (e.g. description).',
+                'Remove the #[%s] attribute or set at least one parameter (e.g., description).',
                 $this->attributeName($field),
             ),
         );
@@ -95,15 +91,5 @@ final class FieldNoEffect extends AbstractFieldRule implements FixableRule
             && $field->conditional === false;
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'field.no-effect';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 }

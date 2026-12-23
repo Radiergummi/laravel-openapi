@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Routing;
 
 use Illuminate\Routing\Route;
 use Radiergummi\OpenApi\Enums\HttpMethod;
+use Radiergummi\OpenApi\Support\Routing\UriPlaceholderExtractor;
 use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionFunction;
@@ -13,19 +14,16 @@ use ReflectionFunctionAbstract;
 use ReflectionMethod;
 use ReflectionParameter;
 
+use function array_keys;
+use function is_a;
 use function str_contains;
 
 /**
- * Action Descriptor
- *
  * Holds metadata about a route action, including its attributes, docblock, and URI parameters.
  */
 final class ActionDescriptor
 {
     /**
-     * The list of parameters in the action's signature that are also present as URI parameters in
-     * the route's URI.
-     *
      * @var list<ReflectionParameter>
      */
     public array $uriParameters {
@@ -33,23 +31,18 @@ final class ActionDescriptor
     }
 
     /**
-     * The reflector that carries the action's attributes and docblock: a {@see ReflectionMethod}
-     * for controller actions, a {@see ReflectionFunction} for closure routes, or null when neither
-     * is available.
+     * Method for controller actions, closure for closure routes, null when neither is available.
      */
     public ?ReflectionFunctionAbstract $actionReflector {
         get => $this->method ?? $this->closure;
     }
-
     public ?HttpMethod $httpMethod {
-        get => HttpMethod::fromString($this->route->methods[0] ?? '');
+        get => $this->httpMethodOverride ?? HttpMethod::fromString($this->route->methods[0] ?? '');
     }
-
+    /** Pins {@see $httpMethod} to one verb of a multi-verb route; falls back to the route's first verb when null. */
+    private ?HttpMethod $httpMethodOverride = null;
     /**
-     * Buckets of `ReflectionAttribute`s keyed by attribute FQCN. Built lazily on first access via
-     * a single `getAttributes()` call per reflector — every caller that asks for a specific
-     * attribute class then reads from the bucket rather than walking the reflector's attribute list
-     * again. Saves the ~17 attribute walks per route that `OperationBuilder` used to do.
+     * Lazily-built attribute buckets keyed by FQCN, to avoid repeated `getAttributes()` walks.
      *
      * @var array<int, array<string, list<ReflectionAttribute<object>>>>
      */
@@ -57,8 +50,13 @@ final class ActionDescriptor
 
     /**
      * @param null|ReflectionClass<object> $controller
-     * @param list<string>                 $throws     Fully-qualified exception class names
-     *                                                 resolved from the action's at-throws lines.
+     * @param list<string>                 $throws            Fully-qualified exception class names
+     *                                                        resolved from the action's at-throws
+     *                                                        lines.
+     * @param array<string, string>        $paramDescriptions Action `@param` description text keyed
+     *                                                        by parameter name; the lowest-precedence
+     *                                                        fallback for a path/query parameter
+     *                                                        description.
      */
     public function __construct(
         public readonly Route $route,
@@ -68,12 +66,22 @@ final class ActionDescriptor
         public readonly ?string $description,
         public readonly array $throws = [],
         public readonly ?ReflectionFunction $closure = null,
+        public readonly array $paramDescriptions = [],
     ) {}
 
     /**
-     * Instantiate every `$attribute` declared on the action reflector and the controller class,
-     * action first. Convenience wrapper over {@see actionAttributes()} + {@see controllerAttributes()}
-     * for callers that want concrete attribute objects rather than `ReflectionAttribute` wrappers.
+     * A copy with {@see $httpMethod} pinned to the given verb.
+     */
+    public function withHttpMethod(HttpMethod $method): self
+    {
+        $clone = clone $this;
+        $clone->httpMethodOverride = $method;
+
+        return $clone;
+    }
+
+    /**
+     * Instantiates every `$attribute` on the action reflector and controller class, action first.
      *
      * @template T of object
      *
@@ -97,9 +105,6 @@ final class ActionDescriptor
     }
 
     /**
-     * Returns the `ReflectionAttribute`s of the given class declared on the action reflector
-     * (method or closure), or an empty list if there is no action reflector or none are declared.
-     *
      * @template T of object
      *
      * @param class-string<T> $attribute
@@ -141,9 +146,6 @@ final class ActionDescriptor
     }
 
     /**
-     * Returns the `ReflectionAttribute`s of the given class declared on the controller class, or an
-     * empty list if there is no controller or none are declared.
-     *
      * @template T of object
      *
      * @param class-string<T> $attribute
@@ -163,20 +165,48 @@ final class ActionDescriptor
     }
 
     /**
-     * Returns the constraint for the given parameter name.
+     * Whether the action or controller declares any attribute implementing `$interface`, letting
+     * resolvers detect authoring markers without depending on concrete plugin attribute classes.
+     *
+     * @param class-string $interface
      */
+    public function declaresAttributeImplementing(string $interface): bool
+    {
+        foreach ([$this->actionReflector, $this->controller] as $reflector) {
+            if ($reflector === null) {
+                continue;
+            }
+
+            if (array_any(
+                array_keys($this->bucketFor($reflector)),
+                fn(string $attributeClass): bool
+                    => is_a($attributeClass, $interface, true),
+            )) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function constraintFor(string $parameterName): ?string
     {
         return $this->route->wheres[$parameterName] ?? null;
     }
 
-    /**
-     * Returns the custom binding field for the given parameter name (the `field` in a
-     * `{param:field}` route segment), or null when the parameter has no custom key.
-     */
     public function bindingFieldFor(string $parameterName): ?string
     {
         return $this->route->bindingFieldFor($parameterName);
+    }
+
+    /**
+     * Extracts every URI placeholder from the route template as `[bareName, optional]`.
+     *
+     * @return list<array{string, bool}>
+     */
+    public function uriPlaceholders(): array
+    {
+        return UriPlaceholderExtractor::extract($this->route->uri());
     }
 
     /**

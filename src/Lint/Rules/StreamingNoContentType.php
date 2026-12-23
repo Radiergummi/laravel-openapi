@@ -8,6 +8,7 @@ use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Attributes\Operation;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -20,14 +21,15 @@ use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
 
 /**
- * Reports streaming endpoints that do not declare `text/event-stream` content type.
- *
- * When a controller method is annotated with `#[Operation(streaming: true)]`, its corresponding
- * OpenAPI operation should declare `text/event-stream` as a response content type so that clients
- * know to expect server-sent events.
+ * Reports operations annotated with `#[Operation(streaming: true)]` that lack a
+ * `text/event-stream` response content type.
  */
 final class StreamingNoContentType implements Rule, OperationRuleVisitor
 {
+    public string $id = 'streaming.no-content-type';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Streaming operation has no content-type: text/event-stream response.';
+
     /**
      * @return iterable<Finding>
      */
@@ -62,8 +64,8 @@ final class StreamingNoContentType implements Rule, OperationRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Streaming endpoint %s::%s() does not declare text/event-stream content type in its responses',
                 $operation->descriptor->controller?->getName() ?? '(unknown)',
@@ -73,9 +75,6 @@ final class StreamingNoContentType implements Rule, OperationRuleVisitor
         );
     }
 
-    /**
-     * Check whether an operation's responses declare `text/event-stream` content.
-     */
     private function hasEventStreamContentType(OA\Operation $operation): bool
     {
         $responses = $operation->responses;
@@ -113,21 +112,6 @@ final class StreamingNoContentType implements Rule, OperationRuleVisitor
         return false;
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'streaming.no-content-type';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Streaming operation has no content-type: text/event-stream response.';
-    }
 }

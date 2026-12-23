@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\HeaderNode;
@@ -17,12 +18,13 @@ use function trim;
 
 /**
  * Reports response headers that have no description.
- *
- * Headers without descriptions make it harder for API consumers to understand
- * what information each header conveys.
  */
 final class HeaderDescriptionMissing implements Rule, HeaderRuleVisitor
 {
+    public string $id = 'header.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Response header has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -37,8 +39,8 @@ final class HeaderDescriptionMissing implements Rule, HeaderRuleVisitor
         $operation = $parent instanceof ResponseNode ? $parent->operation() : null;
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Header "%s" on %s %s has no description',
                 $header->name,
@@ -49,21 +51,6 @@ final class HeaderDescriptionMissing implements Rule, HeaderRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'header.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Response header has no description.';
-    }
 }

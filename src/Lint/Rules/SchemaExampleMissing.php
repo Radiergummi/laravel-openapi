@@ -6,26 +6,28 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ComponentSchemaNode;
 use Radiergummi\OpenApi\Lint\Visitors\ComponentSchemaRule as ComponentSchemaRuleVisitor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function is_array;
 use function Radiergummi\OpenApi\is_defined;
 use function sprintf;
 
 /**
- * Reports component schemas that have no example value.
- *
- * Examples help API consumers understand the expected format and content of data structures. This
- * rule checks for either the `example` (singular) or `examples` (plural, OAS 3.1) property on each
- * component schema. Schemas that declare an `enum` are exempt — their allowed values already
- * document the expected content.
+ * Reports component schemas that carry neither `example` nor `examples`. Enum schemas are exempt
+ * as their allowed values already document the expected content.
  */
 final class SchemaExampleMissing implements Rule, ComponentSchemaRuleVisitor
 {
+    public string $id = 'schema.example-missing';
+    public Severity $severity = Severity::Improvable;
+    public string $description = 'Schema property has no example value.';
+
     /**
      * @return iterable<Finding>
      */
@@ -57,31 +59,16 @@ final class SchemaExampleMissing implements Rule, ComponentSchemaRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf('Schema "%s" has no example value', $componentSchema->name),
             location: new FindingLocation(
-                jsonPointer: '#/components/schemas/' . $componentSchema->name,
+                jsonPointer: ComponentReference::pointer($componentSchema->name),
             ),
             fixHint: 'Add an "example" or "examples" property to the schema to improve documentation.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.example-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 4;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Schema property has no example value.';
-    }
 }

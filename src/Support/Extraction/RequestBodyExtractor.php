@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Support\Extraction;
 
 use OpenApi\Annotations as OA;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Contracts\Registry\RequestSchemaResolver;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 use Radiergummi\OpenApi\Support\Registry\ResolvedSchema;
 use Radiergummi\OpenApi\Support\Registry\ResolverFaultBoundary;
 
@@ -21,6 +23,8 @@ use function sprintf;
  * Iterates registered {@see RequestSchemaResolver}s (first non-null wins) and assembles an
  * {@see OA\RequestBody}. Emits a `request.empty` finding when no resolver matches a
  * write-method action.
+ *
+ * @internal
  */
 final readonly class RequestBodyExtractor
 {
@@ -56,7 +60,7 @@ final readonly class RequestBodyExtractor
             'required' => true,
             'content' => [
                 $resolved->mediaType->schema(new OA\Schema([
-                    'ref' => "#/components/schemas/{$resolved->componentKey}",
+                    'ref' => ComponentReference::pointer($resolved->componentKey),
                 ])),
             ],
         ]);
@@ -68,7 +72,7 @@ final readonly class RequestBodyExtractor
             $this->findings->emit(
                 new Finding(
                     ruleId: 'request.empty',
-                    level: 2,
+                    severity: Severity::Underspecified,
                     message: sprintf(
                         'No request body schema for %s %s',
                         $descriptor->httpMethod->forDisplay(),

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -14,8 +15,15 @@ use Radiergummi\OpenApi\Lint\Visitors\ApiRule as ApiRuleVisitor;
 
 use function sprintf;
 
+/**
+ * Reports `#[IgnoreLint]` suppressions that carry no `reason` argument.
+ */
 final class MetaNoSuppressionReason implements Rule, ApiRuleVisitor
 {
+    public string $id = 'meta.no-suppression-reason';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = '#[IgnoreLint] has no reason parameter.';
+
     /**
      * @return iterable<Finding>
      */
@@ -28,8 +36,8 @@ final class MetaNoSuppressionReason implements Rule, ApiRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     "Suppression of '%s' has no reason — change to #[IgnoreLint('%s', reason: '…')]",
                     $directive->ruleId,
@@ -44,21 +52,6 @@ final class MetaNoSuppressionReason implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'meta.no-suppression-reason';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return '#[IgnoreLint] has no reason parameter.';
-    }
 }

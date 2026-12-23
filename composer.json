@@ -18,13 +18,14 @@
         "nikic/php-parser": "^5.0",
         "opis/json-schema": "^2.6.0",
         "phpstan/phpdoc-parser": "^2.0",
-        "symfony/type-info": "^7.3 || ^8.0",
+        "symfony/type-info": "^7.4 || ^8.0",
         "zircote/swagger-php": "^5.8 || ^6.1.2"
     },
     "require-dev": {
         "doctrine/annotations": "^2.0",
         "fakerphp/faker": "^1.24",
         "larastan/larastan": "^v3.9.6",
+        "laravel/fortify": "^1.21",
         "laravel/passport": "^13.7.5",
         "laravel/pint": "^1.29.1",
         "league/fractal": "~0.20.2",
@@ -33,11 +34,13 @@
         "pestphp/pest-plugin-arch": "^3.0 || ^4.0",
         "pestphp/pest-plugin-laravel": "^3.2.0 || ^4.1.0",
         "phpstan/phpstan": "^2.1",
+        "rector/rector": "^2.0",
         "spatie/laravel-data": "^4.23.0",
         "spatie/laravel-fractal": "^6.4.0",
         "spatie/laravel-query-builder": "^7.3.0"
     },
     "suggest": {
+        "ext-dom": "Enables support for generating Cobertura coverage reports.",
         "doctrine/annotations": "Enables the SwaggerPhpPlugin to harvest `@OA` PHPDoc annotations (in addition to `#[OA\\*]` attributes, which work without it) (^2.0).",
         "phpstan/extension-installer": "Auto-registers the bundled PHPStan rules that validate this package's attributes at edit time. Without it, include `vendor/radiergummi/laravel-openapi/extension.neon` in your phpstan.neon manually.",
         "fakerphp/faker": "Enables auto-generated examples for fields without an authored example. Already installed in any project shipping model factories.",
@@ -84,6 +87,14 @@
         "fmt": "@format",
         "lint": "phpstan analyse --memory-limit=4G",
         "analyse": "@lint",
+        "rector": "rector",
+        "rector:check": "@rector --dry-run",
+        "type-gaps": "@php tools/find-missing-type-hints.php src",
+        "check": [
+            "@format:check",
+            "@lint",
+            "@test"
+        ],
         "examples:vanilla": "@php examples/generate.php vanilla",
         "examples:form-requests": "@php examples/generate.php form-requests",
         "examples:spatie-data": "@php examples/generate.php spatie-data",

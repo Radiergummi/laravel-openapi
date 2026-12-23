@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use BackedEnum;
 use Override;
 use Radiergummi\OpenApi\Attributes\FieldAttribute;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use ReflectionNamedType;
@@ -21,11 +22,10 @@ use function sprintf;
 
 final class FieldEnumMismatch extends AbstractFieldRule
 {
-    #[Override]
-    public function description(): string
-    {
-        return "Enum value type doesn't match the field's declared type.";
-    }
+    public string $id = 'field.enum-mismatch';
+    public Severity $severity = Severity::Broken;
+    public string $description = "Enum value type doesn't match the field's declared type.";
+
 
     /**
      * @return iterable<Finding>
@@ -54,11 +54,8 @@ final class FieldEnumMismatch extends AbstractFieldRule
             return;
         }
 
-        // Normalize both sides to strings so that integer-backed enum cases
-        // compare equal regardless of how the field attribute spelled them — a
-        // BackedEnum instance, the bare scalar `1`, or the string `"1"` all
-        // collapse to the same value. Without this, sort()+=== would report
-        // spurious mismatches on mixed int/string lists.
+        // Normalize to strings so integer-backed cases compare equal regardless of int/string
+        // spelling (BackedEnum instance, bare `1`, and `"1"` all collapse to the same value).
         $enumCaseValues = array_map(
             static fn(BackedEnum $case): string => (string) $case->value,
             $typeName::cases(),
@@ -93,8 +90,8 @@ final class FieldEnumMismatch extends AbstractFieldRule
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 '#[%s] enum values on %s::$%s do not match %s cases: %s',
                 $this->attributeName($field),
@@ -111,15 +108,5 @@ final class FieldEnumMismatch extends AbstractFieldRule
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'field.enum-mismatch';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 }

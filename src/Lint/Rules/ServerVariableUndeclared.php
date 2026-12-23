@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations\ServerVariable;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ApiNode;
@@ -22,6 +23,10 @@ use function sprintf;
 
 final class ServerVariableUndeclared implements Rule, ApiRuleVisitor
 {
+    public string $id = 'server.variable-undeclared';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'A server URL template uses a {var} with no matching variables entry.';
+
     /**
      * @return iterable<Finding>
      */
@@ -67,8 +72,8 @@ final class ServerVariableUndeclared implements Rule, ApiRuleVisitor
                 }
 
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Server URL "%s" uses template variable "{%s}" but no matching entry exists in servers[].variables.',
                         $url,
@@ -83,21 +88,6 @@ final class ServerVariableUndeclared implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'server.variable-undeclared';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A server URL template uses a {var} with no matching variables entry.';
-    }
 }

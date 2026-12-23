@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\LinkNode;
@@ -19,6 +20,10 @@ use function sprintf;
  */
 final class LinkBothOperationIdAndRef implements Rule, LinkRuleVisitor
 {
+    public string $id = 'link.both-operation-id-and-ref';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Link declares both operationId and operationRef (mutually exclusive).';
+
     /**
      * @return iterable<Finding>
      */
@@ -34,8 +39,8 @@ final class LinkBothOperationIdAndRef implements Rule, LinkRuleVisitor
         $routeUri = $operation?->pathUri;
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Link "%s" on %s %s sets both operationId ("%s") and operationRef ("%s"); only one is allowed',
                 $link->name,
@@ -48,21 +53,6 @@ final class LinkBothOperationIdAndRef implements Rule, LinkRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'link.both-operation-id-and-ref';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Link declares both operationId and operationRef (mutually exclusive).';
-    }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use OpenApi\Annotations as OA;
 use OpenApi\Context;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ApiNode;
@@ -94,11 +95,13 @@ function makeContextForMultipart(): LintContext
 it('reports its id and level', function (): void {
     $rule = new MultipartFileWithoutMultipart(makeSchemaBuilderStub([]), makeDirectScannerForMultipart());
 
-    expect($rule->id())->toBe('multipart.file-without-multipart')
-        ->and($rule->level())->toBe(1);
+    expect($rule->id)->toBe('multipart.file-without-multipart')
+        ->and($rule->severity)->toBe(Severity::Degraded);
 });
 
-it('emits a finding when a file-upload Data class is used without multipart content type', function (): void {
+it('emits a finding when a #[RequestBody] override forces a non-multipart body on a file Data class', function (): void {
+    // The generator always emits multipart for a file-carrying Data class; this models the only
+    // way the body ends up non-multipart — a #[RequestBody] media-type override.
     $descriptor = ActionDescriptorFactory::forControllerMethod(FileUploadFixtureController::class, 'upload', '/upload', ['POST']);
 
     $requestBody = new RequestBodyNode(
@@ -123,10 +126,10 @@ it('emits a finding when a file-upload Data class is used without multipart cont
 
     expect($findings)->toHaveCount(1)
         ->and($findings[0]->ruleId)->toBe('multipart.file-without-multipart')
-        ->and($findings[0]->level)->toBe(1)
+        ->and($findings[0]->severity)->toBe(Severity::Degraded)
         ->and($findings[0]->message)->toContain('FileUploadFixtureController')
         ->and($findings[0]->message)->toContain('upload')
-        ->and($findings[0]->message)->toContain('multipart/form-data');
+        ->and($findings[0]->message)->toContain('non-multipart');
 });
 
 it('emits no finding when a file-upload Data class is used with multipart content type', function (): void {

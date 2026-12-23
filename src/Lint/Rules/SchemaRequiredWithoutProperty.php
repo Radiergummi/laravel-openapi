@@ -7,16 +7,17 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ComponentSchemaNode;
 use Radiergummi\OpenApi\Lint\Visitors\ComponentSchemaRule as ComponentSchemaRuleVisitor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function in_array;
 use function is_array;
 use function is_string;
-use function preg_match;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
@@ -27,6 +28,10 @@ use function sprintf;
  */
 final class SchemaRequiredWithoutProperty implements Rule, ComponentSchemaRuleVisitor
 {
+    public string $id = 'schema.required-without-property';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'required names a field not in properties.';
+
     /**
      * @return iterable<Finding>
      */
@@ -55,8 +60,8 @@ final class SchemaRequiredWithoutProperty implements Rule, ComponentSchemaRuleVi
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Schema "%s" marks "%s" as required, but no such property is defined',
                     $componentSchema->name,
@@ -74,9 +79,7 @@ final class SchemaRequiredWithoutProperty implements Rule, ComponentSchemaRuleVi
     }
 
     /**
-     * Collect all property names reachable from a component schema, including
-     * those inherited through `allOf` composition (resolving `$ref` links to
-     * other component schemas).
+     * All property names reachable from the schema, including via `allOf` `$ref` composition.
      *
      * @return list<string>
      */
@@ -149,33 +152,11 @@ final class SchemaRequiredWithoutProperty implements Rule, ComponentSchemaRuleVi
         }
     }
 
-    /**
-     * Resolve a local schema `$ref` (`#/components/schemas/Foo`) to its name.
-     */
     private function refToName(string $ref): ?string
     {
-        if (preg_match('~^#/components/schemas/(.+)$~', $ref, $matches)) {
-            return $matches[1];
-        }
-
-        return null;
+        return ComponentReference::name($ref);
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.required-without-property';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'required names a field not in properties.';
-    }
 }

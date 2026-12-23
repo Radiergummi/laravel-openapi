@@ -8,6 +8,26 @@ servers:
     url: 'http://localhost'
     description: 'Current environment'
 paths:
+  /api/status:
+    get:
+      tags:
+        - Statuses
+      summary: 'Service status.'
+      description: "Reports API liveness for uptime monitors. The response schema is inferred\nfrom the literal `response()->json([...])` body — no attribute needed."
+      operationId: get_api_status
+      parameters: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                properties:
+                  status: { type: string }
+                  read_only: { type: boolean }
+                  incidents: { type: integer }
+                type: object
+      security: []
   /api/flights:
     get:
       tags:
@@ -48,9 +68,21 @@ paths:
       description: "Persists a new flight record with the supplied schedule and status.\nReturns the created resource with its server-assigned UUID."
       operationId: post_api_flights
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlightControllerStoreRequest'
       responses:
         '201':
           description: 'The created flight'
+          headers:
+            Location:
+              description: 'URL of the created resource'
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -98,6 +130,8 @@ paths:
           description: 'The flight was cancelled'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Departed flights can no longer be cancelled.'
       security: []
     patch:
       tags:
@@ -111,6 +145,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlightControllerUpdateRequest'
       responses:
         '200':
           description: 'The updated flight'
@@ -158,6 +198,19 @@ paths:
           required: true
           schema:
             type: string
+        -
+          name: seat
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
       responses:
         '200':
           description: "The flight's bookings"
@@ -182,9 +235,21 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingControllerStoreRequest'
       responses:
         '201':
           description: 'The created booking'
+          headers:
+            Location:
+              description: 'URL of the created resource'
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -258,8 +323,100 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
       security: []
+  '/api/find/flights/{flight}':
+    get:
+      tags:
+        - FindFlights
+        - Flights
+      summary: 'Look up a single flight.'
+      operationId: get_api_find_flights_flight_
+      parameters:
+        -
+          name: flight
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flight'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security: []
 components:
   schemas:
+    FlightControllerStoreRequest:
+      required:
+        - number
+        - origin
+        - destination
+        - departs_at
+        - arrives_at
+        - status
+        - aircraft_type
+      properties:
+        number:
+          type: string
+        origin:
+          type: string
+          maxLength: 3
+          minLength: 3
+        destination:
+          type: string
+          maxLength: 3
+          minLength: 3
+        departs_at:
+          type: string
+          format: date
+          example: '2023-05-02'
+        arrives_at:
+          type: string
+          format: date
+          example: '2025-09-08'
+        status:
+          type: string
+        aircraft_type:
+          type: string
+      type: object
+    FlightControllerUpdateRequest:
+      properties:
+        number:
+          type: string
+        origin:
+          type: string
+          maxLength: 3
+          minLength: 3
+        destination:
+          type: string
+          maxLength: 3
+          minLength: 3
+        departs_at:
+          type: string
+          format: date
+          example: '2023-05-02'
+        arrives_at:
+          type: string
+          format: date
+          example: '2025-09-08'
+        status:
+          type: string
+        aircraft_type:
+          type: string
+      type: object
+    BookingControllerStoreRequest:
+      required:
+        - passenger_name
+        - seat
+      properties:
+        passenger_name:
+          type: string
+        seat:
+          type: string
+      type: object
     Flight:
       required:
         - departs_at
@@ -283,12 +440,25 @@ components:
           type: string
         id:
           type: string
+          readOnly: true
         number:
           type: string
         origin:
           type: string
         status:
           type: string
+        created_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          readOnly: true
+        updated_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          readOnly: true
       type: object
   responses:
     ValidationFailed:

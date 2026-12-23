@@ -6,7 +6,9 @@ namespace Radiergummi\OpenApi\Plugins\Fractal\Resolvers;
 
 use Illuminate\Container\Attributes\Scoped;
 use OpenApi\Annotations as OA;
+use Override;
 use Psr\Log\LoggerInterface;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Plugins\Fractal\Attributes\FractalResponse;
@@ -24,7 +26,7 @@ use function sprintf;
  *
  * Defers (returns null) when the action carries no `#[FractalResponse]`. The
  * transformer's schema is wrapped in the envelope produced by
- * {@see FractalEnvelopeFactory} — its shape determined by the attribute's
+ * {@see FractalEnvelopeFactory}, with its shape determined by the attribute's
  * `paginated` / `collection` flags and `serializer:` (DataArray by default;
  * ArraySerializer and JsonApi modelled too).
  */
@@ -40,7 +42,8 @@ final readonly class FractalResponseResolver implements PrimaryResponseResolver
     /**
      * @throws ReflectionException
      */
-    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?OA\Response
+    #[Override]
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $reflector = $descriptor->actionReflector;
 
@@ -71,11 +74,11 @@ final readonly class FractalResponseResolver implements PrimaryResponseResolver
             ? MediaType::JsonApi
             : MediaType::Json;
 
-        return new OA\Response([
+        return PrimaryResponse::of(new OA\Response([
             'response' => '200',
             'description' => 'OK',
             'content' => [$mediaType->schema($envelope)],
-        ]);
+        ]));
     }
 
     private function envelopeFor(FractalResponse $response, string $ref): OA\Schema

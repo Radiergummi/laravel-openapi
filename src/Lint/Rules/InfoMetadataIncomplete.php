@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -17,12 +18,13 @@ use function Radiergummi\OpenApi\is_undefined;
 
 /**
  * Reports documents whose info object is missing a contact and/or license.
- *
- * Including contact and license information makes it clear who owns the API and under what terms
- * it may be used — important for both internal and external consumers.
  */
 final class InfoMetadataIncomplete implements Rule, ApiRuleVisitor
 {
+    public string $id = 'info.metadata-incomplete';
+    public Severity $severity = Severity::Improvable;
+    public string $description = 'The document info is missing contact and/or license.';
+
     /**
      * @return iterable<Finding>
      */
@@ -52,29 +54,14 @@ final class InfoMetadataIncomplete implements Rule, ApiRuleVisitor
         $missingList = implode(' and ', $missing);
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: "The document info is missing {$missingList}",
             location: new FindingLocation(jsonPointer: '#/info'),
             fixHint: 'Add the missing ' . $missingList . ' field(s) to the info object.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'info.metadata-incomplete';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 4;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'The document info is missing contact and/or license.';
-    }
 }

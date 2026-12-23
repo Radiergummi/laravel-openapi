@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use BackedEnum;
 use Override;
 use Radiergummi\OpenApi\Attributes\Tag;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Fix\FixableRule;
 use Radiergummi\OpenApi\Lint\Fix\Fixer;
@@ -24,16 +25,18 @@ use function sprintf;
 
 final class TagDuplicate implements FixableRule, OperationRuleVisitor
 {
+    public string $id = 'tag.duplicate';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'The same #[Tag] is applied more than once to a controller method.';
+
     /**
      * @return iterable<Finding>
      */
     #[Override]
     public function checkOperation(OperationNode $operation, LintContext $context): iterable
     {
-        // Detect on the source attributes via reflection, not on $operation->tags: the generator
-        // deduplicates tags (OperationBuilder::mergeTags) before they reach the spec, so a repeated
-        // #[Tag] never survives into the document. Reading the method's attributes is the only place
-        // the redundancy is still visible — and it matches what the method-scoped fixer removes.
+        // Read from source attributes, not $operation->tags: the generator deduplicates tags
+        // before they reach the spec, so duplicates are only visible on the reflection method.
         if ($operation->descriptor?->method === null) {
             return;
         }
@@ -57,8 +60,8 @@ final class TagDuplicate implements FixableRule, OperationRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Tag "%s" is applied %d times on %s %s',
                     $tag,
@@ -70,17 +73,6 @@ final class TagDuplicate implements FixableRule, OperationRuleVisitor
                 context: RemoveAttributeFixer::contextForOperation($operation->descriptor, (string) $tag),
             );
         }
-    }
-
-    #[Override]
-    public function fixer(): Fixer
-    {
-        return new RemoveAttributeFixer(
-            attribute: Tag::class,
-            member: MemberKind::Method,
-            mode: RemoveMode::Dedupe,
-            discriminator: self::tagName(...),
-        );
     }
 
     private static function tagName(object $attr): ?string
@@ -96,24 +88,17 @@ final class TagDuplicate implements FixableRule, OperationRuleVisitor
         return $attr->name;
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'tag.duplicate';
-    }
+
 
     #[Override]
-    public function level(): int
+    public function fixer(): Fixer
     {
-        // Hygiene, not correctness: the generator deduplicates tags, so the emitted document is
-        // always valid — a repeated #[Tag] is a redundant source attribute that changes nothing in
-        // the output. Level 3 (Inconsistent), alongside the other no-op-attribute removal rules.
-        return 3;
+        return new RemoveAttributeFixer(
+            attribute: Tag::class,
+            member: MemberKind::Method,
+            mode: RemoveMode::Dedupe,
+            discriminator: self::tagName(...),
+        );
     }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'The same #[Tag] is applied more than once to a controller method.';
-    }
 }

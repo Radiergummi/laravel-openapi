@@ -6,8 +6,10 @@ namespace Radiergummi\OpenApi\Tests\Fixtures;
 
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Validation\ValidationException;
+use Radiergummi\OpenApi\Attributes\CookieParam;
 use Radiergummi\OpenApi\Attributes\Deprecated;
 use Radiergummi\OpenApi\Attributes\Example;
 use Radiergummi\OpenApi\Attributes\ExternalDocs;
@@ -18,6 +20,7 @@ use Radiergummi\OpenApi\Attributes\PublicEndpoint;
 use Radiergummi\OpenApi\Attributes\RequestBody;
 use Radiergummi\OpenApi\Attributes\Response;
 use Radiergummi\OpenApi\Attributes\ResponseExample;
+use Radiergummi\OpenApi\Attributes\ResponseHeader;
 use Radiergummi\OpenApi\Attributes\Security;
 use Radiergummi\OpenApi\Attributes\Webhook;
 use Radiergummi\OpenApi\Enums\MediaType;
@@ -63,6 +66,54 @@ class AuthoringFixtureController extends Controller
     public function headeredAction(): array
     {
         return [];
+    }
+
+    /** An inferred header read of the same name yields to the #[Header] attribute. */
+    #[Header('X-Api-Key', description: 'Authored API key.', required: true)]
+    public function inferredHeaderOverriddenByAttributeAction(Request $request): array
+    {
+        return [$request->header('X-Api-Key')];
+    }
+
+    /** Header names are case-insensitive, so a case-differing #[Header] and inferred read collapse. */
+    #[Header('x-api-key', description: 'Authored API key.', required: true)]
+    public function caseVariantHeaderInferredAndAttributeAction(Request $request): array
+    {
+        return [$request->header('X-Api-Key')];
+    }
+
+    /** Two #[Header] attributes differing only in case are the same header; the last one wins. */
+    #[Header('X-Request-Id')]
+    #[Header('x-request-id', required: true)]
+    public function caseVariantHeaderAttributesAction(): array
+    {
+        return [];
+    }
+
+    /** Two inferred header reads differing only in case are the same header. */
+    public function caseVariantInferredHeadersAction(Request $request): array
+    {
+        return [
+            $request->header('X-Api-Key'),
+            $request->header('x-api-key'),
+        ];
+    }
+
+    /** An inferred cookie read of the same name yields to the #[CookieParam] attribute. */
+    #[CookieParam('session', description: 'Authored session cookie.', required: true)]
+    public function inferredCookieOverriddenByAttributeAction(Request $request): array
+    {
+        return [$request->cookie('session')];
+    }
+
+    /** Inferred query, cookie, and header reads of the same name coexist as three parameters. */
+    public function inferredRequestLocationsAction(Request $request): array
+    {
+        return [
+            $request->query('token'),
+            $request->cookie('token'),
+            $request->header('token'),
+        ];
     }
 
     #[ExternalDocs(url: 'https://notion.so/runbook', description: 'Implementation notes')]
@@ -185,6 +236,28 @@ class AuthoringFixtureController extends Controller
     #[Response(status: 201, description: 'Created')]
     #[Response(status: 202, description: 'Accepted')]
     public function multiTwoxxResponseAction(): array
+    {
+        return [];
+    }
+
+    /**
+     * Fixture for response-header inference: an authored Location header on the 201 response must
+     * win over the convention-derived one (custom description kept, no duplicate appended).
+     */
+    #[Response(status: 201, description: 'Created')]
+    #[ResponseHeader(name: 'Location', status: 201, description: 'Authored location')]
+    public function authoredLocationAction(): array
+    {
+        return [];
+    }
+
+    /**
+     * Fixture for response-header inference: an authored X-RateLimit-Limit header on the primary
+     * (200) response must win over the convention-derived one, while the un-authored sibling
+     * X-RateLimit-Remaining is still appended by the convention.
+     */
+    #[ResponseHeader(name: 'X-RateLimit-Limit', description: 'Authored limit')]
+    public function authoredRateLimitAction(): array
     {
         return [];
     }

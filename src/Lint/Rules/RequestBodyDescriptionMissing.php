@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\RequestBodyNode;
@@ -15,12 +16,13 @@ use function trim;
 
 /**
  * Reports request bodies that have no description.
- *
- * A description on the request body helps consumers understand the overall purpose and structure
- * of the payload they must supply.
  */
 final class RequestBodyDescriptionMissing implements Rule, RequestBodyRuleVisitor
 {
+    public string $id = 'request-body.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'requestBody has no description.';
+
     /**
      * @return iterable<Finding>
      */
@@ -32,28 +34,13 @@ final class RequestBodyDescriptionMissing implements Rule, RequestBodyRuleVisito
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: 'Request body has no description',
             fixHint: 'Add a description to the requestBody explaining the expected payload.',
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'request-body.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'requestBody has no description.';
-    }
 }

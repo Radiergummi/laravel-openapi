@@ -8,36 +8,42 @@ use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Str;
 use OpenApi\Annotations as OA;
-use Radiergummi\OpenApi\Attributes\Webhook as WebhookAttribute;
+use Override;
 use Radiergummi\OpenApi\Contracts\Generator\SpecStage;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Events\RouteSkipped;
 use Radiergummi\OpenApi\Extensions\OpenApiExtensions;
 use Radiergummi\OpenApi\Extensions\OperationContext;
 use Radiergummi\OpenApi\Generator\GenerationContext;
+use Radiergummi\OpenApi\Lint\Finding;
+use Radiergummi\OpenApi\Lint\FindingLocation;
+use Radiergummi\OpenApi\Lint\FindingsCollector;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Radiergummi\OpenApi\Support\Generator\OperationBuilder;
+use Radiergummi\OpenApi\Support\Generator\OperationIdDeriver;
+use Radiergummi\OpenApi\Support\Generator\OverrideMatcher;
 use Radiergummi\OpenApi\Support\Generator\TagDeriver;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
+use ReflectionClass;
 use ReflectionException;
 use RuntimeException;
 use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 use UnexpectedValueException;
 
-use function array_filter;
 use function array_values;
 use function assert;
-use function config;
-use function count;
-use function preg_replace;
-use function strtolower;
+use function class_exists;
+use function sprintf;
 
 /**
  * Walks discovered routes, building `paths` and `webhooks` entries.
  *
  * Owns operation-level transformer dispatch and operationId derivation. Skipped routes
  * dispatch {@see RouteSkipped} for any registered listener.
+ *
+ * @internal
  */
 #[Scoped]
 final readonly class PathsStage implements SpecStage
@@ -47,7 +53,9 @@ final readonly class PathsStage implements SpecStage
         private OperationBuilder $operationBuilder,
         private InclusionEvaluator $evaluator,
         private Dispatcher $events,
+        private FindingsCollector $findings,
         private TagDeriver $tagDeriver = new TagDeriver(),
+        private OperationIdDeriver $operationIdDeriver = new OperationIdDeriver(),
     ) {}
 
     /**
@@ -56,6 +64,7 @@ final readonly class PathsStage implements SpecStage
      * @throws UnexpectedValueException
      * @throws UnsupportedException
      */
+    #[Override]
     public function apply(OA\OpenApi $document, GenerationContext $context): void
     {
         /** @var array<string, OA\PathItem> $pathItems */
@@ -64,6 +73,13 @@ final readonly class PathsStage implements SpecStage
         $webhookItems = [];
 
         foreach ($this->introspector->discover() as $descriptor) {
+            // A route pointing at a missing controller method yields no operation below; report it
+            // here (over the global-filtered set, matching the finding's route scope) rather than
+            // re-reflecting in a lint rule (`operation.action-method-missing`).
+            if ($this->evaluator->passesGlobalFilters($descriptor)) {
+                $this->emitMissingActionMethodFinding($descriptor);
+            }
+
             $decision = $this->evaluator->decide($descriptor, $context->spec, $context->environment);
 
             if (!$decision->included) {
@@ -82,12 +98,11 @@ final readonly class PathsStage implements SpecStage
                 continue;
             }
 
-            $webhookAttr = $this->readWebhookAttribute($descriptor);
+            $webhookName = OverrideMatcher::webhookKeyFor($descriptor);
 
-            if ($webhookAttr !== null) {
-                $name = $webhookAttr->name;
-                $webhookItems[$name] ??= new OA\Webhook(['webhook' => $name]);
-                $this->attachOperation($webhookItems[$name], $descriptor, $context);
+            if ($webhookName !== null) {
+                $webhookItems[$webhookName] ??= new OA\Webhook(['webhook' => $webhookName]);
+                $this->attachOperation($webhookItems[$webhookName], $descriptor, $context);
 
                 continue;
             }
@@ -104,18 +119,6 @@ final readonly class PathsStage implements SpecStage
         }
     }
 
-    private function readWebhookAttribute(ActionDescriptor $descriptor): ?WebhookAttribute
-    {
-        if ($descriptor->actionReflector === null) {
-            return null;
-        }
-
-        $attribute = ($descriptor->actionReflector->getAttributes(WebhookAttribute::class)[0] ?? null)?->newInstance();
-        assert($attribute === null || $attribute instanceof WebhookAttribute);
-
-        return $attribute;
-    }
-
     /**
      * HEAD is skipped, as it's implicit in OpenAPI whenever GET is present.
      *
@@ -125,7 +128,7 @@ final readonly class PathsStage implements SpecStage
      */
     private function attachOperation(OA\PathItem $pathItem, ActionDescriptor $action, GenerationContext $context): void
     {
-        $operation = $this->operationBuilder->build($action, [$this->tagDeriver->derive($action)]);
+        $tag = $this->tagDeriver->derive($action);
 
         foreach ($action->route->methods() as $routeMethod) {
             $method = HttpMethod::fromString($routeMethod) ?? HttpMethod::Get;
@@ -134,9 +137,14 @@ final readonly class PathsStage implements SpecStage
                 continue;
             }
 
+            // Build per verb so verb-conditional inference sees the verb being emitted, not the
+            // route's first. Single-verb routes (GET + skipped HEAD) still build once.
+            $verbAction = $action->withHttpMethod($method);
+            $operation = $this->operationBuilder->build($verbAction, [$tag]);
+
             $resolved = $operation->operationId !== null
                 ? $operation
-                : $operation->withOperationId($this->buildOperationId($action, $method));
+                : $operation->withOperationId($this->operationIdDeriver->derive($verbAction, $method));
 
             $operationSchema = $resolved->attachTo($pathItem, $method);
 
@@ -144,82 +152,47 @@ final readonly class PathsStage implements SpecStage
                 continue;
             }
 
-            $context->bindAction($operationSchema, $action);
+            $context->bindAction($operationSchema, $verbAction);
 
             OpenApiExtensions::applyOperationTransformers(
                 $operationSchema,
-                new OperationContext($action, $method),
+                new OperationContext($verbAction, $method),
             );
         }
     }
 
     /**
-     * Builds an operation ID for the given route, dispatching on the configured
-     * `openapi.operation_id_strategy`:
-     *
-     * - `route-name` (default) → {@see routeNameOperationId}: named route verbatim (sanitised),
-     *   unnamed routes fall back to `{method}_{path}`.
-     * - `method-path` → {@see methodPathOperationId}: always `{method}_{path}`, ignoring names.
-     *
-     * Unknown values fall back to the default. Every strategy's output satisfies the
-     * `operation.id-invalid-chars` pattern.
+     * Reports a route whose controller method does not exist (e.g. an over-registered resourceful
+     * route). Closures and routes whose controller class is itself absent are out of scope.
      */
-    private function buildOperationId(ActionDescriptor $descriptor, HttpMethod $method): string
+    private function emitMissingActionMethodFinding(ActionDescriptor $descriptor): void
     {
-        if (config('openapi.operation_id_strategy') === 'method-path') {
-            return $this->methodPathOperationId($descriptor, $method);
+        $controllerClass = $descriptor->route->getControllerClass();
+
+        if ($controllerClass === null || !class_exists($controllerClass)) {
+            return;
         }
 
-        return $this->routeNameOperationId($descriptor, $method);
-    }
+        $actionMethod = $descriptor->route->getActionMethod();
 
-    /**
-     * Priority:
-     * 1. Named route → `{name}.{method}` for multi-method routes, plain `{name}` otherwise.
-     * 2. Generated/unnamed (`generated::*` prefix or null) → `{method}_{sanitised_path}`.
-     */
-    private function routeNameOperationId(ActionDescriptor $descriptor, HttpMethod $method): string
-    {
-        $name = $descriptor->route->getName();
+        // An invocable controller registers the class name as its action; reflect __invoke().
+        $methodName = $actionMethod === $controllerClass ? '__invoke' : $actionMethod;
 
-        if ($name !== null && !Str::startsWith($name, 'generated::')) {
-            $methods = array_filter(
-                $descriptor->route->methods(),
-                static fn(string $method): bool => HttpMethod::fromString($method) !== HttpMethod::Head,
-            );
-
-            $operationId = count($methods) > 1
-                ? $name . '.' . strtolower($method->value)
-                : $name;
-
-            return $this->sanitiseOperationId($operationId);
+        if (new ReflectionClass($controllerClass)->hasMethod($methodName)) {
+            return;
         }
 
-        return $this->methodPathOperationId($descriptor, $method);
-    }
-
-    private function methodPathOperationId(ActionDescriptor $descriptor, HttpMethod $method): string
-    {
-        $sanitised = preg_replace('/[^a-zA-Z0-9]+/', '_', $descriptor->route->uri())
-            ?? $descriptor->route->uri();
-
-        return strtolower($method->value) . '_' . $sanitised;
-    }
-
-    /**
-     * Sanitises a route-name-derived operation ID so it satisfies the codegen-safe identifier
-     * pattern enforced by {@see \Radiergummi\OpenApi\Lint\Rules\OperationIdInvalidChars}
-     * (`^[A-Za-z][A-Za-z0-9._-]*$`): characters outside the allowed set (e.g. the `:` from
-     * namespaced names, the `{}` from bound segments) are replaced with `_`, and any leading
-     * non-letter characters are stripped so the id begins with a letter. The `.`/`-`/`_`
-     * characters the pattern permits are preserved, keeping dotted names like `api.users.show`
-     * intact.
-     */
-    private function sanitiseOperationId(string $operationId): string
-    {
-        $sanitised = preg_replace('/[^A-Za-z0-9._-]+/', '_', $operationId) ?? $operationId;
-
-        return preg_replace('/^[^A-Za-z]+/', '', $sanitised) ?? $sanitised;
+        $this->findings->emit(new Finding(
+            ruleId: 'operation.action-method-missing',
+            severity: Severity::Degraded,
+            message: sprintf(
+                '%s::%s() does not exist; the route points at a missing method and would fault at runtime.',
+                new ReflectionClass($controllerClass)->getShortName(),
+                $methodName,
+            ),
+            location: FindingLocation::fromDescriptor($descriptor),
+            fixHint: 'Implement the method, or stop registering the route (e.g. limit apiResource() with only:/except:).',
+        ));
     }
 
     private function normalisePath(string $uri): string

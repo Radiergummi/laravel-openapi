@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Plugins\Fractal\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -16,13 +17,17 @@ use function class_exists;
 use function sprintf;
 
 /**
- * Flags a `#[FractalResponse]` whose `transformer:` argument names a class that does not exist —
+ * Flags a `#[FractalResponse]` whose `transformer:` argument names a class that does not exist,
  * typically a typo (`BookTrnasformer::class`). The `FractalResponseResolver` logs a warning and
  * returns null in this case, so the operation silently loses its 200 response. This rule
  * surfaces it during `openapi:lint` instead.
  */
-final readonly class FractalTransformerClassMissing implements Rule, OperationRule
+final class FractalTransformerClassMissing implements Rule, OperationRule
 {
+    public string $id = 'fractal.transformer-class-missing';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'A #[FractalResponse] names a transformer class that does not exist.';
+
     /**
      * @return iterable<Finding>
      */
@@ -48,8 +53,8 @@ final readonly class FractalTransformerClassMissing implements Rule, OperationRu
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 '#[FractalResponse] on %s %s names unknown transformer %s',
                 $operation->method->forDisplay(),
@@ -60,21 +65,6 @@ final readonly class FractalTransformerClassMissing implements Rule, OperationRu
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'fractal.transformer-class-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A #[FractalResponse] names a transformer class that does not exist.';
-    }
 }

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ParameterNode;
@@ -15,14 +16,15 @@ use function Radiergummi\OpenApi\is_defined;
 use function sprintf;
 
 /**
- * Reports parameters that set both `example` (singular) and `examples` (plural).
- *
- * The OpenAPI specification states these two fields are mutually exclusive. Having both present
- * on a parameter object is a spec violation that causes ambiguity for documentation and
- * code-generation tooling.
+ * Reports parameters that set both `example` and `examples`, which the OpenAPI spec treats as
+ * mutually exclusive.
  */
 final class ParameterExampleConflict implements Rule, ParameterRuleVisitor
 {
+    public string $id = 'parameter.example-conflict';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'A parameter sets both example and examples (mutually exclusive).';
+
     /**
      * @return iterable<Finding>
      */
@@ -41,8 +43,8 @@ final class ParameterExampleConflict implements Rule, ParameterRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Parameter "%s" sets both "example" and "examples", which are mutually exclusive.',
                 $parameter->name,
@@ -51,21 +53,6 @@ final class ParameterExampleConflict implements Rule, ParameterRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.example-conflict';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A parameter sets both example and examples (mutually exclusive).';
-    }
 }

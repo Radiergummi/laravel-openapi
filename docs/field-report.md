@@ -1,121 +1,138 @@
-<!--
-PUBLICATION GATE: the app names below are used pre-publication only. Before this package
-ships / this page goes public, obtain maintainer permission for each named app or anonymize
-it to its category. Tracked in issue #159. Keep the "drifted spec" point GENERALIZED — never
-pin a stale/inaccurate spec to a named project. No head-to-head competitor numbers.
--->
-
 # Field report: laravel-openapi against real-world APIs
 
-Feature lists are easy to write. The harder question — the one worth answering before you
-adopt a generator — is *what happens when you point it at a large, messy, real codebase you
+Feature lists are easy to write. The harder question, and the one worth answering before you
+adopt a generator, is *what happens when you point it at a large, messy, real codebase you
 didn't write?*
 
 So we did. We ran `openapi:generate` and `openapi:lint` against eleven popular open-source
 Laravel applications, black-box: **no app code was modified, and no app-specific plugins were
-written.** Whatever convention could derive on first contact is what you see here — including,
-honestly, what it couldn't.
+written.** Whatever the generator could derive on first contact is what you see here,
+including what it couldn't.
+
+The applications are described by category rather than by name. The numbers say something about
+how each codebase is written, and that is not ours to publish on someone else's behalf.
 
 ## The corpus
 
-Eleven applications spanning wikis, invoicing, e-commerce, server panels, a music streamer, a
-photo manager, an institutional CRM, and a 26-plugin ERP — together more than 3,400 routes:
+Eleven applications, together more than 3,400 routes, of which about 1,600 are API operations:
 
-| Application | What it is | Laravel | Routes |
-|---|---|---|---|
-| BookStack | Documentation wiki | 12 | 246 |
-| Invoice Ninja | Invoicing platform | 12 | 530 |
-| Bagisto | E-commerce | 12 | 406 |
-| Pelican | Game-server panel | 13 | 256 |
-| Lychee | Photo manager | 12 | 269 |
-| Koel | Music streamer | 13 | 237 |
-| Coolify | Server-management panel | 12 | 359 |
-| Vito | Server-management panel | 12 | 457 |
-| AdvisingApp | Multi-tenant CRM (Filament) | 12 | 539 |
-| Speedtest Tracker | Speed-test dashboard | 13 | 41 |
-| AureusERP | 26-plugin ERP (Webkul) | 13 | 149 |
+| Application | Laravel | Routes | API operations | Response style |
+|---|---|---:|---:|---|
+| Server-management panel A | 12 | 458 | 146 | API Resources |
+| Photo manager | 12 | 271 | 205 | Spatie Data |
+| Plugin-based ERP | 13 | 150 | 90 | API Resources |
+| Multi-tenant CRM | 12 | 541 | 31 | Invokable controllers, model returns |
+| Music streamer | 13 | 239 | 170 | Mixed: Resources and hand-built JSON |
+| E-commerce platform | 12 | 493 | 41 | Mixed |
+| Speed-test dashboard | 13 | 43 | 8 | Mixed |
+| Documentation wiki | 12 | 336 | 86 | Hand-built JSON |
+| Server-management panel B | 12 | n/a | 154 | Hand-built JSON |
+| Invoicing platform | 12 | 653 | 522 | Fractal transformers |
+| Game-server panel | 13 | 257 | 158 | Fractal transformers |
+
+Measured on 22 December 2026 against the default plugin set, with each application pinned to a
+fixed commit.
 
 ## Robustness: it doesn't fall over
 
-**All eleven generated and linted to completion, with zero crashes.** That includes AureusERP
-— a 26-plugin ERP, the densest codebase in the set — which generated 160 operations on first
-contact.
-
-- Every app installed cleanly on the first `composer require`, on both Laravel 12 and 13.
-- The suite ran against both supported `swagger-php` majors (5.x and 6.x) without issue.
-- The handful of generation-aborting bugs we *did* find — all early, in the first apps we
-  tried — were fixed before 1.0. The last several apps we added, totalling thousands of
-  routes, surfaced none.
+**All eleven installed, booted, and generated to completion.** `openapi:generate` exited
+cleanly on every one, including the invoicing platform's 522 API operations and the ERP's
+plugin-registered routes, and `openapi:lint` ran to the end on every generated document.
 
 If your application is modern Laravel, the realistic expectation is: it installs, it runs, and
 it produces a document.
 
-## What convention covered — and what it didn't
+## Responses: as good as your return types
 
-This is the part most generators won't tell you plainly. The package reads *structure that
-already exists in your code* — signatures, types, PHPDoc, attributes, model metadata — and it
-does **not** parse method bodies to guess shapes. The corpus made the consequences concrete.
+Response fidelity tracks one thing above all: **whether the controller action returns something
+with a statically readable shape.** We classified every API action by what it returns, then asked
+how often the generator produced a response schema for it with no attributes at all.
 
-### Request bodies: strong, where the code declares them
+| When the action returns… | Actions | Got a schema unaided |
+|---|---:|---:|
+| A typed API Resource or Data object, in a well-typed app | 216 | **98.6%** |
+| A typed API Resource or Data object, anywhere in the corpus | 270 | **94.8%** |
 
-Where an app uses `FormRequest` or typed `Data` classes, request-body fidelity was consistently
-strong:
+Per application, the picture splits cleanly along how the app is written:
 
-- **AureusERP** yielded **17 rich request-body schemas** straight from its FormRequests — one of
-  them (a partner request) with **23 typed properties**, validation constraints and all.
-- Apps that validate **inline** in the controller body (`$request->validate([...])`) or in
-  separate Action classes gave up less — a known, bounded gap, not a failure. Body-level
-  inference for those idioms is [on the roadmap](../README.md#roadmap).
+| Application | Typed returns covered | Operations with a response schema | Operations fully accounted for¹ |
+|---|---:|---:|---:|
+| Server-management panel A | 100% (93 of 93) | 74.7% | 94.5% |
+| Photo manager | 95.8% (68 of 71) | 66.3% | 95.6% |
+| Plugin-based ERP | 100% (52 of 52) | 86.7% | 86.7% |
+| Multi-tenant CRM | n/a² | 71.0% | 87.1% |
+| Music streamer | 100% (34 of 34) | 32.9% | 51.8% |
+| E-commerce platform | 45% (9 of 20) | 24.4% | 24.4% |
+| Invoicing platform | none typed | 13.4% | 17.4% |
+| Server-management panel B | none typed | 10.4% | 11.0% |
+| Game-server panel | none typed | 6.3% | 36.1% |
+| Speed-test dashboard | none typed | 12.5% | 12.5% |
+| Documentation wiki | none typed | 4.7% | 5.8% |
 
-### Responses: exactly as typed — a three-point spectrum
+¹ A response schema where there is a body, and correctly none where the action returns no
+content. An action that returns `204` has nothing to document, so counting it as a miss would
+understate the result.
 
-Response-body fidelity tracked one thing above all: **how concretely the controller types its
-return.** Across all eleven apps it fell on a clean spectrum:
+² Its invokable controllers return models directly. The schemas come from model metadata
+(`@property` tags, `$casts`, migrations), not from a resource class.
 
-1. **Typed to the concrete class → full schema.** Lychee types its controller returns to
-   concrete `*Resource`/`Data` classes, and convention produced **83 response schemas** with no
-   annotations at all.
-2. **Typed to a base class → envelope, empty payload.** An app that types returns to the *base*
-   `JsonResource` (rather than the concrete subclass) gets the correct `{ data: … }` envelope,
-   but the payload `$ref` is empty — the concrete shape exists only at runtime, so there's
-   nothing to read.
-3. **Untyped / imperative / transformer-based → no response body.** Apps returning untyped
-   arrays, building responses through a custom helper, or using Fractal transformers got the
-   operation and its status codes, but no response schema — there's no shape in the signature
-   to derive from.
+Three things stand out.
 
-**The honest takeaway, and the one sentence to remember:** *type your returns to the concrete
-class and you get response schemas for free; everything short of that gives you proportionally
-less.* This isn't a limitation we're hiding — it's the deliberate boundary described in
-[What it won't infer](../README.md#what-it-wont-infer), and the linter tells you exactly which
-operations landed where.
+1. **Typed returns are covered almost completely.** In the four well-typed applications, three
+   typed actions out of 216 came back without a schema.
+2. **The remainder in a well-typed app is mostly correct emptiness.** The photo manager shows a
+   schema on 66% of its operations and is 96% accounted for, because some sixty of its endpoints
+   return no content.
+3. **Hand-built responses give the generator little to read.** An action that assembles an array
+   at runtime and passes it to `response()->json()` has no shape in its source. The generator
+   documents the operation, its parameters, and its status codes, and leaves the body to an
+   [authoring attribute](attributes.md).
+
+### Transformer-based apps need their plugin
+
+Two applications build responses with Fractal transformers. The Fractal plugin ships with the
+package but is off by default, and these figures are for the default install. With the plugin
+enabled, the invoicing platform goes from 70 to **384** documented responses out of 522 (13% to
+74%).
+
+## Request bodies: strong where the code declares them
+
+Where an application validates through `FormRequest` classes or typed `Data` objects, request
+bodies come out consistently:
+
+- The **photo manager** documents 92 request bodies; two write operations are left without one.
+- The **invoicing platform** documents 255, the largest with 22 typed properties and their
+  validation constraints.
+- The **ERP** documents 37 from its FormRequests.
+
+Where validation lives somewhere the generator does not look, it recovers less.
+Server-management panel A validates outside its controllers and FormRequests, and 58 of its
+write operations have no documented request body, despite its complete response coverage. Inline
+`$request->validate([...])` in the controller body *is* read; validation delegated to another
+class is not.
 
 ## A note on accuracy
 
-One pattern is worth calling out because it cuts against intuition. In more than one app, the
-generated document matched the application's **live route table** more closely than a
-hand-maintained spec that had quietly drifted away from the code — routes renamed, or
-annotations describing endpoints that no longer existed. A spec derived from the code can't
-drift from it. That's the quiet argument for generation over hand-authoring: not that it's less
-work (though it is), but that it stays true.
+One pattern cuts against intuition. In more than one application, the generated document matched
+the **live route table** more closely than a hand-maintained spec that had drifted away from the
+code: routes renamed, or annotations describing endpoints that no longer existed. A spec derived
+from the code can't drift from it.
 
 ## How to read this
 
-A few caveats, stated plainly so the numbers mean what they say:
-
 - **Black-box.** No application's code was changed and no app-specific plugins were written.
-  These are first-contact results, not best-case ones — a few well-placed type hints or
-  attributes would raise coverage in most of these apps.
-- **Point-in-time.** Each result reflects a specific version of each app and of this package.
+  These are first-contact results, not best-case ones.
+- **Point-in-time.** Each result reflects one commit of each application and of this package.
   Both move; your numbers will differ.
-- **Your mileage depends on your code, not on luck.** The spectrum above is the whole story:
-  coverage is a direct function of how much shape your code expresses in types and signatures.
-  That's also what makes it predictable.
+- **Response coverage and request coverage are separate.** An application can score well on one
+  and poorly on the other, as the server-management panel shows.
+- **Scored mechanically.** Every figure comes from a scripted run over pinned commits, not
+  from hand-counting.
 
 ## What this means for your app
 
-If your controllers are typed and you lean on `FormRequest`/`Data`, expect convention to carry
-most of the document on the first run. If they aren't, expect the linter to show you precisely
-where the gaps are — and add a type hint or an [authoring attribute](attributes.md) to close
-each one. Either way, you start from a document that already tracks your real routes, and you
-improve it deliberately from there.
+If your controllers return typed resources or data objects and you validate through
+`FormRequest` or `Data`, expect the first run to carry most of the document. If they don't,
+expect the linter to show you where the gaps are, and add a return type or an
+[authoring attribute](attributes.md) to close each one. Either way, you start from a document
+that already tracks your real routes.

@@ -32,7 +32,7 @@ use Radiergummi\OpenApi\Routing\ActionDescriptor;
  *   - `makeOperation()` / `makeResponse()` / `makeRequestBody()` / `makeComponentSchema()` —
  *     standalone nodes with sensible defaults; `makeOperation()` links its children.
  *   - `forDescriptor()` — an `OperationNode` carrying a real `ActionDescriptor`,
- *     for rules that inspect reflection (e.g. `OperationSecurityMissing`).
+ *     for rules that inspect reflection (e.g., `OperationSecurityMissing`).
  */
 final class OperationNodeFactory
 {
@@ -71,20 +71,23 @@ final class OperationNodeFactory
     /**
      * A minimal valid `LintContext`. The plugin lint rules never read it, but `checkOperation()`
      * requires a non-null instance. `$payloadClasses` lets tests opt in to the Data-plugin
-     * payload-class detection path; `$declaredTags` lets api-level rules (e.g. `tag.*`) see a
+     * payload-class detection path; `$declaredTags` lets api-level rules (e.g., `tag.*`) see a
      * non-empty `ApiNode->declaredTags`.
      *
-     * @param list<class-string>           $payloadClasses
-     * @param list<string>                 $declaredTags
-     * @param array<string, OperationNode> $operationsByOperationId prepopulates the `TreeIndex` lookup used by link /
-     *                                                              security cross-ref rules
-     * @param list<OperationNode>          $operations              populates `ApiNode->operations`; used by api-level
-     *                                                              rules (e.g. `tag.undeclared-at-root`)
-     * @param list<WebhookNode>            $webhooks                populates `ApiNode->webhooks`
-     * @param array<string, string>        $tagDescriptions         tag name → description; used by
-     *                                                              `tags.no-description`
-     * @param list<string>                 $registeredScopes        prepopulates `TreeIndex->registeredScopes`; used by
-     *                                                              security/scope rules
+     * @param list<class-string>                 $payloadClasses
+     * @param list<string>                       $declaredTags
+     * @param array<string, OperationNode>       $operationsByOperationId prepopulates the `TreeIndex` lookup used by link /
+     *                                                                    security cross-ref rules
+     * @param list<OperationNode>                $operations              populates `ApiNode->operations`; used by api-level
+     *                                                                    rules (e.g., `tag.undeclared-at-root`)
+     * @param list<WebhookNode>                  $webhooks                populates `ApiNode->webhooks`
+     * @param array<string, string>              $tagDescriptions         tag name → description; used by
+     *                                                                    `tags.no-description`
+     * @param list<string>                       $registeredScopes        prepopulates `TreeIndex->registeredScopes`; used by
+     *                                                                    security/scope rules
+     * @param array<string, ComponentSchemaNode> $componentsByName        prepopulates the `TreeIndex` schema-name lookup;
+     *                                                                    used by rules resolving a response ref to its
+     *                                                                    source class
      */
     public static function emptyContext(
         array $payloadClasses = [],
@@ -94,14 +97,15 @@ final class OperationNodeFactory
         array $webhooks = [],
         array $tagDescriptions = [],
         array $registeredScopes = [],
+        array $componentsByName = [],
     ): LintContext {
         $spec = new OA\OpenApi(['openapi' => '3.1.0']);
-        $index = $operationsByOperationId === [] && $registeredScopes === []
+        $index = $operationsByOperationId === [] && $registeredScopes === [] && $componentsByName === []
             ? TreeIndex::empty()
             : new TreeIndex(
                 operationsByOperationId: $operationsByOperationId,
                 operationsByRouteKey: [],
-                componentsByName: [],
+                componentsByName: $componentsByName,
                 referencedComponents: [],
                 registeredScopes: $registeredScopes,
                 knownRuleIds: [],
@@ -454,19 +458,22 @@ final class OperationNodeFactory
     /**
      * A `ComponentSchemaNode` with safe defaults.
      *
-     * @param list<FieldNode> $fields
+     * @param list<FieldNode>   $fields
+     * @param null|class-string $sourceClass
      */
     public static function makeComponentSchema(
         string $name = 'Fixture',
         ?string $description = null,
         array $fields = [],
         ?OA\Schema $raw = null,
+        ?string $sourceClass = null,
     ): ComponentSchemaNode {
         return new ComponentSchemaNode(
             name: $name,
             description: $description,
             fields: $fields,
             raw: $raw,
+            sourceClass: $sourceClass,
         );
     }
 

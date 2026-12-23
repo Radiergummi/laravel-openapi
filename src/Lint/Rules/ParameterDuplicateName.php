@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -15,21 +16,20 @@ use function array_count_values;
 use function array_map;
 use function sprintf;
 
-/**
- * Reports duplicate path parameters within a single operation.
- *
- * The OpenAPI specification requires that path parameter names be unique per operation. This
- * rule detects violations among path parameters only.
- */
+/** Reports parameters that share the same (name, in) within a single operation. */
 final class ParameterDuplicateName implements Rule, OperationRuleVisitor
 {
+    public string $id = 'parameter.duplicate-name';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Two parameters in the same operation share the same name and location.';
+
     /**
      * @return iterable<Finding>
      */
     #[Override]
     public function checkOperation(OperationNode $operation, LintContext $context): iterable
     {
-        $names = array_map(static fn($param): string => $param->name, $operation->parameters);
+        $names = array_map(static fn(\Radiergummi\OpenApi\Lint\Tree\ParameterNode $param): string => $param->name, $operation->parameters);
 
         $counts = array_count_values($names);
 
@@ -39,8 +39,8 @@ final class ParameterDuplicateName implements Rule, OperationRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Parameter "%s" (in: path) is declared %d times on %s %s',
                     $name,
@@ -53,21 +53,6 @@ final class ParameterDuplicateName implements Rule, OperationRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.duplicate-name';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Two parameters in the same operation share the same name and location.';
-    }
 }

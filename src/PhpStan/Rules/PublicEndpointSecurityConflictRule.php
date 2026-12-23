@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\PhpStan\Rules;
 
+use Override;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Rules\Rule;
@@ -15,11 +16,9 @@ use Radiergummi\OpenApi\Attributes\Security;
 use Radiergummi\OpenApi\PhpStan\Support\AttributeHelpers;
 
 /**
- * Flags declarations that carry both `#[PublicEndpoint]` and `#[Security]`. The two are mutually
- * exclusive: PublicEndpoint emits `security: []`, Security emits a requirement. At runtime
- * PublicEndpoint wins, but writing both is always a mistake — neither attribute carries any
- * environment filter, so the conflict is unconditional. One service is registered per declaration
- * node kind (FunctionLike / ClassLike).
+ * Flags declarations that carry both `#[PublicEndpoint]` and `#[Security]`, which are mutually
+ * exclusive: `PublicEndpoint` emits `security: []` while `Security` emits a named requirement.
+ * One instance is registered per node kind (FunctionLike / ClassLike).
  *
  * @implements Rule<Node>
  */
@@ -30,6 +29,7 @@ final class PublicEndpointSecurityConflictRule implements Rule
      */
     public function __construct(private readonly string $nodeType) {}
 
+    #[Override]
     public function getNodeType(): string
     {
         return $this->nodeType;
@@ -40,6 +40,7 @@ final class PublicEndpointSecurityConflictRule implements Rule
      *
      * @throws ShouldNotHappenException
      */
+    #[Override]
     public function processNode(Node $node, Scope $scope): array
     {
         $attributesByFqn = AttributeHelpers::attributesByFqn(AttributeHelpers::getAttributeGroups($node));

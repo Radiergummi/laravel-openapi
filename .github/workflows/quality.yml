@@ -23,19 +23,19 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Probe result marker
         id: marker
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .ci-marker
-          key: quality-${{ runner.os }}-${{ hashFiles('src/**', 'tests/**', 'config/**', 'examples/**', 'composer.json', 'composer.lock', 'phpstan.neon', 'pint.json', 'phpunit.xml', '.github/workflows/**') }}
+          key: quality-${{ runner.os }}-${{ hashFiles('src/**', 'tests/**', 'config/**', 'examples/**', 'composer.json', 'composer.lock', 'phpstan.neon', 'pint.json', 'rector.php', 'phpunit.xml', '.github/workflows/**') }}
           lookup-only: true
       - name: Setup PHP
         if: steps.marker.outputs.cache-hit != 'true'
-        uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
         with:
           php-version: '8.4'
           coverage: none
@@ -47,7 +47,7 @@ jobs:
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
       - name: Cache Composer packages
         if: steps.marker.outputs.cache-hit != 'true'
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-quality-${{ hashFiles('composer.lock') }}
@@ -59,7 +59,7 @@ jobs:
       # analysis incremental across runs.
       - name: Cache PHPStan result cache
         if: steps.marker.outputs.cache-hit != 'true'
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .cache/phpstan
           key: phpstan-${{ runner.os }}-${{ github.sha }}
@@ -67,12 +67,20 @@ jobs:
             phpstan-${{ runner.os }}-
       - name: Cache Pint result cache
         if: steps.marker.outputs.cache-hit != 'true'
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .cache/pint.json
           key: pint-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             pint-${{ runner.os }}-
+      - name: Cache Rector result cache
+        if: steps.marker.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cache/rector
+          key: rector-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            rector-${{ runner.os }}-
       - name: Install dependencies
         if: steps.marker.outputs.cache-hit != 'true'
         shell: bash
@@ -94,6 +102,12 @@ jobs:
         # language=bash
         run: |
           composer run lint
+      - name: Rector
+        if: steps.marker.outputs.cache-hit != 'true'
+        shell: bash
+        # language=bash
+        run: |
+          composer run rector:check
       - name: Record result marker
         if: ${{ success() && steps.marker.outputs.cache-hit != 'true' }}
         shell: bash
@@ -101,7 +115,7 @@ jobs:
         run: echo "${GITHUB_SHA}" > .ci-marker
       - name: Persist result marker
         if: ${{ success() && steps.marker.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .ci-marker
           key: ${{ steps.marker.outputs.cache-primary-key }}

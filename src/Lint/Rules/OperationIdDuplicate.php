@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -19,15 +20,14 @@ use function sprintf;
 
 /**
  * Reports when multiple operations share the same operationId.
- *
- * The OpenAPI specification requires each operationId to be unique across the entire API. This rule
- * detects duplicates and reports both occurrences.
  */
 final class OperationIdDuplicate implements Rule, OperationRuleVisitor, Finalizable, Resettable
 {
-    /**
-     * @var OperationNode[][]
-     */
+    public string $id = 'operation.id-duplicate';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Two operations share the same operationId.';
+
+    /** @var OperationNode[][] */
     private array $seen = [];
 
     #[Override]
@@ -60,8 +60,8 @@ final class OperationIdDuplicate implements Rule, OperationRuleVisitor, Finaliza
 
             foreach ($nodes as $node) {
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Duplicate operationId "%s" on %s %s (%d occurrences)',
                         $operationId,
@@ -76,21 +76,6 @@ final class OperationIdDuplicate implements Rule, OperationRuleVisitor, Finaliza
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'operation.id-duplicate';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Two operations share the same operationId.';
-    }
 }

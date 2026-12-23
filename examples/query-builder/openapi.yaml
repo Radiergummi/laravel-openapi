@@ -17,6 +17,20 @@ paths:
       operationId: get_api_flights
       parameters:
         -
+          name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        -
+          name: per_page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        -
           name: 'filter[number]'
           in: query
           required: false
@@ -95,9 +109,21 @@ paths:
       description: 'Persists a new flight record with the supplied schedule and status.'
       operationId: post_api_flights
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlightControllerStoreRequest'
       responses:
         '201':
           description: 'The created flight'
+          headers:
+            Location:
+              description: 'URL of the created resource'
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -158,6 +184,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlightControllerUpdateRequest'
       responses:
         '200':
           description: 'The updated flight'
@@ -227,9 +259,21 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingControllerStoreRequest'
       responses:
         '201':
           description: 'The created booking'
+          headers:
+            Location:
+              description: 'URL of the created resource'
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -240,6 +284,62 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+      security: []
+  /api/bookings:
+    get:
+      tags:
+        - Bookings
+      summary: 'List all bookings.'
+      description: "The `filter`, `sort`, and `include` query parameters are documented\nstraight from the `QueryBuilder::for(...)` chain below — no attributes\nneeded."
+      operationId: get_api_bookings
+      parameters:
+        -
+          name: 'filter[seat]'
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: 'filter[passenger_name]'
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: sort
+          in: query
+          description: 'Comma-separated sort fields. Prefix a field with `-` for descending order.'
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum:
+                - created_at
+        -
+          name: include
+          in: query
+          description: 'Comma-separated related resources to include.'
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum:
+                - flight
+      responses:
+        '200':
+          description: 'All bookings'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       security: []
   '/api/bookings/{booking}':
     delete:
@@ -261,6 +361,75 @@ paths:
           $ref: '#/components/responses/NotFound'
       security: []
 components:
+  schemas:
+    FlightControllerStoreRequest:
+      required:
+        - number
+        - origin
+        - destination
+        - departs_at
+        - arrives_at
+        - status
+        - aircraft_type
+      properties:
+        number:
+          type: string
+        origin:
+          type: string
+          maxLength: 3
+          minLength: 3
+        destination:
+          type: string
+          maxLength: 3
+          minLength: 3
+        departs_at:
+          type: string
+          format: date
+          example: '2023-05-02'
+        arrives_at:
+          type: string
+          format: date
+          example: '2025-09-08'
+        status:
+          type: string
+        aircraft_type:
+          type: string
+      type: object
+    FlightControllerUpdateRequest:
+      properties:
+        number:
+          type: string
+        origin:
+          type: string
+          maxLength: 3
+          minLength: 3
+        destination:
+          type: string
+          maxLength: 3
+          minLength: 3
+        departs_at:
+          type: string
+          format: date
+          example: '2023-05-02'
+        arrives_at:
+          type: string
+          format: date
+          example: '2025-09-08'
+        status:
+          type: string
+        aircraft_type:
+          type: string
+      type: object
+    BookingControllerStoreRequest:
+      required:
+        - passenger_name
+        - seat
+      properties:
+        passenger_name:
+          type: string
+        seat:
+          type: string
+      type: object
   responses:
     ValidationFailed:
       description: 'Validation failed'

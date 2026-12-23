@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\PhpStan\Rules;
 
+use Override;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Rules\Rule;
@@ -17,7 +18,7 @@ use function assert;
 
 /**
  * Flags `#[Response]` usages that set both `ref` and `schema`. `schema` wins at runtime so the
- * `ref` is silently ignored — almost always a copy-paste mistake or an unfinished migration from
+ * `ref` is silently ignored, almost always a copy-paste mistake or an unfinished migration from
  * a literal schema to a class reference (or vice versa). The constructor accepts both, so the
  * conflict is only visible once the generator picks the winner.
  *
@@ -25,6 +26,7 @@ use function assert;
  */
 final class ResponseRefAndSchemaRule implements Rule
 {
+    #[Override]
     public function getNodeType(): string
     {
         return Node\Attribute::class;
@@ -35,6 +37,7 @@ final class ResponseRefAndSchemaRule implements Rule
      *
      * @throws ShouldNotHappenException
      */
+    #[Override]
     public function processNode(Node $node, Scope $scope): array
     {
         assert($node instanceof Node\Attribute);

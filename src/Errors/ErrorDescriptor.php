@@ -4,34 +4,24 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Errors;
 
+use OpenApi\Annotations as OA;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
 use Throwable;
 
 /**
- * A small immutable view of "what we've inferred about this error response, handed to the
- * resolver."
+ * Immutable snapshot of an inferred error response, passed to the envelope resolver chain.
  *
- * Carries the exception class (the semantic origin) alongside the status code (needed for
- * problem details' literal `status` field, JSON:API's per-error `status`, and well-known
- * component-name lookup). `exceptionClass` is nullable because not every standard response
- * originates from a `@throws` — middleware-detected responses (auth/scope/throttle) carry
- * their canonical thrown exception via the extended middleware-responses config, but
- * third-party middleware mappings users add without an exception class still work.
- *
- * `$action` is the {@see ActionDescriptor} of the route that produced this error, when
- * available. Resolvers use it to scope their envelope per-route — e.g. a JSON:API plugin
- * that only wants to apply `application/vnd.api+json` error bodies on JSON:API routes, while
- * non-JSON:API routes keep the configured `error_envelope` default. The property is nullable
- * because future contributors may produce error descriptors without a route context (e.g.
- * webhook-only or top-level component-default errors); resolvers that branch on it must
- * handle the `null` case (typically by treating it as "no per-route constraints apply").
- *
- * Resolvers branching on `$exceptionClass` must use `is_a($cls, X::class, true)`, not strict
- * equality — user code routinely subclasses framework exceptions.
+ * `$exceptionClass` is null for errors without a `@throws` source (auth, throttle, etc.).
+ * Use `is_a($cls, X::class, true)` when branching on it; user code routinely subclasses.
+ * `$action` is null when there is no route context; treat as "no per-route constraints apply".
  */
 final readonly class ErrorDescriptor
 {
     /**
+     * `$shareableDescription` gates hoisting into the per-status shared component; route-specific
+     * descriptions (e.g., `abort(403, 'Admins only')`) must not be shared (first-write-wins).
+     * When `$bodySchema` is set the envelope resolver is skipped; literal bodies are never hoisted.
+     *
      * @param null|class-string<Throwable> $exceptionClass
      */
     public function __construct(
@@ -39,5 +29,7 @@ final readonly class ErrorDescriptor
         public ?string $exceptionClass,
         public string $description,
         public ?ActionDescriptor $action = null,
+        public bool $shareableDescription = true,
+        public ?OA\Schema $bodySchema = null,
     ) {}
 }

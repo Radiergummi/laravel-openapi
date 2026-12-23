@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\LinkNode;
@@ -24,6 +25,10 @@ use function sprintf;
  */
 final class LinkParameterRequiredMissing implements Rule, LinkRuleVisitor
 {
+    public string $id = 'link.parameter-required-missing';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Link omits a parameter that the target operation requires.';
+
     /**
      * @return iterable<Finding>
      */
@@ -60,8 +65,8 @@ final class LinkParameterRequiredMissing implements Rule, LinkRuleVisitor
             );
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: $message,
                 fixHint: 'Add the missing required parameter to the Link parameters map.',
             );
@@ -69,22 +74,16 @@ final class LinkParameterRequiredMissing implements Rule, LinkRuleVisitor
     }
 
     /**
-     * Collect names of required parameters (path and query) from the target operation node.
-     *
-     * Path parameters are always required by the OpenAPI spec.
-     *
      * @return list<string>
      */
     private function collectRequiredNames(OperationNode $targetOperation): array
     {
         $names = [];
 
-        // Path parameters are always required
         foreach ($targetOperation->parameters as $param) {
             $names[] = $param->name;
         }
 
-        // Query parameters are only required if explicitly marked
         foreach ($targetOperation->queryParameters as $parameter) {
             if ($parameter->required) {
                 $names[] = $parameter->name;
@@ -94,21 +93,6 @@ final class LinkParameterRequiredMissing implements Rule, LinkRuleVisitor
         return $names;
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'link.parameter-required-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Link omits a parameter that the target operation requires.';
-    }
 }

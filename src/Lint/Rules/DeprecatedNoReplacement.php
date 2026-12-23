@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -17,17 +18,17 @@ use function preg_match;
 use function sprintf;
 
 /**
- * Reports deprecated operations whose description does not mention a replacement.
- *
- * When an operation is marked as `deprecated: true`, its description should guide consumers
- * toward the replacement endpoint. This rule checks for keywords like "use", "replaced by",
- * "replacement", or "sunset".
- *
- * A non-empty `x-replacement` OAS extension on the operation also satisfies the requirement.
+ * Reports deprecated operations whose description lacks a replacement hint. Checks for
+ * keywords "use", "replaced by", "replacement", or "sunset", or a non-empty `x-replacement`
+ * extension.
  */
 final class DeprecatedNoReplacement implements Rule, OperationRuleVisitor
 {
-    private const REPLACEMENT_PATTERN = "/\b(use|replaced\s+by|replacement|sunset)\b/i";
+    public string $id = 'deprecated.no-replacement';
+    public Severity $severity = Severity::Improvable;
+    public string $description = 'Deprecated operation/field has no x-replacement or suggested alternative.';
+
+    private const string REPLACEMENT_PATTERN = "/\b(use|replaced\s+by|replacement|sunset)\b/i";
 
     /**
      * @return iterable<Finding>
@@ -39,7 +40,6 @@ final class DeprecatedNoReplacement implements Rule, OperationRuleVisitor
             return;
         }
 
-        // A non-empty x-replacement extension satisfies the requirement.
         $extensions = $operation->raw->x;
 
         if (is_array($extensions) && isset($extensions['x-replacement']) && is_string(
@@ -55,8 +55,8 @@ final class DeprecatedNoReplacement implements Rule, OperationRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Deprecated operation %s %s does not mention a replacement in its description',
                 $operation->method->forDisplay(),
@@ -66,21 +66,6 @@ final class DeprecatedNoReplacement implements Rule, OperationRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'deprecated.no-replacement';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 4;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Deprecated operation/field has no x-replacement or suggested alternative.';
-    }
 }

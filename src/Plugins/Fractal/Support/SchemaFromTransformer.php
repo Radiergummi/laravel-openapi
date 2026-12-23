@@ -6,30 +6,27 @@ namespace Radiergummi\OpenApi\Plugins\Fractal\Support;
 
 use Closure;
 use OpenApi\Annotations as OA;
+use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Contracts\Registry\RefSchemaResolver;
 use Radiergummi\OpenApi\Plugins\Fractal\Attributes\TransformerField;
 use Radiergummi\OpenApi\Plugins\Fractal\Attributes\TransformerInclude;
-use Radiergummi\OpenApi\Plugins\Fractal\Resolvers\TransformerRefSchemaResolver;
+use Radiergummi\OpenApi\Support\Extraction\FieldReferenceProperty;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
+use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use ReflectionClass;
 use ReflectionException;
 
+use function assert;
 use function class_exists;
+use function implode;
+use function sprintf;
 
 /**
- * Builds the `OA\Schema` (type: object) for a Fractal transformer from its
- * class-level `#[TransformerField]` and `#[TransformerInclude]` attributes and
- * registers it as a component.
+ * Builds the `OA\Schema` (type: object) for a Fractal transformer and registers it as a component.
  *
- * Nested transformer-shaped field types (classes carrying `#[TransformerField]`)
- * recurse through {@see build()} directly; other class-string types resolve via
- * the injected resolver factory — a `Closure` returning the registered
- * resolvers minus this plugin's own {@see TransformerRefSchemaResolver}. The
- * list is lazy by design: the eager equivalent forms a cross-plugin
- * construction cycle with `SchemaFromResource`, because each plugin's own
- * `RefSchemaResolver` references the other plugin's `SchemaFrom*` builder
- * (filtering out only the same-plugin resolver is not enough). Invoking the
- * factory at use time lets the container finish constructing both sides first.
+ * Field sources (in priority order): `#[TransformerField]`/`#[TransformerInclude]` attributes, then
+ * `transform()` literal keys. A dynamic body degrades to the attribute-declared shape. The resolver
+ * factory is a lazy `Closure` to avoid a cross-plugin construction cycle.
  */
 final readonly class SchemaFromTransformer
 {
@@ -40,11 +37,11 @@ final readonly class SchemaFromTransformer
     public function __construct(
         private ComponentSchemaRegistry $registry,
         private Closure $refSchemaResolvers,
+        private TransformerTransformReader $transformReader,
+        private LoggerInterface $logger,
     ) {}
 
     /**
-     * Registers the transformer and returns its qualified `$ref` string.
-     *
      * @param class-string $transformerClass
      *
      * @throws ReflectionException
@@ -55,8 +52,6 @@ final readonly class SchemaFromTransformer
     }
 
     /**
-     * Registers the transformer as a component schema and returns its key.
-     *
      * @param class-string $transformerClass
      *
      * @throws ReflectionException
@@ -66,6 +61,7 @@ final readonly class SchemaFromTransformer
         return $this->registry->buildOnce(
             $transformerClass,
             fn(): OA\Schema => $this->buildSchema($transformerClass),
+            new SchemaProvenance(self::class),
         );
     }
 
@@ -84,8 +80,13 @@ final readonly class SchemaFromTransformer
         /** @var list<string> $required */
         $required = [];
 
+        /** @var array<string, true> $seenNames */
+        $seenNames = [];
+
         foreach ($reflection->getAttributes(TransformerField::class) as $attribute) {
             $field = $attribute->newInstance();
+            $seenNames[$field->name] = true;
+            assert($field instanceof TransformerField);
             $properties[] = $this->buildFieldProperty($field);
 
             if (!$field->conditional) {
@@ -95,11 +96,52 @@ final readonly class SchemaFromTransformer
 
         foreach ($reflection->getAttributes(TransformerInclude::class) as $attribute) {
             $include = $attribute->newInstance();
+            assert($include instanceof TransformerInclude);
+            $seenNames[$include->name] = true;
             $properties[] = $this->buildIncludeProperty($include);
 
             if ($include->default) {
                 $required[] = $include->name;
             }
+        }
+
+        $inferred = $this->transformReader->read($transformerClass);
+
+        if ($inferred !== null) {
+            /** @var list<string> $unconstrainedPaths */
+            $unconstrainedPaths = [];
+
+            foreach ($inferred as $field) {
+                if (isset($seenNames[$field->name])) {
+                    continue;
+                }
+
+                $seenNames[$field->name] = true;
+                $properties[] = $field->property;
+                $required[] = $field->name;
+
+                $unconstrainedPaths = [...$unconstrainedPaths, ...$field->unconstrainedPaths];
+            }
+
+            if ($unconstrainedPaths !== []) {
+                $this->logger->notice(
+                    sprintf(
+                        'transform() of %s has values that could not be statically typed (%s); '
+                        . 'they are documented as unconstrained properties. '
+                        . 'Declare a #[TransformerField] for each to document its type.',
+                        $transformerClass,
+                        implode(', ', $unconstrainedPaths),
+                    ),
+                );
+            }
+        } elseif ($seenNames === [] && $this->transformReader->declaresTransform($transformerClass)) {
+            $this->logger->notice(
+                sprintf(
+                    'transform() of %s is not a single statically-readable return-array literal and '
+                    . 'no #[TransformerField] attributes are declared; the response schema stays empty.',
+                    $transformerClass,
+                ),
+            );
         }
 
         $props = ['type' => 'object', 'properties' => $properties];
@@ -119,22 +161,11 @@ final readonly class SchemaFromTransformer
         $type = $field->type;
 
         if ($type !== null && class_exists($type)) {
-            $ref = $this->resolveClassRef($type);
-
-            $property = $ref !== null
-                ? new OA\Property(['property' => $field->name, 'ref' => $ref])
-                : new OA\Property(['property' => $field->name, 'type' => 'object']);
-
-            // Route description through the field's descriptor so inline directives are stripped
-            // — matches the scalar branch below. Example/enum directives don't make sense on a
-            // `$ref` schema, so only the cleaned description is propagated.
-            $description = $field->descriptor()->description;
-
-            if ($description !== null) {
-                $property->description = $description;
-            }
-
-            return $property;
+            return FieldReferenceProperty::build(
+                $field->name,
+                $field->descriptor()->description,
+                $this->resolveClassRef($type),
+            );
         }
 
         $property = new OA\Property(['property' => $field->name]);
@@ -150,7 +181,13 @@ final readonly class SchemaFromTransformer
      */
     private function resolveClassRef(string $class): ?string
     {
-        if (new ReflectionClass($class)->getAttributes(TransformerField::class) !== []) {
+        if (
+            new ReflectionClass($class)->getAttributes(TransformerField::class) !== []
+            || (
+                $this->transformReader->isTransformerSubclass($class)
+                && $this->transformReader->read($class) !== null
+            )
+        ) {
             return $this->buildRef($class);
         }
 
@@ -174,8 +211,6 @@ final readonly class SchemaFromTransformer
             ? $this->resolveClassRef($include->transformer)
             : null;
 
-        return $ref !== null
-            ? new OA\Property(['property' => $include->name, 'ref' => $ref])
-            : new OA\Property(['property' => $include->name, 'type' => 'object']);
+        return FieldReferenceProperty::build($include->name, null, $ref);
     }
 }

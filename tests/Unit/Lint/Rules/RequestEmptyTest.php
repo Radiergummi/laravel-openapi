@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Rules\RequestEmpty;
 
 uses()->group('openapi', 'lint');
@@ -11,15 +12,15 @@ uses()->group('openapi', 'lint');
 // the stub's registration contract so its identity stays stable.
 
 it('exposes the stable rule id', function (): void {
-    expect(new RequestEmpty()->id())->toBe('request.empty');
+    expect(new RequestEmpty()->id)->toBe('request.empty');
 });
 
 it('reports a warning-level severity', function (): void {
-    expect(new RequestEmpty()->level())->toBe(2);
+    expect(new RequestEmpty()->severity)->toBe(Severity::Underspecified);
 });
 
 it('provides a non-empty description', function (): void {
-    expect(new RequestEmpty()->description())->not->toBe('');
+    expect(new RequestEmpty()->description)->not->toBe('');
 });
 
 it('exposes the request-body fix hint', function (): void {

@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Attributes\FieldAttribute;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use ReflectionNamedType;
@@ -15,12 +16,16 @@ use function sprintf;
 
 final class FieldConflictingType extends AbstractFieldRule
 {
+    public string $id = 'field.conflicting-type';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Field declares conflicting type and format values.';
+
     /**
      * Maps PHP built-in type names to OpenAPI type strings.
      *
      * @var array<string, string>
      */
-    private const PHP_TO_OPENAPI = [
+    private const array PHP_TO_OPENAPI = [
         'int' => 'integer',
         'float' => 'number',
         'bool' => 'boolean',
@@ -28,11 +33,6 @@ final class FieldConflictingType extends AbstractFieldRule
         'array' => 'array',
     ];
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Field declares conflicting type and format values.';
-    }
 
     /**
      * @return iterable<Finding>
@@ -73,8 +73,8 @@ final class FieldConflictingType extends AbstractFieldRule
         );
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: $message,
             fixHint: sprintf(
                 'Change the #[%s] type to "%s" or adjust the PHP type hint.',
@@ -84,15 +84,5 @@ final class FieldConflictingType extends AbstractFieldRule
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'field.conflicting-type';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 }

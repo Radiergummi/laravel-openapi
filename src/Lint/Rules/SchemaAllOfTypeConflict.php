@@ -7,11 +7,13 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\ComponentSchemaNode;
 use Radiergummi\OpenApi\Lint\Visitors\ComponentSchemaRule as ComponentSchemaRuleVisitor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function count;
 use function implode;
@@ -22,13 +24,15 @@ use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
 
 /**
- * Reports allOf schemas that combine sub-schemas with incompatible types.
- *
- * When an allOf composition declares sub-schemas with conflicting type declarations (e.g. `string`
- * and `integer`), the resulting schema is impossible to satisfy.
+ * Reports allOf schemas whose sub-schemas declare conflicting types (e.g., `string` and `integer`),
+ * making the composition impossible to satisfy.
  */
 final class SchemaAllOfTypeConflict implements Rule, ComponentSchemaRuleVisitor
 {
+    public string $id = 'schema.allof-type-conflict';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'allOf members declare conflicting type values.';
+
     /**
      * @return iterable<Finding>
      */
@@ -45,7 +49,7 @@ final class SchemaAllOfTypeConflict implements Rule, ComponentSchemaRuleVisitor
 
         yield from $this->checkSchema(
             $schema,
-            '#/components/schemas/' . $componentSchema->name,
+            ComponentReference::pointer($componentSchema->name),
             $componentSchema->name,
         );
     }
@@ -75,9 +79,7 @@ final class SchemaAllOfTypeConflict implements Rule, ComponentSchemaRuleVisitor
                 continue;
             }
 
-            // "null" is not a conflicting type: `allOf: [{type: string}, {type: "null"}]`
-            // is the OAS 3.1 idiom for a nullable string. Ignore it so the
-            // nullable composition isn't flagged as an impossible schema.
+            // `type: "null"` is the OAS 3.1 nullable idiom, not a conflicting type.
             if (is_array($type)) {
                 foreach ($type as $t) {
                     if (is_string($t) && $t !== 'null' && !in_array($t, $types, true)) {
@@ -94,8 +96,8 @@ final class SchemaAllOfTypeConflict implements Rule, ComponentSchemaRuleVisitor
         }
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Schema "%s" has allOf with conflicting types: %s',
                 $schemaName,
@@ -106,21 +108,6 @@ final class SchemaAllOfTypeConflict implements Rule, ComponentSchemaRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.allof-type-conflict';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'allOf members declare conflicting type values.';
-    }
 }

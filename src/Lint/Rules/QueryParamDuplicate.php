@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Attributes\QueryParam;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Fix\FixableRule;
 use Radiergummi\OpenApi\Lint\Fix\Fixer;
@@ -15,7 +16,7 @@ use Radiergummi\OpenApi\Lint\Fix\RemoveMode;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
 use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
-use ReflectionAttribute;
+use Radiergummi\OpenApi\Support\Attributes\QueryParamReader;
 
 use function array_count_values;
 use function array_map;
@@ -28,29 +29,35 @@ use function sprintf;
  */
 final class QueryParamDuplicate implements FixableRule, OperationRuleVisitor
 {
+    public string $id = 'queryparam.duplicate';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Two #[QueryParam] attributes on the same controller method share the same name.';
+
+    public function __construct(
+        private readonly QueryParamReader $queryParamReader = new QueryParamReader(),
+    ) {}
+
     /**
      * @return iterable<Finding>
      */
     #[Override]
     public function checkOperation(OperationNode $operation, LintContext $context): iterable
     {
-        // Detect on the source attributes via reflection, not on $operation->queryParameters: the
-        // query-parameter resolver keys merged parameters by name (last-wins), so a duplicate
-        // #[QueryParam('q')] silently drops the earlier declaration before it reaches the spec.
-        // Reflection on the method is where that data loss is still visible — and what the fixer removes.
+        // Use reflection rather than $operation->queryParameters: the resolver merges by name
+        // (last-wins), so duplicates are already dropped by the time they reach the spec.
         if ($operation->descriptor?->method === null) {
             return;
         }
 
-        $attributes = $operation->descriptor->method->getAttributes(QueryParam::class);
+        $parameters = $this->queryParamReader->read(null, $operation->descriptor->method);
 
-        if ($attributes === []) {
+        if ($parameters === []) {
             return;
         }
 
         $names = array_map(
-            static fn(ReflectionAttribute $attribute): string => $attribute->newInstance()->name,
-            $attributes,
+            static fn(QueryParam $parameter): string => $parameter->name,
+            $parameters,
         );
 
         $counts = array_count_values($names);
@@ -61,8 +68,8 @@ final class QueryParamDuplicate implements FixableRule, OperationRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Query parameter "%s" is declared %d times on %s %s',
                     $name,
@@ -76,6 +83,8 @@ final class QueryParamDuplicate implements FixableRule, OperationRuleVisitor
         }
     }
 
+
+
     #[Override]
     public function fixer(): Fixer
     {
@@ -83,30 +92,11 @@ final class QueryParamDuplicate implements FixableRule, OperationRuleVisitor
             attribute: QueryParam::class,
             member: MemberKind::Method,
             mode: RemoveMode::Dedupe,
-            discriminator: static fn(object $attr): ?string => $attr instanceof QueryParam
+            discriminator: static fn(object $attr): ?string
+                => $attr instanceof QueryParam
                 ? $attr->name
                 : null,
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'queryparam.duplicate';
-    }
-
-    #[Override]
-    public function level(): int
-    {
-        // Degraded, not broken: the emitted document is valid (the resolver keeps one parameter per
-        // name), but the last-wins merge silently discards the earlier #[QueryParam]'s details —
-        // the document drops information the author declared. Level 1.
-        return 1;
-    }
-
-    #[Override]
-    public function description(): string
-    {
-        return 'Two #[QueryParam] attributes on the same controller method share the same name.';
-    }
 }

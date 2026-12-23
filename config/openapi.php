@@ -11,6 +11,7 @@ use Illuminate\Validation\ValidationException;
 use Radiergummi\OpenApi\Plugins\ApiResources\ApiResourcesPlugin;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipBroadcastingRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipCashierRoutes;
+use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipFrameworkRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipHorizonRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipIgnitionRoutes;
 use Radiergummi\OpenApi\Plugins\Core\RouteFilters\SkipNovaRoutes;
@@ -140,6 +141,11 @@ return [
     | A middleware-derived response is only added for status codes no
     | @throws-derived response already supplied — so an explicit
     | @throws AuthenticationException wins over the `auth` entry.
+    |
+    | Responses are also unique per status code: when two middleware kinds map
+    | to the same status (e.g., `scope` and `can` both default to 403), a route
+    | carrying both documents a single 403 — the first-detected kind's
+    | description wins. Give them distinct statuses here if you need both.
     |
     */
 
@@ -350,10 +356,10 @@ return [
             // URL path segment casing: 'kebab' | 'snake'
             'path_segment_case' => 'kebab',
 
-            // Path parameter name casing (e.g. `{deviceId}`): 'camel' | 'snake' | 'kebab' | 'dot' | 'pascal' | 'train' | 'screaming_snake'
+            // Path parameter name casing (e.g., `{deviceId}`): 'camel' | 'snake' | 'kebab' | 'dot' | 'pascal' | 'train' | 'screaming_snake'
             'path_parameter_case' => 'camel',
 
-            // Query parameter name casing (e.g. `per_page`): 'snake' | 'camel' | 'kebab' | 'dot' | 'pascal' | 'train' | 'screaming_snake'
+            // Query parameter name casing (e.g., `per_page`): 'snake' | 'camel' | 'kebab' | 'dot' | 'pascal' | 'train' | 'screaming_snake'
             'query_parameter_case' => 'snake',
 
             // Tag name casing: 'pascal' | 'camel' | 'kebab' | 'snake' | 'dot' | 'train' | 'screaming_snake'
@@ -494,6 +500,10 @@ return [
         // Uncomment to enable:
         // \Radiergummi\OpenApi\Plugins\Fractal\FractalPlugin::class,
 
+        // Requires `composer require laravel/fortify`. Documents Fortify's headless core-auth
+        // endpoints (login/register/password/profile) from a stock-contract table. Uncomment:
+        // \Radiergummi\OpenApi\Plugins\Fortify\FortifyPlugin::class,
+
         // Harvests hand-authored swagger-php annotations (`#[OA\Schema]` / `@OA\Schema` and
         // operation-level `@OA`) into the generated document. Harvesting `@OA` PHPDoc annotations
         // additionally requires `composer require doctrine/annotations` (`#[OA\*]` attributes work
@@ -537,20 +547,64 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Read migration columns
+    |--------------------------------------------------------------------------
+    |
+    | When enabled, response schemas inferred from Eloquent models are enriched
+    | with signals read statically from `database/migrations/*.php`: column
+    | formats (uuid, ip, date, date-time), `maxLength`, unsigned `minimum`,
+    | decimal `multipleOf`, enum members, nullability, defaults, and column
+    | comments. These rank below `$casts`, `@property` tags, and authoring
+    | attributes (they only fill fields those sources left undefined). Set to
+    | false to skip migration parsing entirely.
+    |
+    */
+
+    'read_migration_columns' => true,
+
+    /*
+    |--------------------------------------------------------------------------
     | Routes
     |--------------------------------------------------------------------------
     |
     | The service provider mounts each route only when its toggle is enabled.
-    | `spec` serves the generated document; `playground` serves the Scalar UI.
+    | `spec` serves the generated document; `playground` serves the interactive
+    | API reference. The playground `renderer` chooses the UI: `scalar` (default)
+    | or `swagger-ui` — the latter for teams standardised on Swagger UI.
+    |
+    | The spec and playground routes mount under `prefix` (default `api`), so
+    | they show up in `php artisan route:list --path=api` next to your own API
+    | routes. That is cosmetic only — the `SkipSelfRoutes` filter already keeps
+    | them out of the generated document. Set `prefix` to a dedicated segment
+    | (e.g., `_openapi`) if you'd rather they not appear under your `api` listing.
     |
     */
 
     'routes' => [
         'enabled' => true,
-        'prefix' => 'api',
+        'prefix' => 'api', // also where the spec/playground mount; see note above
         'middleware' => ['web'],
         'spec' => ['enabled' => true, 'uri' => 'openapi.yaml'],
-        'playground' => ['enabled' => env('APP_ENV') === 'local', 'uri' => 'docs'],
+        'playground' => [
+            'enabled' => env('APP_ENV') === 'local',
+            'uri' => 'docs',
+            'renderer' => 'scalar',
+            // Explicit spec URL used by the playground renderer (the data-url / url attribute).
+            // When null (the default), the URL is derived from the spec route automatically.
+            // Set via env to point the playground at a CDN-hosted or proxy-corrected spec URL
+            // when TrustProxies middleware cannot be used.
+            'spec_url' => env('OPENAPI_PLAYGROUND_SPEC_URL'),
+            'auth' => [
+                // When true, Swagger UI persists tokens across page reloads via
+                // persistAuthorization. Scalar persists within a session by design;
+                // this setting has no effect for Scalar.
+                'persist' => true,
+
+                // Override which security scheme is presented first in the Authorize
+                // dialog. null lets the renderer pick (first scheme in the document).
+                'preferred_scheme' => null,
+            ],
+        ],
     ],
 
     /*
@@ -575,6 +629,8 @@ return [
         // Default-on: the library's own spec/playground routes never appear in
         // a consumer's generated document. Remove this entry to document them.
         SkipSelfRoutes::class,
+        // Laravel's own `/up` health check and local-disk file routes.
+        SkipFrameworkRoutes::class,
         SkipNovaRoutes::class,
         SkipTelescopeRoutes::class,
         SkipIgnitionRoutes::class,

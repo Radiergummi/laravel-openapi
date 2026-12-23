@@ -35,18 +35,22 @@ instances are resolved from the container when the pipeline runs.
 |---|---|---|
 | `addErrorResponseContributor(string $class)` | An inference source for error responses; called per operation, returns `ErrorDescriptor`s | `ErrorResponseContributor` |
 | `addErrorResponseResolver(string $class)` | An error-response schema resolver | `ErrorResponseResolver` |
+| `addOperationConventionResolver(string $class)` | An operation-level convention resolver (e.g., resourceful-action success codes and summaries derived from Tier-0 signals) | `OperationConventionResolver` |
 | `addPayloadClass(string $class)` | Marks a base class as a request-payload DTO so `PayloadParameterScanner` recognises it | (a base class, not an interface) |
-| `addPrimaryResponseResolver(string $class)` | A 200/204 response resolver | `PrimaryResponseResolver` |
+| `addPrimaryResponseResolver(string $class)` | A 200/204 response resolver, returning a `PrimaryResponse` | `PrimaryResponseResolver` |
 | `addQueryParameterResolver(string $class)` | A query-parameter extractor | `QueryParameterResolver` |
-| `addRefSchemaResolver(string $class)` | A `$ref` resolver for a class shape (e.g. a DTO or resource) | `RefSchemaResolver` |
+| `addRefSchemaResolver(string $class)` | A `$ref` resolver for a class shape (e.g., a DTO or resource) | `RefSchemaResolver` |
 | `addRequestSchemaResolver(string $class)` | A request-body schema builder | `RequestSchemaResolver` |
-| `addRule(string $class)` | A lint rule | `Lint\Rules\Rule` + one or more visitor interfaces |
+| `addRule(string $class)` | A lint rule | `Contracts\Lint\Rule` + one or more visitor interfaces |
 | `addStage(string $class)` | A document-level pipeline stage. Plugin stages run after the pre-plugin baseline stages and before the post-plugin flush + terminal stages (see `SpecStage` below) | `Contracts\Generator\SpecStage` |
 
-Getters (`errorResponseContributors()`, `errorResponseResolvers()`,
-`payloadClasses()`, `primaryResponseResolvers()`, `queryParameterResolvers()`,
-`refSchemaResolvers()`, `requestSchemaResolvers()`, `rules()`, `stages()`) are
-consumed by the generator and linter; plugin authors don't call them.
+The corresponding read sides (`$registry->errorResponseContributors`,
+`$registry->errorResponseResolvers`, `$registry->payloadClasses`,
+`$registry->primaryResponseResolvers`, `$registry->operationConventionResolvers`,
+`$registry->queryParameterResolvers`, `$registry->refSchemaResolvers`,
+`$registry->requestSchemaResolvers`, `$registry->rules`, `$registry->stages`)
+are `public private(set)` properties consumed by the generator and linter;
+plugin authors don't read them.
 
 ### Resolver interfaces
 
@@ -55,7 +59,8 @@ The resolver interfaces live in `src/Contracts/Registry/`:
 - **`ErrorResponseContributor`**: given an `ActionDescriptor`, return any
   error responses implied by it (`@throws` annotations, middleware, payload
   type, etc.). Bundled by Core: `ThrowsErrorContributor`,
-  `MiddlewareErrorContributor`, `ValidationErrorContributor`. The
+  `AbortErrorContributor`, `MiddlewareErrorContributor`,
+  `ValidationErrorContributor`, `RouteModelBindingErrorContributor`. The
   `ErrorResponseInferenceStage` runs the chain in registration order and
   dedupes by status (first wins). Explicit `#[Response(status: X)]`
   attributes on the action always override inferred responses for that
@@ -70,7 +75,17 @@ The resolver interfaces live in `src/Contracts/Registry/`:
 - **`QueryParameterResolver`**: produce query parameters from the
   `ActionDescriptor`. Used for `?filter[…]`, `?include`, `?sort`, paging.
 - **`PrimaryResponseResolver`**: resolve the 2xx response schema from the
-  return type or attributes.
+  return type or attributes. Return a `Contracts\Registry\PrimaryResponse`
+  built with `PrimaryResponse::of($response)`, or `null` to pass to the next
+  resolver. Pass `statusIsExplicit: true` when you read the status from the
+  action itself, so the route convention does not overwrite it, and add
+  `statusSource: ExplicitStatusSource::DeclaredReturnType` when that status
+  follows from the declared return type and not from the method body, so
+  `openapi:why` attributes it correctly (the default is the handler body). If your resolver
+  consumes a custom authoring attribute, have the attribute implement the
+  `Contracts\Attributes\PrimaryResponseAuthoringAttribute` marker — body-scan
+  resolvers earlier in the chain check for it and step aside, so explicit
+  authoring always wins regardless of chain position.
 - **`ErrorResponseResolver`**: given an `ErrorDescriptor`, decide whether
   it handles the error-response schema and produce an `ErrorResponse` (or null).
   Used for error envelopes (RFC 7807, JSON:API, etc.) on 4xx/5xx responses.
@@ -115,15 +130,15 @@ order and uses the first that claims the input.
 > [!NOTE]
 > **Fault isolation is centralized — resolvers needn't self-isolate.** Every
 > `PrimaryResponseResolver`, `RequestSchemaResolver`, `QueryParameterResolver`,
-> and `RefSchemaResolver` call is wrapped at its pipeline seam: a thrown
-> `Exception` (including yours) is logged with the route and resolver class,
-> that resolver is skipped for the route, and the rest of the document still
-> generates. So you don't need a defensive `try`/`catch` for robustness — let a
-> malformed input surface as an `Exception` and the pipeline degrades for you.
-> Conversely, **let programming errors propagate**: `Error`/`TypeError` are
-> *not* caught, so a real bug in resolver code surfaces as a stack trace instead
-> of disappearing into a silently missing schema. (The `ErrorResponseResolver`
-> backstop described above is separate and unchanged.)
+> `RefSchemaResolver`, and `ErrorResponseResolver` call is wrapped at its pipeline
+> seam: a thrown `Exception` (including yours) is logged with the route and
+> resolver class, that resolver is skipped for the route, and the rest of the
+> document still generates. So you don't need a defensive `try`/`catch` for
+> robustness — let a malformed input surface as an `Exception` and the pipeline
+> degrades for you. Conversely, **let programming errors propagate**:
+> `Error`/`TypeError` are *not* caught by any seam, so a real bug in resolver
+> code surfaces as a stack trace instead of disappearing into a silently missing
+> schema.
 
 > [!TIP]
 > Read the interface source for the exact signatures. They're small and
@@ -142,6 +157,7 @@ use Radiergummi\OpenApi\Plugins\SpatieData\Lint\Rules\FieldAttributeWrongScope;
 use Radiergummi\OpenApi\Plugins\SpatieData\Lint\Rules\MultipartFileWithoutMultipart;
 use Radiergummi\OpenApi\Plugins\SpatieData\Resolvers\DataClassRequestSchemaResolver;
 use Radiergummi\OpenApi\Plugins\SpatieData\Resolvers\DataRefSchemaResolver;
+use Radiergummi\OpenApi\Plugins\SpatieData\Resolvers\DataResponseResolver;
 use Radiergummi\OpenApi\Registry\OpenApiRegistry;
 use Spatie\LaravelData\Data;
 
@@ -149,8 +165,15 @@ final class SpatieDataPlugin implements Plugin
 {
     public function register(OpenApiRegistry $registry): void
     {
+        // Optional-dependency guard: ship enabled by default, no-op when the
+        // package isn't installed, so listing it imposes no runtime dependency.
+        if (!class_exists(Data::class)) {
+            return;
+        }
+
         $registry->addRequestSchemaResolver(DataClassRequestSchemaResolver::class);
         $registry->addRefSchemaResolver(DataRefSchemaResolver::class);
+        $registry->addPrimaryResponseResolver(DataResponseResolver::class);
         $registry->addPayloadClass(Data::class);
         $registry->addRule(MultipartFileWithoutMultipart::class);
         $registry->addRule(FieldAttributeWrongScope::class);
@@ -167,10 +190,17 @@ Line by line:
 - `addRefSchemaResolver(DataRefSchemaResolver::class)`: when a Data class is
   referenced from another schema (a nested DTO, a `#[Response(ref: …)]`),
   emit it as a `$ref` into `components.schemas`.
+- `addPrimaryResponseResolver(DataResponseResolver::class)`: when an action
+  returns a Data class (or a union of them), build its 200 response body.
 - `addPayloadClass(Data::class)`: mark `Spatie\LaravelData\Data` as a payload
   base so any subclass on an action signature is treated as a request body.
 - `addRule(...)`: register the two plugin-specific lint rules so they only
   run when the plugin is installed.
+
+The leading `class_exists(Data::class)` guard is the pattern for an
+optional-dependency plugin: it lets the plugin ship enabled by default in
+`config/openapi.plugins` while no-op'ing when the package isn't installed, so
+listing it imposes no runtime dependency.
 
 ## Building your own plugin
 
@@ -179,7 +209,29 @@ Line by line:
    mirror `DataClassRequestSchemaResolver` for a `RequestSchemaResolver`, or
    `DataRefSchemaResolver` for a `RefSchemaResolver`).
 2. Optionally write lint rules under `Lint/Rules/`, implementing
-   `Lint\Rules\Rule` plus the visitor interfaces they need.
+   `Contracts\Lint\Rule` plus the visitor interfaces they need. The `Rule`
+   contract declares its metadata as readable properties, so a rule supplies
+   them as plain typed properties with initializers:
+
+   ```php
+   use Override;
+   use Radiergummi\OpenApi\Contracts\Lint\Rule;
+   use Radiergummi\OpenApi\Contracts\Lint\Severity;
+   use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
+
+   final class OperationSummaryMissing implements Rule, OperationRuleVisitor
+   {
+       public string $id = 'operation.summary-missing';
+       public Severity $severity = Severity::Underspecified;
+       public string $description = 'Operation has no summary.';
+
+       #[Override]
+       public function checkOperation(OperationNode $operation, LintContext $context): iterable
+       {
+           // yield Finding instances for any violations
+       }
+   }
+   ```
 3. Write a `Plugin` class whose `register()` calls the matching
    `OpenApiRegistry` `add*` methods.
 4. Bind any services your resolvers need in a service provider (the bundled
@@ -195,14 +247,15 @@ envelopes) would register:
 - an `ErrorResponseResolver` (for the error envelope)
 - lint rules enforcing its conventions
 
-The SpatieData plugin exercises three of the seven hooks; the rest follow the
-same class-string registration pattern.
+The SpatieData plugin exercises five of the registry's ten `add*` hooks; the
+rest follow the same class-string registration pattern.
 
 > [!NOTE]
 > Plugin-specific lint rules should follow the package's
-> [severity convention](linting.md#severity-levels): level 0 for broken-spec
-> contributions, level 1 for "lies about the API", level 2 for missing
-> documentation, level 3+ for style.
+> [severity convention](linting.md#severity-levels): `Severity::Broken` for
+> broken-spec contributions, `Severity::Degraded` for "lies about the API",
+> `Severity::Underspecified` for missing documentation, and
+> `Severity::Inconsistent`/`Severity::Improvable` for style.
 
 ## Public contracts and helpers
 
@@ -217,32 +270,58 @@ convention (JSON:API, HAL, Fractal, …) and detection stays aligned with the
 bundled `JsonResource` rules (`#[Collects]`, `$collects`, `#[ResponseResource]`).
 
 ```php
+use OpenApi\Annotations as OA;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Contracts\Routing\ResourceTargetLocator;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
-use Radiergummi\OpenApi\Routing\ResourceTarget;
 
-final readonly class JsonApiPrimaryResponseResolver
+final readonly class JsonApiPrimaryResponseResolver implements PrimaryResponseResolver
 {
     public function __construct(
         private ResourceTargetLocator $locator,
     ) {}
 
-    public function resolveResponse(ActionDescriptor $descriptor): mixed
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $target = $this->locator->locate($descriptor);
 
-        if ($target === null || $target->isAmbiguous()) {
+        if ($target === null || $target->isAmbiguous) {
+            return null;
+        }
+
+        if (
+            $target->authoredStatus !== null
+            && ($target->authoredStatus < 200 || $target->authoredStatus >= 300)
+        ) {
+            // The action authored a status that cannot carry a resource body, so this
+            // response does not exist: emit nothing, and register no component for it.
             return null;
         }
 
         // $target->resourceClass is the JsonResource subclass; $target->isCollection
         // tells you whether to wrap in a list response.
-        // …
+        $response = new OA\Response([
+            'response' => (string) ($target->authoredStatus ?? 200),
+            'description' => 'OK',
+            // 'content' => …
+        ]);
+
+        return PrimaryResponse::of($response);
     }
 }
 ```
 
-The container resolves it to `Plugins\ApiResources\ResourceClassLocator` — the
+`$target->authoredStatus` carries whatever status the action wrote on a
+`response()->json(<resource>, <status>)` wrapper — **including a non-2xx one**, and
+including `204`/`205`, which are allowed no content at all. It is not pre-filtered to
+statuses a body may ride on, so a resolver must decide that itself: refuse the ones that
+cannot, ahead of registering a component schema or emitting a finding, or the document
+ends up with a success response the action never returns. `null` means no status was
+authored, none was statically readable, or several returns disagreed — apply your
+convention's default.
+
+The container resolves it to `Plugins\ApiResources\Support\ResourceClassLocator` — the
 binding lives in `OpenApiServiceProvider::register()` and is always-on,
 regardless of which plugins are enabled.
 
@@ -294,7 +373,7 @@ is only needed for standalone schema construction in tests.
 The canonical entry point is `buildOnce($className, fn(): OA\Schema => …)`.
 It reserves a component key for the class, calls the factory if no schema is
 registered yet, stores the result, and returns the qualified component key
-(e.g. `#/components/schemas/MyDto`) suitable for use as a `$ref`. Two related
+(e.g., `#/components/schemas/MyDto`) suitable for use as a `$ref`. Two related
 public methods:
 
 - `keyFor(string $className): ?string` — look up the component key for an

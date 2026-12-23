@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Radiergummi\OpenApi\Console;
 
 use Illuminate\Console\Command;
+use Illuminate\Console\OutputStyle;
+use Illuminate\Console\View\Components\Factory;
 use Illuminate\Contracts\Container\BindingResolutionException;
 use OpenApi\Analysis;
 use OpenApi\Annotations as OA;
 use OpenApi\Context;
+use Radiergummi\OpenApi\Support\Diagnostics\PluginHintInspector;
 use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
@@ -17,24 +20,26 @@ use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use ReflectionException;
 use RuntimeException;
 use Symfony\Component\Console\Exception\InvalidArgumentException;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 use Throwable;
 use UnexpectedValueException;
 
 use function app;
+use function array_filter;
+use function array_values;
+use function config;
 use function count;
 use function dirname;
 use function file_put_contents;
 use function fwrite;
 use function in_array;
+use function is_string;
 use function is_writable;
 use function realpath;
+use function restore_error_handler;
+use function set_error_handler;
 
-/**
- * OpenAPI Generate Command
- *
- * @bundle Radiergummi\OpenApi\Console
- */
 class GenerateCommand extends Command
 {
     /**
@@ -64,6 +69,7 @@ class GenerateCommand extends Command
         SpecRegistry $registry,
         InclusionEvaluator $evaluator,
         RouteIntrospector $introspector,
+        PluginHintInspector $pluginHints,
     ): int {
         $specName = $this->argument('spec');
         $outputOverride = $this->option('output');
@@ -88,6 +94,8 @@ class GenerateCommand extends Command
         if ($explain) {
             $this->emitExplain($evaluator, $introspector, $registry->all());
         }
+
+        $this->emitPluginHints($pluginHints);
 
         foreach ($targets as $spec) {
             $document = $orchestrator->generateOne($spec->name, app()->environment());
@@ -120,6 +128,44 @@ class GenerateCommand extends Command
     // region Private helpers
 
     /**
+     * Prints an advisory once per applicable integration package, on stderr so the document a
+     * subsequent `--output=-` writes to stdout stays parseable. Advisory only: never auto-enables.
+     *
+     * @throws \InvalidArgumentException
+     */
+    private function emitPluginHints(PluginHintInspector $pluginHints): void
+    {
+        $enabledPlugins = array_values(array_filter(
+            (array) config('openapi.plugins', []),
+            static fn(mixed $plugin): bool => is_string($plugin),
+        ));
+
+        $hints = $pluginHints->hints($enabledPlugins);
+
+        if ($hints === []) {
+            return;
+        }
+
+        $components = new Factory($this->errorOutput());
+
+        foreach ($hints as $hint) {
+            $components->warn($hint);
+        }
+    }
+
+    /**
+     * Wraps the command's error stream in an {@see OutputStyle} so console-component output lands on
+     * stderr. Falls back to the regular output when no separate error stream is available.
+     */
+    private function errorOutput(): OutputStyle
+    {
+        $output = $this->output->getOutput();
+        $errorStream = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+
+        return new OutputStyle($this->input, $errorStream);
+    }
+
+    /**
      * @param list<SpecDefinition> $specs
      *
      * @throws ReflectionException
@@ -142,9 +188,6 @@ class GenerateCommand extends Command
     }
 
     /**
-     * Validates the generated document using swagger-php's Analysis pipeline. Reports any
-     * validation errors to the console and returns false on failure.
-     *
      * @throws \InvalidArgumentException
      * @throws InvalidArgumentException
      */
@@ -154,7 +197,42 @@ class GenerateCommand extends Command
         $analysis = new Analysis([], $context);
         $analysis->openapi = $openapi;
 
-        $valid = $analysis->validate();
+        /** @var list<string> $warnings */
+        $warnings = [];
+
+        // swagger-php reports validation problems through trigger_error(). Laravel promotes those
+        // to ErrorExceptions, so a mere warning would abort generation before anything is written.
+        // Collect them here instead and report them as what they are.
+        set_error_handler(
+            static function (int $severity, string $message) use (&$warnings): bool {
+                $warnings[] = $message;
+
+                return true;
+            },
+            E_USER_WARNING | E_USER_NOTICE | E_USER_DEPRECATED,
+        );
+
+        // swagger-php types `multipleOf` as an integer, but JSON Schema allows any positive number
+        // and a decimal column needs a fractional one. Correct its table for this pass, so a valid
+        // document is not rejected, and put it back for anything else that reads it.
+        $declaredMultipleOfType = OA\Schema::$_types['multipleOf'] ?? null;
+        OA\Schema::$_types['multipleOf'] = 'number';
+
+        try {
+            $valid = $analysis->validate();
+        } finally {
+            restore_error_handler();
+
+            if ($declaredMultipleOfType === null) {
+                unset(OA\Schema::$_types['multipleOf']);
+            } else {
+                OA\Schema::$_types['multipleOf'] = $declaredMultipleOfType;
+            }
+        }
+
+        foreach ($warnings as $warning) {
+            $this->components->warn($warning);
+        }
 
         if (!$valid) {
             $this->components->error('OpenAPI validation failed. The document may be incomplete.');
@@ -163,10 +241,6 @@ class GenerateCommand extends Command
         return $valid;
     }
 
-    /**
-     * Serializes the document to YAML or JSON depending on --format. --format is validated in
-     * handle() so only 'yaml' or 'json' can reach this point.
-     */
     private function serialise(OA\OpenApi $openapi): string
     {
         return $this->option('format') === 'json'

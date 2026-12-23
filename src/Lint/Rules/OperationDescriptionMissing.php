@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -14,30 +15,30 @@ use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
 use function sprintf;
 
 /**
- * Reports operations that have a summary but no description.
+ * Reports operations that have a summary but no accompanying description.
  *
- * When an operation provides a summary, consumers expect a more detailed description to accompany
- * it. Operations missing both summary and description are covered by the `summary.missing` rule
- * instead.
+ * Operations missing both summary and description are covered by `summary.missing` instead.
  */
 final class OperationDescriptionMissing implements Rule, OperationRuleVisitor
 {
+    public string $id = 'operation.description-missing';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'Operation has no description (beyond the summary).';
+
     /**
      * @return iterable<Finding>
      */
     #[Override]
     public function checkOperation(OperationNode $operation, LintContext $context): iterable
     {
-        // Operations missing both summary and description are covered by the summary.missing
-        // rule — only flag when a summary exists but no accompanying description does.
         if ($operation->summary === null) {
             return;
         }
 
         if ($operation->description === null) {
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Operation %s %s has no description',
                     $operation->method->forDisplay(),
@@ -48,21 +49,6 @@ final class OperationDescriptionMissing implements Rule, OperationRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'operation.description-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation has no description (beyond the summary).';
-    }
 }

@@ -4,13 +4,20 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Plugins\SwaggerPhp\Lint\Fix;
 
+use PhpParser\Comment\Doc;
 use Radiergummi\OpenApi\Lint\Finding;
+use Radiergummi\OpenApi\Lint\Fix\Ast\SetDocComment;
+use Radiergummi\OpenApi\Lint\Fix\Ast\TargetSelector;
 use Radiergummi\OpenApi\Lint\Fix\Fix;
 use Radiergummi\OpenApi\Lint\Fix\FixContext;
-use Radiergummi\OpenApi\Lint\Fix\RemoveLines;
 
+use function array_any;
 use function explode;
+use function implode;
 use function ltrim;
+use function preg_match;
+use function preg_quote;
+use function sprintf;
 use function str_contains;
 use function str_split;
 use function trim;
@@ -18,14 +25,12 @@ use function trim;
 use const PHP_EOL;
 
 /**
- * Removes an `@OA\Schema` block from a class's PHPDoc docblock.
+ * Removes `@OA\…` annotation blocks from a PHPDoc docblock.
  *
- * `@OA` annotations live in comments, outside reflection's attribute model, so this fixer works on
- * physical lines: it locates the class docblock, finds the contiguous span of the `@OA\…`
- * annotation (tracking parenthesis depth across lines, ignoring parens inside quoted strings so a
- * `description="see (note)"` doesn't unbalance it), and emits a {@see RemoveLines}. When the
- * annotation was the docblock's only meaningful content, the whole docblock is dropped; when prose
- * or other tags remain, only the annotation lines are removed.
+ * Works on physical lines, tracking parenthesis depth (ignoring parens inside quoted strings).
+ * When annotations are the only content the whole docblock is dropped; otherwise only the
+ * annotation lines go. The result is emitted as a {@see SetDocComment} that the applicator applies
+ * to the cloned tree and reprints with the format-preserving printer.
  *
  * @internal
  */
@@ -34,16 +39,15 @@ final readonly class DocblockAnnotationRemover
     /**
      * @return list<Fix>
      */
-    public function remove(Finding $finding, string $class, string $file, FixContext $context): array
-    {
-        $classNode = $context->classNode($file, $class);
-
-        if ($classNode === null) {
-            return [];
-        }
-
-        $doc = $classNode->getDocComment();
-
+    public function removeBlocks(
+        ?Doc $doc,
+        TargetSelector $target,
+        string $description,
+        Finding $finding,
+        string $file,
+        FixContext $context,
+        ?string $componentName = null,
+    ): array {
         if ($doc === null) {
             return [];
         }
@@ -52,41 +56,122 @@ final readonly class DocblockAnnotationRemover
         $docStart = $doc->getStartLine();
         $docEnd = $doc->getEndLine();
 
-        $block = $this->locateAnnotationBlock($lines, $docStart, $docEnd);
+        $blocks = $this->locateAnnotationBlocks($lines, $docStart, $docEnd);
 
-        if ($block === null) {
+        if ($componentName !== null) {
+            $blocks = $this->blocksDefiningComponent($lines, $blocks, $componentName);
+        }
+
+        if ($blocks === []) {
             return [];
         }
 
-        [$blockStart, $blockEnd] = $block;
+        // Whole docblock is annotation-only: drop the doc comment (and its physical lines) entirely.
+        if (!$this->docblockHasOtherContent($lines, $docStart, $docEnd, $blocks)) {
+            return [new Fix($file, $description, $finding->ruleId, new SetDocComment($target, null))];
+        }
 
-        $operation = $this->docblockHasOtherContent($lines, $docStart, $docEnd, $blockStart, $blockEnd)
-            ? new RemoveLines($blockStart, $blockEnd)
-            : new RemoveLines($docStart, $docEnd);
+        $newText = $this->docTextWithoutBlocks($doc, $docStart, $blocks);
 
-        return [
-            new Fix(
-                file: $file,
-                description: "Remove redundant @OA\\Schema docblock annotation on {$class}",
-                ruleId: $finding->ruleId,
-                operation: $operation,
-            ),
-        ];
+        return [new Fix($file, $description, $finding->ruleId, new SetDocComment($target, $newText))];
     }
 
     /**
-     * The 1-based `[startLine, endLine]` of the `@OA\…` annotation within the docblock, or null
-     * when none is present. The end is where the annotation's outermost parenthesis closes.
+     * The doc-comment text with the annotation-block lines removed. The blocks address physical file
+     * lines; translate each to its offset within the doc-comment text (line minus the doc's start
+     * line) and drop those lines.
      *
+     * @param list<array{int, int}> $blocks
+     */
+    private function docTextWithoutBlocks(Doc $doc, int $docStart, array $blocks): string
+    {
+        $docLines = explode("\n", $doc->getText());
+        $kept = [];
+
+        foreach ($docLines as $offset => $line) {
+            $fileLine = $docStart + $offset;
+
+            if (array_any($blocks, static fn(array $block): bool => $fileLine >= $block[0] && $fileLine <= $block[1])) {
+                continue;
+            }
+
+            $kept[] = $line;
+        }
+
+        return implode("\n", $kept);
+    }
+
+    /**
+     * Keeps only the block defining the named reusable component, identified by a
+     * `response="Name"` / `parameter="Name"` argument (either `=` or `:` assignment) within the
+     * block's lines. Narrows whole-docblock removal so a docblock stacking several component blocks
+     * keeps the load-bearing siblings.
+     *
+     * @param list<string>          $lines
+     * @param list<array{int, int}> $blocks
+     *
+     * @return list<array{int, int}>
+     */
+    private function blocksDefiningComponent(array $lines, array $blocks, string $componentName): array
+    {
+        // The trailing `\b` end-anchors the name so a shorter name never matches a longer one it
+        // prefixes (targeting "Ok" must not select `response="OkResponse"`), which would dangle the
+        // sibling's operation. It works for both the quoted (`"Name"`) and bare (`Name`) forms,
+        // since a closing quote or comma is a word boundary after the final name character.
+        $pattern = sprintf(
+            '~\b(?:response|parameter)\s*[=:]\s*["\']?%s\b~',
+            preg_quote($componentName, '~'),
+        );
+
+        $matching = [];
+
+        foreach ($blocks as $block) {
+            for ($line = $block[0]; $line <= $block[1]; $line++) {
+                if (preg_match($pattern, $lines[$line - 1] ?? '') === 1) {
+                    $matching[] = $block;
+
+                    break;
+                }
+            }
+        }
+
+        return $matching;
+    }
+
+    /**
+     * @param list<string> $lines
+     *
+     * @return list<array{int, int}>
+     */
+    private function locateAnnotationBlocks(array $lines, int $docStart, int $docEnd): array
+    {
+        $blocks = [];
+        $cursor = $docStart;
+
+        while ($cursor <= $docEnd) {
+            $block = $this->locateAnnotationBlock($lines, $cursor, $docEnd);
+
+            if ($block === null) {
+                break;
+            }
+
+            $blocks[] = $block;
+            $cursor = $block[1] + 1;
+        }
+
+        return $blocks;
+    }
+
+    /**
      * @param list<string> $lines
      *
      * @return null|array{int, int}
      */
-    private function locateAnnotationBlock(array $lines, int $docStart, int $docEnd): ?array
+    private function locateAnnotationBlock(array $lines, int $from, int $docEnd): ?array
     {
         $blockStart = null;
 
-        for ($line = $docStart; $line <= $docEnd; $line++) {
+        for ($line = $from; $line <= $docEnd; $line++) {
             if (str_contains($lines[$line - 1] ?? '', '@OA\\')) {
                 $blockStart = $line;
 
@@ -109,13 +194,12 @@ final readonly class DocblockAnnotationRemover
             }
         }
 
-        // A parenthesis-less annotation (e.g. bare `@OA\Schema`) spans only its own line.
+        // A parenthesis-less annotation (e.g., bare `@OA\Schema`) spans only its own line.
         return [$blockStart, $blockStart];
     }
 
     /**
-     * Net parenthesis depth change across a line, ignoring parens inside single/double-quoted
-     * strings. Flags via `$sawParen` once any opening parenthesis has been seen.
+     * Net parenthesis depth change for a line, ignoring parens inside quoted strings.
      */
     private function parenDelta(string $line, bool &$sawParen): int
     {
@@ -149,24 +233,16 @@ final readonly class DocblockAnnotationRemover
     }
 
     /**
-     * Whether the docblock holds meaningful content (prose or other tags) outside the annotation
-     * block — in which case only the block is removed, not the whole comment.
-     *
-     * @param list<string> $lines
+     * @param list<string>          $lines
+     * @param list<array{int, int}> $blocks
      */
-    private function docblockHasOtherContent(
-        array $lines,
-        int $docStart,
-        int $docEnd,
-        int $blockStart,
-        int $blockEnd,
-    ): bool {
+    private function docblockHasOtherContent(array $lines, int $docStart, int $docEnd, array $blocks): bool
+    {
         for ($line = $docStart; $line <= $docEnd; $line++) {
-            if ($line >= $blockStart && $line <= $blockEnd) {
+            if (array_any($blocks, static fn(array $block): bool => $line >= $block[0] && $line <= $block[1])) {
                 continue;
             }
 
-            // Strip the comment scaffolding (`/**`, ` * `, ` */`); anything left is real content.
             if (trim(ltrim(trim($lines[$line - 1] ?? ''), '/*')) !== '') {
                 return true;
             }

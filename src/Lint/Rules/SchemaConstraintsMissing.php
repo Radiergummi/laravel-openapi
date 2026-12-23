@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -14,6 +15,7 @@ use Radiergummi\OpenApi\Lint\Tree\ComponentSchemaNode;
 use Radiergummi\OpenApi\Lint\Tree\FieldNode;
 use Radiergummi\OpenApi\Lint\Visitors\ComponentSchemaRule as ComponentSchemaRuleVisitor;
 use Radiergummi\OpenApi\Lint\Visitors\FieldRule as FieldRuleVisitor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function array_find;
 use function is_array;
@@ -22,21 +24,16 @@ use function Radiergummi\OpenApi\is_defined;
 use function sprintf;
 
 /**
- * Reports schemas that declare a broad type but omit the constraint that bounds it: strings
- * without `maxLength`, arrays without `maxItems`, and integers/numbers without `minimum` or
- * `maximum`.
+ * Disabled by default (noisy); opt in via config.
  *
- * This rule is intentionally noisy — it fires on every unconstrained field — and is therefore
- * shipped DISABLED by default (see config/openapi.php `lint.disabled_rules`). Teams that want to
- * enforce constraint coverage can opt in explicitly.
- *
- * Exemptions:
- *   - Strings with a `format` (already constrained by the format semantics).
- *   - Strings with an `enum` (values are fully enumerated).
- *   - Fields whose `raw` is null (no OA annotation available to inspect).
+ * Exempt: strings with `format` or `enum`, fields with no OA annotation.
  */
 final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, ComponentSchemaRuleVisitor
 {
+    public string $id = 'schema.constraints-missing';
+    public Severity $severity = Severity::Improvable;
+    public string $description = 'A string has no maxLength, an array no maxItems, or a number no bounds.';
+
     /**
      * @return iterable<Finding>
      */
@@ -58,8 +55,6 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
     }
 
     /**
-     * Shared logic used by both checkField and checkComponentSchema.
-     *
      * @param null|array<mixed> $enum
      *
      * @return iterable<Finding>
@@ -75,7 +70,6 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
         $loc = $location ?? new FindingLocation();
 
         if ($type === 'string') {
-            // Strings with a format or enum are already sufficiently constrained.
             if ($format !== null) {
                 return;
             }
@@ -89,8 +83,8 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf('String schema "%s" has no maxLength constraint', $name),
                 location: $loc,
                 fixHint: 'Add a "maxLength" to cap the string length, or add a "format" or "enum" if the values are bounded by other means.',
@@ -105,8 +99,8 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf('Array schema "%s" has no maxItems constraint', $name),
                 location: $loc,
                 fixHint: 'Add a "maxItems" to prevent unbounded arrays from being accepted or returned.',
@@ -124,8 +118,8 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf('Numeric schema "%s" has no minimum or maximum constraint', $name),
                 location: $loc,
                 fixHint: 'Add a "minimum" and/or "maximum" to bound the numeric range.',
@@ -133,17 +127,7 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'schema.constraints-missing';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 4;
-    }
 
     /**
      * @return iterable<Finding>
@@ -180,14 +164,9 @@ final class SchemaConstraintsMissing implements Rule, FieldRuleVisitor, Componen
             enum: $enum,
             raw: $schema,
             location: new FindingLocation(
-                jsonPointer: '#/components/schemas/' . $componentSchema->name,
+                jsonPointer: ComponentReference::pointer($componentSchema->name),
             ),
         );
     }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A string has no maxLength, an array no maxItems, or a number no bounds.';
-    }
 }

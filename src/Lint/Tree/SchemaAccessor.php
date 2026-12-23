@@ -6,12 +6,15 @@ namespace Radiergummi\OpenApi\Lint\Tree;
 
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
+use Radiergummi\OpenApi\Enums\ComponentType;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
+use function array_filter;
 use function array_values;
+use function count;
 use function in_array;
 use function is_array;
 use function is_string;
-use function preg_match;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
 
@@ -22,49 +25,20 @@ use function Radiergummi\OpenApi\is_undefined;
  */
 final class SchemaAccessor
 {
-    /**
-     * @param null|array<string, mixed>|OA\Schema|string $schema
-     */
-    public static function extractRef(OA\Schema|array|string|null $schema): ?string
-    {
-        if ($schema === null || is_undefined($schema)) {
-            return null;
-        }
-
-        $ref = $schema->ref ?? Generator::UNDEFINED;
-
-        if (
-            is_undefined($ref)
-            || $ref === null // @phpstan-ignore identical.alwaysFalse (defensive; swagger-php may emit null at runtime)
-            || !is_string($ref)
-        ) {
-            return null;
-        }
-
-        if (preg_match('~^#/components/schemas/(.+)$~', $ref, $matches)) {
-            return $matches[1];
-        }
-
-        return null;
-    }
-
-    /**
-     * Extract the component name from a Response Reference Object
-     * (`$ref: '#/components/responses/{name}'`), or null when the response is not a ref.
-     */
+    /** Returns the component name from a `$ref: '#/components/responses/{name}'`, or null. */
     public static function extractResponseRef(OA\Response $response): ?string
     {
         $ref = $response->ref;
 
-        if (is_undefined($ref) || !is_string($ref)) {
+        if (!is_string($ref) || is_undefined($ref)) {
             return null;
         }
 
-        if (preg_match('~^#/components/responses/(.+)$~', $ref, $matches)) {
-            return $matches[1];
-        }
+        $parsed = ComponentReference::parse($ref);
 
-        return null;
+        return $parsed !== null && $parsed['type'] === ComponentType::Responses->value
+            ? $parsed['name']
+            : null;
     }
 
     public static function extractSchemaType(mixed $schema): ?string
@@ -79,21 +53,16 @@ final class SchemaAccessor
 
         $type = $schema->type;
 
-        if (is_undefined($type) || $type === null) {
+        if ($type === null || is_undefined($type)) {
             return null;
         }
 
-        // OAS 3.1 allows `type` to be an array (e.g. ["string", "null"]).
-        // Collapse it to the first concrete (non-"null") type so downstream
-        // rules can still reason about the field.
+        // OAS 3.1: `type` may be an array; return the first non-"null" entry.
         if (is_array($type)) {
-            foreach ($type as $candidate) {
-                if (is_string($candidate) && $candidate !== 'null') {
-                    return $candidate;
-                }
-            }
-
-            return null;
+            return array_find(
+                $type,
+                static fn(string $candidate): bool => $candidate !== 'null',
+            );
         }
 
         return is_string($type) ? $type : null;
@@ -112,10 +81,7 @@ final class SchemaAccessor
         // @phpstan-ignore nullCoalesce.property (defensive; pattern may be unset at runtime)
         $pattern = $schema->pattern ?? Generator::UNDEFINED;
 
-        if (
-            is_undefined($pattern)
-            || $pattern === null // @phpstan-ignore identical.alwaysFalse (defensive; pattern may be null at runtime)
-        ) {
+        if (is_undefined($pattern)) {
             return null;
         }
 
@@ -137,24 +103,162 @@ final class SchemaAccessor
 
         $enum = $schema->enum;
 
-        if (is_undefined($enum) || !is_array($enum)) {
+        if (!is_array($enum) || is_undefined($enum)) {
             return null;
         }
 
         return array_values($enum);
     }
 
-    public static function isNullable(OA\Schema $schema): bool
+    /**
+     * Separates the OAS 3.1 nullable encoding (one concrete branch + pure null branches) from a
+     * genuine multi-alternative union. `branch` is the single non-null branch, null otherwise.
+     *
+     * @return array{branch: null|OA\Schema, uninspectedComposite: bool}
+     */
+    public static function classifyComposition(OA\Schema $schema): array
     {
-        // OAS 3.0 style
-        if (
-            is_defined($schema->nullable)
-            && $schema->nullable === true
-        ) {
+        $branches = self::compositionBranches($schema);
+
+        if ($branches === []) {
+            return ['branch' => null, 'uninspectedComposite' => false];
+        }
+
+        $nonNullBranches = array_values(
+            array_filter(
+                $branches,
+                static fn(OA\Schema $branch): bool => !self::isPureNullSchema($branch),
+            ),
+        );
+
+        if (count($nonNullBranches) === 1) {
+            return ['branch' => $nonNullBranches[0], 'uninspectedComposite' => false];
+        }
+
+        return [
+            'branch' => null,
+            'uninspectedComposite' => count($nonNullBranches) >= 2,
+        ];
+    }
+
+    /**
+     * Returns `oneOf` or `anyOf` branches as concrete schema objects. `oneOf` wins when both exist.
+     *
+     * @return list<OA\Schema>
+     */
+    private static function compositionBranches(OA\Schema $schema): array
+    {
+        foreach (['oneOf', 'anyOf'] as $keyword) {
+            $value = $schema->{$keyword};
+
+            if (!is_array($value) || is_undefined($value)) {
+                continue;
+            }
+
+            $branches = [];
+
+            foreach ($value as $branch) {
+                if ($branch instanceof OA\Schema && is_defined($branch)) {
+                    $branches[] = $branch;
+                }
+            }
+
+            if ($branches !== []) {
+                return $branches;
+            }
+        }
+
+        return [];
+    }
+
+    /** Returns true for `{type: 'null'}` branches (the OAS 3.1 nullable null member). */
+    private static function isPureNullSchema(OA\Schema $schema): bool
+    {
+        if (self::extractRef($schema) !== null) {
+            return false;
+        }
+
+        $type = $schema->type;
+
+        if ($type === 'null') {
             return true;
         }
 
-        // OAS 3.1 style (type as array including "null")
+        return is_array($type) && !is_undefined($type) && $type === ['null'];
+    }
+
+    /**
+     * @param null|array<string, mixed>|OA\Schema|string $schema
+     */
+    public static function extractRef(OA\Schema|array|string|null $schema): ?string
+    {
+        if ($schema === null || is_undefined($schema)) {
+            return null;
+        }
+
+        $ref = $schema->ref ?? Generator::UNDEFINED;
+
+        if (!is_string($ref) || is_undefined($ref)) {
+            return null;
+        }
+
+        return ComponentReference::name($ref);
+    }
+
+    /**
+     * Returns the component a body schema points at, looking through the OAS 3.1 nullable wrapper.
+     *
+     * A nullable reference is encoded as `oneOf: [{$ref}, {type: 'null'}]`, which moves the `$ref`
+     * off the outer schema; without this a nullable body would read as carrying no schema at all.
+     */
+    public static function extractBodyRef(mixed $schema): ?string
+    {
+        if (!$schema instanceof OA\Schema) {
+            return null;
+        }
+
+        return self::extractRef($schema)
+            ?? self::extractRef(self::classifyComposition($schema)['branch']);
+    }
+
+    /** Returns the first inline media-type schema; skips `$ref` schemas (inspected at their definition). */
+    public static function bodySchema(OA\Response|OA\RequestBody $body): ?OA\Schema
+    {
+        $content = $body->content;
+
+        if (!is_array($content) || is_undefined($content)) {
+            return null;
+        }
+
+        foreach ($content as $mediaType) {
+            if (!$mediaType instanceof OA\MediaType || is_undefined($mediaType)) {
+                continue;
+            }
+
+            $schema = $mediaType->schema;
+
+            if (
+                !$schema instanceof OA\Schema
+                || is_undefined($schema)
+                || self::extractRef($schema) !== null
+            ) {
+                continue;
+            }
+
+            return $schema;
+        }
+
+        return null;
+    }
+
+    public static function isNullable(OA\Schema $schema): bool
+    {
+        // OAS 3.0: nullable flag
+        if ($schema->nullable === true && is_defined($schema->nullable)) {
+            return true;
+        }
+
+        // OAS 3.1: type array containing "null"
         $type = $schema->type;
 
         return is_array($type) && in_array('null', $type, true);
@@ -162,7 +266,7 @@ final class SchemaAccessor
 
     public static function undefinedToNull(mixed $value): ?string
     {
-        if (is_undefined($value) || $value === null) {
+        if ($value === null || is_undefined($value)) {
             return null;
         }
 

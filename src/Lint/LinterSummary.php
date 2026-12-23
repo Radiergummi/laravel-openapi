@@ -18,9 +18,6 @@ use function ksort;
  */
 final readonly class LinterSummary implements Arrayable, JsonSerializable
 {
-    /**
-     * Total number of findings.
-     */
     public int $total;
 
     /**
@@ -30,11 +27,7 @@ final readonly class LinterSummary implements Arrayable, JsonSerializable
      */
     public array $findingCountsPerLevel;
 
-    /**
-     * List of affected routes, indexed by route name.
-     *
-     * @var list<string>
-     */
+    /** @var list<string> */
     public array $affectedRoutes;
 
     public int $affectedRoutesCount;
@@ -51,7 +44,7 @@ final readonly class LinterSummary implements Arrayable, JsonSerializable
         $counts = array_fill(0, $level + 1, 0);
 
         foreach ($findings as $finding) {
-            $counts[$finding->level] = ($counts[$finding->level] ?? 0) + 1;
+            $counts[$finding->severity->value] = ($counts[$finding->severity->value] ?? 0) + 1;
         }
 
         ksort($counts);

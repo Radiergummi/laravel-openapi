@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -15,13 +16,14 @@ use Radiergummi\OpenApi\Lint\Visitors\ParameterRule as ParameterRuleVisitor;
 use function sprintf;
 
 /**
- * Reports path parameters that are not marked as required.
- *
- * The OpenAPI specification mandates that parameters with `in: "path"` MUST have `required: true`.
- * This rule enforces that constraint.
+ * Reports path parameters missing `required: true` (mandated by OAS for `in: "path"`).
  */
 final class ParameterPathMustBeRequired implements Rule, ParameterRuleVisitor
 {
+    public string $id = 'parameter.path-must-be-required';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Path parameter is not marked required: true.';
+
     /**
      * @return iterable<Finding>
      */
@@ -35,8 +37,8 @@ final class ParameterPathMustBeRequired implements Rule, ParameterRuleVisitor
         $operation = $parameter->parent();
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Path parameter "%s" on %s %s must be required',
                 $parameter->name,
@@ -47,21 +49,6 @@ final class ParameterPathMustBeRequired implements Rule, ParameterRuleVisitor
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.path-must-be-required';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Path parameter is not marked required: true.';
-    }
 }

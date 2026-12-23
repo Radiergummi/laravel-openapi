@@ -13,8 +13,8 @@ use Illuminate\Contracts\Events\Dispatcher;
 use InvalidArgumentException;
 use Laravel\Passport\Passport;
 use OpenApi\Annotations as OA;
+use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Console\LintCommand;
-use Radiergummi\OpenApi\Contracts\Generator\SpecStage;
 use Radiergummi\OpenApi\Contracts\Lint\NeedsInferenceDocument;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
 use Radiergummi\OpenApi\Lint\Rules\MetaSuppressionStale;
@@ -24,7 +24,9 @@ use Radiergummi\OpenApi\Lint\Tree\SpecTreeWalker;
 use Radiergummi\OpenApi\Lint\Visitors\RouteRule;
 use Radiergummi\OpenApi\Registry\OpenApiRegistry;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
+use Radiergummi\OpenApi\Support\Generator\InferenceRetention;
 use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
@@ -53,44 +55,25 @@ use function is_array;
 use function is_string;
 use function ltrim;
 use function max;
-use function preg_match;
 use function property_exists;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
 use function str_contains;
 
 /**
- * Orchestrates one lint run against the application's routes.
- *
- * Extracted from {@see LintCommand} so the lint pipeline is unit-testable independent of the
- * artisan command and reusable from other entry points (programmatic consumers, custom CLI
- * wrappers, HTTP endpoints). The command becomes a thin adapter: it parses options into
- * {@see LintOptions}, calls {@see run()}, and renders the resulting {@see LintResult} via a
- * {@see Formatters\Formatter}.
- *
- * The runner binds an {@see ArrayFindingsCollector} as the active {@see FindingsCollector}
- * before resolving the generator so extractor-emitted findings are captured rather than logged.
- * The previous binding is restored after the run completes.
- *
- * The run has two phases:
- *  1. Pre-build: {@see Visitors\PreBuildRule} instances inspect config + descriptors once.
- *  2. Per-spec: for each target spec, the generator builds the document and the tree walker
- *     dispatches visitor rules; findings are tagged with the spec name via
- *     {@see Finding::withSpec()}.
+ * Extracted from {@see LintCommand} so the pipeline is testable. Two phases: pre-build
+ * ({@see Visitors\PreBuildRule}) and per-spec (generate + tree-walk, findings tagged via
+ * {@see Finding::withSpec()}).
  */
 #[Scoped]
 final readonly class LintRunner
 {
     /**
-     * @param null|list<string> $enabledRules          `openapi.lint.enabled_rules` — null when unset
-     *                                                 (distinct from `[]`, which means "all disabled").
+     * @param null|list<string> $enabledRules          `openapi.lint.enabled_rules`; null = unset (distinct from `[]` = all disabled).
      * @param list<string>      $disabledRules         `openapi.lint.disabled_rules`.
-     * @param int|string        $configuredLevel       `openapi.lint.level` — numeric or the literal
-     *                                                 string `"max"`.
-     * @param ?float            $configuredMinCoverage `openapi.lint.min_coverage` — gate floor, null
-     *                                                 when unset.
-     * @param ?int              $configuredMaxFindings `openapi.lint.max_findings` — gate budget, null
-     *                                                 when unset.
+     * @param int|string        $configuredLevel       `openapi.lint.level`; numeric or `"max"`.
+     * @param ?float            $configuredMinCoverage `openapi.lint.min_coverage`; null when unset.
+     * @param ?int              $configuredMaxFindings `openapi.lint.max_findings`; null when unset.
      */
     public function __construct(
         private Container $container,
@@ -103,6 +86,7 @@ final readonly class LintRunner
         private OpenApiGenerationOrchestrator $orchestrator,
         private InclusionEvaluator $evaluator,
         private Dispatcher $events,
+        private LoggerInterface $logger,
         #[Config('openapi.lint.enabled_rules')]
         private ?array $enabledRules = null,
         #[Config('openapi.lint.disabled_rules', [])]
@@ -132,7 +116,7 @@ final readonly class LintRunner
     public function run(LintOptions $options): LintResult
     {
         $inner = new ArrayFindingsCollector();
-        $emit = new EventDispatchingFindingsCollector($inner, $this->events);
+        $emit = new EventDispatchingFindingsCollector($inner, $this->events, $this->logger);
         $this->container->instance(FindingsCollector::class, $emit);
 
         try {
@@ -163,46 +147,43 @@ final readonly class LintRunner
     ): LintResult {
         // region Descriptor collection + path/diff filtering
 
-        $descriptors = [];
+        $globalFiltered = $this->collectGlobalFiltered();
 
-        // The introspector yields every Laravel route; vendor routes (Telescope, Nova, Passport,
-        // Ignition) and any user-configured filter rejects are discarded here so the pre-build
-        // rules and tree walk only see routes that could plausibly belong to a spec. Per-spec
-        // InclusionEvaluator::decide() still runs inside the generator and re-filters per
-        // (route × spec), so this is the single-pass equivalent.
-        foreach ($this->introspector->discover() as $descriptor) {
-            if (!$this->evaluator->passesGlobalFilters($descriptor)) {
-                continue;
-            }
-
-            $descriptors[] = $descriptor;
-        }
-
+        // Tree-walk scope mirrors the generated document, which never emits an operation for a
+        // missing-method route. The per-route lint pass needs those routes, so it runs over a
+        // superset that keeps them; re-admitting them to the tree walk would draw spurious findings.
         $descriptors = $this->routeFilter->filter(
-            descriptors: $descriptors,
+            descriptors: $globalFiltered,
+            uriGlob: $options->uriGlob,
+            files: $options->files,
+            diff: $options->diff,
+        );
+        $routeRuleDescriptors = $this->routeFilter->filterForRouteRules(
+            descriptors: $globalFiltered,
             uriGlob: $options->uriGlob,
             files: $options->files,
             diff: $options->diff,
         );
 
-        // When --path or --diff narrows the route set, build the allowed-URI set up front so
-        // post-processing can drop findings emitted by generation stages (e.g. RequestBodyExtractor,
-        // ValidationRulesToSchema) that target routes outside the filter. The tree-walk path
-        // restricts $document->paths before walking, but stage-emitted findings bypass that gate.
+        // Stage-emitted findings bypass the tree-walk path restriction, so they need a URI gate.
         $allowedRouteUris = null;
 
-        // Schema-derived generation-time findings (rule.unknown, rule.invalid-enum-value,
-        // request-body.schema-degraded) carry no routeUri — the schema is built once and shared
-        // across routes — so they cannot be scoped by URI. Instead they are scoped by reachability:
-        // $allowedSchemaClasses holds the component classes referenced by in-scope routes, and
-        // $allComponentClasses holds every component class seen (the confidence gate that stops us
-        // dropping a finding whose source class we cannot place as a component). Both are populated
-        // per spec inside the loop below, and only consulted when a route filter is active.
+        // Schema findings carry no routeUri; scope them by reachability instead.
+        // $allComponentClasses is the confidence gate: unknown = route-agnostic = keep.
         $allowedSchemaClasses = [];
         $allComponentClasses = [];
 
-        if ($options->isScoped()) {
-            $allowedRouteUris = self::descriptorUriSet($descriptors);
+        // Tree-walk path scope: the dead-routes-dropped set, so tree-walk rules never see an
+        // operation the generator emitted for a missing-method route. Null when unscoped.
+        $treeWalkUris = null;
+
+        if ($options->isScoped) {
+            $treeWalkUris = self::descriptorUriSet($descriptors);
+
+            // The route-rule set is a superset that keeps missing-method routes. Gating findings by
+            // its URIs lets per-route findings on those routes survive; their operations are still
+            // excluded from the tree walk via $treeWalkUris, so no tree-walk finding leaks through.
+            $allowedRouteUris = self::descriptorUriSet($routeRuleDescriptors);
         }
 
         // endregion
@@ -213,7 +194,7 @@ final readonly class LintRunner
         $skip = $this->resolveSkip($options->skip);
         $level = $this->resolveLevel($options);
 
-        // When --only targets specific rules, surface them regardless of the severity preset.
+        // --only: surface targeted rules at any severity.
         if ($only !== []) {
             $level = max($level, $this->registry->maxLevel());
         }
@@ -221,20 +202,20 @@ final readonly class LintRunner
         $rules = $this->registry->forLevel($level, only: $only, skip: $skip);
 
         if (!$options->validateSpec) {
-            $rules = array_values(array_filter(
-                $rules,
-                static fn(Rule $rule): bool => $rule->id() !== RuleRegistry::EXEMPT_RULE_ID,
-            ));
+            $rules = array_values(
+                array_filter(
+                    $rules,
+                    static fn(Rule $rule): bool => $rule->id !== RuleRegistry::EXEMPT_RULE_ID,
+                ),
+            );
         }
 
-        // Stages to exclude when building the inference-only control document for this run, unioned
-        // across every active rule that compares against inference (the migration family). Empty
-        // when no such rule is active, so the control generation stays unbuilt and unpaid.
-        $inferenceExcludedStages = $this->inferenceExcludedStages($rules);
+        // When no active rule needs the inferred view, generation leaves retention off and pays nothing.
+        $retainInferredView = $this->rulesNeedInference($rules);
 
         // endregion
 
-        // region Pre-build phase — runs once, findings carry spec: null
+        // region Pre-build phase: runs once, findings carry spec: null
 
         foreach ($this->registry->preBuildRules() as $preBuildRule) {
             $preBuildRule->checkConfiguration($this->specRegistry, $descriptors, $emit);
@@ -251,39 +232,37 @@ final readonly class LintRunner
         $descriptorDirectives = $this->suppressionCollector->collect($descriptors);
         $suppressionsAll = $descriptorDirectives;
 
-        // Operation key => tag list, accumulated across every target spec. Feeds the coverage
-        // calculator. Built from the same in-scope tree the walk uses, so it honours --path/--diff.
+        // Accumulated across every target spec; feeds the coverage calculator.
+        // Built from the same in-scope tree the walk uses, so it honours --path/--diff.
         /** @var array<string, list<string>> $operationTags */
         $operationTags = [];
 
+        // Source locations for line-keyed coverage reports (Cobertura/LCOV). Null file/line for closure routes.
+        /** @var array<string, array{file: ?string, line: ?int}> $operationLocations */
+        $operationLocations = [];
+
         foreach ($targets as $spec) {
-            // Bind a spec-local collector BEFORE generateOne so stage-emitted findings
-            // (e.g. ValidationRulesToSchema, ErrorResponseInferenceStage) land alongside the
-            // tree-walk findings. The orchestrator's forgetScopedInstances() preserves the
-            // current FindingsCollector binding, so this instance survives generation.
-            // Spec-local stays un-decorated; the drain below goes through $emit so each
-            // finding fires LintFindingEmitted exactly once, with the spec tag attached.
+            // Spec-local collector survives forgetScopedInstances(); drained via $emit below.
             $specLocal = new ArrayFindingsCollector();
             $this->container->forgetInstance(FindingsCollector::class);
             $this->container->instance(FindingsCollector::class, $specLocal);
 
-            $document = $this->orchestrator->generateOne($spec->name);
+            $document = $this->orchestrator->generateOne($spec->name, retainInferredView: $retainInferredView);
 
-            // generateOne() calls forgetScopedInstances() internally, which replaces the
-            // ComponentSchemaRegistry scoped instance. Re-resolve so componentClassMap() reflects
-            // the schemas registered during generation, not the stale pre-generation instance.
+            // Re-resolve so the class map reflects schemas registered during this run.
             $liveRegistry = $this->container->make(ComponentSchemaRegistry::class);
             $classMap = $liveRegistry->componentClassMap();
 
-            // Accumulate the schema-class scoping sets for this spec's document. Reachability
-            // selects in-scope path items by URI (shared inScopePathItems helper), so it is
-            // independent of whether the tree walk has already restricted $document->paths.
             if ($allowedRouteUris !== null) {
                 foreach ($classMap as $componentClass) {
                     $allComponentClasses[$componentClass] = true;
                 }
 
-                foreach (array_keys($this->reachableComponentClasses($document, $allowedRouteUris, $classMap)) as $class) {
+                foreach (
+                    array_keys(
+                        $this->reachableComponentClasses($document, $allowedRouteUris, $classMap),
+                    ) as $class
+                ) {
                     $allowedSchemaClasses[$class] = true;
                 }
             }
@@ -292,16 +271,21 @@ final readonly class LintRunner
             $specSuppressions = [...$descriptorDirectives, ...$componentDirectives];
             $suppressionsAll = [...$suppressionsAll, ...$componentDirectives];
 
-            // Build the inference-only view for the migration family, at this safe boundary (after
-            // the lint document and its class map are captured as locals, before the walk). The
-            // orchestrator owns the scoped-state reset; no rule re-enters the pipeline.
-            $inferenceSchemas = $inferenceExcludedStages !== []
-                ? $this->orchestrator->inferenceOnly($spec->name, $inferenceExcludedStages)->schemasByClass
-                : [];
+            // Assemble the inferred view from the single generation's retained side channel; empty
+            // when no rule needs it (retention stayed off).
+            $inference = $retainInferredView
+                ? InferenceView::fromRetention(
+                    $document,
+                    $liveRegistry,
+                    $this->container->make(InferenceRetention::class),
+                )
+                : new InferenceView();
 
             $operations = $this->walkSpec(
                 $document,
                 $descriptors,
+                $routeRuleDescriptors,
+                $treeWalkUris,
                 $rules,
                 $specSuppressions,
                 $specLocal,
@@ -309,29 +293,12 @@ final readonly class LintRunner
                 $only,
                 $skip,
                 componentClassMap: $classMap,
-                inferenceSchemasByClass: $inferenceSchemas,
+                inference: $inference,
             );
 
-            foreach ($operations as $operation) {
-                // Scope the coverage denominator the same way findings are scoped: when a route
-                // filter is active, an out-of-scope operation must not count. walkSpec already
-                // restricts $document->paths when $descriptors is non-empty, but an empty match
-                // (e.g. a glob that hits nothing) leaves every operation in $api->operations, so
-                // gate the URI explicitly here.
-                if ($allowedRouteUris !== null && !isset($allowedRouteUris[ltrim($operation->pathUri, '/')])) {
-                    continue;
-                }
-
-                $key = CoverageCalculator::operationKey(
-                    $spec->name,
-                    $operation->method,
-                    $operation->pathUri,
-                );
-
-                if ($key !== null) {
-                    $operationTags[$key] = $operation->tags;
-                }
-            }
+            [$specTags, $specLocations] = $this->collectOperationCoverage($operations, $allowedRouteUris, $spec->name);
+            $operationTags = [...$operationTags, ...$specTags];
+            $operationLocations = [...$operationLocations, ...$specLocations];
 
             foreach ($specLocal->all() as $finding) {
                 $emit->emit($finding->withSpec($spec->name));
@@ -342,59 +309,16 @@ final readonly class LintRunner
 
         // region Post-processing: overrides, --only/--skip, suppressions, level filter
 
-        $findings = $this->registry->applyOverrides($inner->all());
-
-        if ($allowedRouteUris !== null) {
-            $findings = array_filter(
-                $findings,
-                static function (Finding $finding) use ($allowedRouteUris, $allowedSchemaClasses, $allComponentClasses): bool {
-                    $uri = $finding->location->routeUri;
-
-                    if ($uri !== null) {
-                        return isset($allowedRouteUris[ltrim($uri, '/')]);
-                    }
-
-                    // No routeUri: this is either a schema-derived generation finding (scope it by
-                    // the schema's reachability from in-scope routes) or a genuinely route-agnostic
-                    // finding (pre-build, spec-level — always kept). A source class we don't
-                    // recognise as a component is treated as route-agnostic and kept, so an
-                    // in-scope finding is never hidden because we couldn't place its schema.
-                    $sourceClass = $finding->context[Finding::CONTEXT_SOURCE_CLASS] ?? null;
-
-                    if (is_string($sourceClass) && isset($allComponentClasses[$sourceClass])) {
-                        return isset($allowedSchemaClasses[$sourceClass]);
-                    }
-
-                    return true;
-                },
-            );
-        }
-
-        if ($only !== []) {
-            $findings = array_filter(
-                $findings,
-                static fn(Finding $finding): bool => in_array($finding->ruleId, $only, true),
-            );
-        }
-
-        if ($skip !== []) {
-            $findings = array_filter(
-                $findings,
-                static fn(Finding $finding): bool
-                    => $finding->ruleId === RuleRegistry::EXEMPT_RULE_ID
-                    || !in_array($finding->ruleId, $skip, true),
-            );
-        }
-
-        if ($options->applySuppressions) {
-            $findings = $this->applySuppressions(array_values($findings), $suppressionsAll);
-        }
-
-        $findings = array_values(
-            array_filter(
-                $findings,
-                static fn(Finding $finding): bool => $finding->level <= $level,
-            ),
+        $findings = $this->filterFindings(
+            $inner->all(),
+            $options,
+            $level,
+            $only,
+            $skip,
+            $suppressionsAll,
+            $allowedRouteUris,
+            $allowedSchemaClasses,
+            $allComponentClasses,
         );
 
         // endregion
@@ -404,6 +328,7 @@ final readonly class LintRunner
             $findings,
             $level,
             $this->generatorVersion(),
+            $operationLocations,
         );
 
         return new LintResult(
@@ -415,12 +340,49 @@ final readonly class LintRunner
     }
 
     /**
-     * Resolve the effective --only list, merging CLI input with config('openapi.lint.enabled_rules').
+     * Discovers routes and drops global-filter rejects, before --path/--files/--diff narrowing.
      *
-     * - If config is a non-null array AND CLI is non-empty: intersection.
-     * - If only config is set: use config list.
-     * - If only CLI is set: use CLI list.
-     * - Neither set: empty (no restriction).
+     * @return list<ActionDescriptor>
+     *
+     * @throws ReflectionException
+     * @throws UnexpectedValueException
+     */
+    private function collectGlobalFiltered(): array
+    {
+        $descriptors = [];
+
+        foreach ($this->introspector->discover() as $descriptor) {
+            if (!$this->evaluator->passesGlobalFilters($descriptor)) {
+                continue;
+            }
+
+            $descriptors[] = $descriptor;
+        }
+
+        return $descriptors;
+    }
+
+    /**
+     * URI set (leading slash trimmed) shared by the finding filter, tree-walk, and schema reachability.
+     *
+     * @param list<ActionDescriptor> $descriptors
+     *
+     * @return array<string, true>
+     */
+    private static function descriptorUriSet(array $descriptors): array
+    {
+        $uris = [];
+
+        foreach ($descriptors as $descriptor) {
+            $uris[ltrim($descriptor->route->uri(), '/')] = true;
+        }
+
+        return $uris;
+    }
+
+    /**
+     * Resolves the effective --only list, merging CLI with `openapi.lint.enabled_rules`.
+     * Both set: intersection. Only one set: use it. Neither: empty (no restriction).
      *
      * @param list<string> $cli
      *
@@ -447,34 +409,8 @@ final readonly class LintRunner
     }
 
     /**
-     * Resolve the effective --skip list, merging CLI input with config('openapi.lint.disabled_rules').
-     *
-     * spec.invalid is unconditionally removed — it cannot be disabled.
-     *
-     * @param list<string> $cli
-     *
-     * @return list<string>
-     */
-    private function resolveSkip(array $cli): array
-    {
-        $merged = array_values(array_unique(array_merge(
-            $this->expandRulePatterns($cli),
-            $this->expandRulePatterns($this->disabledRules),
-        )));
-
-        return array_values(
-            array_filter(
-                $merged,
-                static fn(string $id): bool => $id !== RuleRegistry::EXEMPT_RULE_ID,
-            ),
-        );
-    }
-
-    /**
-     * Expand `*`-globbed rule-ID patterns against the registered rule IDs, so a family pattern like
-     * `migration.*` selects every rule in that family. Non-glob entries pass through verbatim
-     * (an unknown exact ID still matches nothing, as before); a glob that matches no registered
-     * rule is kept literally, so it too matches nothing rather than collapsing to "no filter".
+     * Expands `*`-glob patterns against registered rule IDs (e.g. `migration.*`). Non-glob entries
+     * pass through verbatim. A glob matching nothing is kept literally so it still constrains.
      *
      * @param list<string> $patterns
      *
@@ -496,10 +432,12 @@ final readonly class LintRunner
                 continue;
             }
 
-            $matches = array_values(array_filter(
-                $known,
-                static fn(string $id): bool => fnmatch($pattern, $id),
-            ));
+            $matches = array_values(
+                array_filter(
+                    $known,
+                    static fn(string $id): bool => fnmatch($pattern, $id),
+                ),
+            );
 
             // Keep the literal pattern when nothing matches so it still constrains to "no rules".
             $expanded = [...$expanded, ...($matches !== [] ? $matches : [$pattern])];
@@ -509,25 +447,30 @@ final readonly class LintRunner
     }
 
     /**
-     * The union of stages to exclude when building the inference-only control document, gathered
-     * from every active rule that declares it compares against inference. Empty when no such rule is
-     * active — the signal for the per-spec loop to skip the control generation entirely.
+     * Resolves the effective --skip list, merging CLI with `openapi.lint.disabled_rules`.
+     * `spec.invalid` is unconditionally excluded; it cannot be disabled.
      *
-     * @param list<Rule> $rules
+     * @param list<string> $cli
      *
-     * @return list<class-string<SpecStage>>
+     * @return list<string>
      */
-    private function inferenceExcludedStages(array $rules): array
+    private function resolveSkip(array $cli): array
     {
-        $stages = [];
+        $merged = array_values(
+            array_unique(
+                array_merge(
+                    $this->expandRulePatterns($cli),
+                    $this->expandRulePatterns($this->disabledRules),
+                ),
+            ),
+        );
 
-        foreach ($rules as $rule) {
-            if ($rule instanceof NeedsInferenceDocument) {
-                $stages = [...$stages, ...$rule->excludedStages()];
-            }
-        }
-
-        return array_values(array_unique($stages));
+        return array_values(
+            array_filter(
+                $merged,
+                static fn(string $id): bool => $id !== RuleRegistry::EXEMPT_RULE_ID,
+            ),
+        );
     }
 
     private function resolveLevel(LintOptions $options): int
@@ -540,262 +483,24 @@ final readonly class LintRunner
     }
 
     /**
-     * Exit code for the run. With no coverage gate configured the legacy rule applies (any finding
-     * → 1). When a gate is active (--min-coverage / --max-findings, from CLI or config) the gate
-     * replaces that rule: non-zero only when coverage is below the floor or findings exceed the
-     * budget — findings alone no longer fail.
+     * Whether any active rule needs the inferred view, so generation should retain it. When false,
+     * generation leaves retention off and the migration comparison stays unpaid.
      *
-     * @param list<Finding> $findings
+     * @param list<Rule> $rules
      */
-    private function resolveExitCode(array $findings, CoverageSummary $coverage, LintOptions $options): int
+    private function rulesNeedInference(array $rules): bool
     {
-        $minCoverage = $options->minCoverage ?? $this->configuredMinCoverage;
-        $maxFindings = $options->maxFindings ?? $this->configuredMaxFindings;
-
-        if ($minCoverage === null && $maxFindings === null) {
-            return $findings === [] ? 0 : 1;
-        }
-
-        if ($minCoverage !== null && $coverage->coveragePercent < $minCoverage) {
-            return 1;
-        }
-
-        if ($maxFindings !== null && count($findings) > $maxFindings) {
-            return 1;
-        }
-
-        return 0;
-    }
-
-    /**
-     * The installed generator version, stamped into the coverage report so cross-version coverage
-     * deltas are recognised as non-comparable. Falls back to 'dev' when the package is not resolvable
-     * as a Composer dependency.
-     */
-    private function generatorVersion(): string
-    {
-        if (!InstalledVersions::isInstalled('radiergummi/laravel-openapi')) {
-            return 'dev';
-        }
-
-        return InstalledVersions::getPrettyVersion('radiergummi/laravel-openapi') ?? 'dev';
-    }
-
-    /**
-     * Run the tree walk, RouteRule pass, and MetaSuppressionStale for one spec.
-     *
-     * The caller is responsible for binding {@see $specLocal} as the active
-     * {@see FindingsCollector} before generation so extractor-emitted findings land in the same
-     * bucket as the tree-walk findings; this method only emits into the bucket and leaves draining
-     * to the caller.
-     *
-     * @param list<Rule>                     $rules
-     * @param list<ActionDescriptor>         $descriptors
-     * @param list<SuppressionDirective>     $suppressions
-     * @param list<string>                   $only
-     * @param list<string>                   $skip
-     * @param array<string, class-string>    $componentClassMap
-     * @param array<class-string, OA\Schema> $inferenceSchemasByClass
-     *
-     * @return list<OperationNode> the in-scope operations walked
-     *
-     * @throws \LogicException
-     */
-    private function walkSpec(
-        OA\OpenApi $document,
-        array $descriptors,
-        array $rules,
-        array $suppressions,
-        ArrayFindingsCollector $specLocal,
-        int $level,
-        array $only,
-        array $skip,
-        array $componentClassMap = [],
-        array $inferenceSchemasByClass = [],
-    ): array {
-        // region Tree walk
-
-        $staleChecker = new MetaSuppressionStale();
-
-        $knownRuleIds = [
-            ...$this->registry->knownIds(),
-            MetaSuppressionStale::ID,
-        ];
-
-        // When a path filter is active, $descriptors contains only the allowed routes.
-        // The generated document includes all routes. Restrict $document->paths to only those whose
-        // URI appears in the allowed set so rules don't fire on routes that were excluded by
-        // `--path` or `--diff`.
-        if ($descriptors !== [] && is_array($document->paths)) {
-            $document->paths = self::inScopePathItems($document, self::descriptorUriSet($descriptors));
-        }
-
-        $treeBuilder = new SpecTreeBuilder(
-            componentClassMap: $componentClassMap,
-        );
-        $api = $treeBuilder->build($document, $descriptors);
-
-        $registeredScopes = class_exists(Passport::class)
-            ? array_keys(Passport::scopes()->keyBy('id')->all())
-            : [];
-
-        $index = TreeIndex::build(
-            $api,
-            $document,
-            $knownRuleIds,
-            $registeredScopes,
-        );
-
-        $context = new LintContext(
-            api: $api,
-            index: $index,
-            rawSpec: $document,
-            actionDescriptors: $descriptors,
-            suppressions: $suppressions,
-            payloadClasses: $this->openApiRegistry->payloadClasses,
-            inferenceSchemasByClass: $inferenceSchemasByClass,
-        );
-
-        $walker = new SpecTreeWalker($rules);
-
-        foreach ($walker->walk($api, $context) as $finding) {
-            $specLocal->emit($finding);
-        }
-
-        // endregion
-
-        // region RouteRule pass
-
-        $routeRules = array_values(
-            array_filter(
-                $rules,
-                static fn(Rule $rule): bool => $rule instanceof RouteRule,
-            ),
-        );
-
-        if ($routeRules !== []) {
-            foreach ($descriptors as $descriptor) {
-                $defaults = FindingLocation::fromDescriptor($descriptor);
-
-                foreach ($routeRules as $rule) {
-                    foreach ($rule->checkRoute($descriptor, $context) as $finding) {
-                        $specLocal->emit($finding->withLocationDefaults($defaults));
-                    }
-                }
+        foreach ($rules as $rule) {
+            if ($rule instanceof NeedsInferenceDocument) {
+                return true;
             }
         }
 
-        // endregion
-
-        // region MetaSuppressionStale (post-walk)
-
-        if ($this->metaRuleEnabled($staleChecker, $level, $only, $skip)) {
-            foreach ($staleChecker->check($context, $specLocal->all()) as $finding) {
-                $specLocal->emit($finding);
-            }
-        }
-        // endregion
-
-        return $api->operations;
+        return false;
     }
 
     /**
-     * Decide whether a manually-instantiated meta rule should run, honoring the requested
-     * severity level and the --only/--skip allow/deny lists.
-     *
-     * @param list<string> $only
-     * @param list<string> $skip
-     */
-    private function metaRuleEnabled(Rule $rule, int $level, array $only, array $skip): bool
-    {
-        $effectiveLevel = $this->registry->effectiveLevelFor($rule->id(), $rule->level());
-
-        return $effectiveLevel <= $level
-            && ($only === [] || in_array($rule->id(), $only, true))
-            && !in_array($rule->id(), $skip, true);
-    }
-
-    /**
-     * @param list<Finding>              $findings
-     * @param list<SuppressionDirective> $suppressions
-     *
-     * @return list<Finding>
-     */
-    private function applySuppressions(array $findings, array $suppressions): array
-    {
-        if ($suppressions === []) {
-            return $findings;
-        }
-
-        return array_values(
-            array_filter($findings, static function (Finding $finding) use ($suppressions): bool {
-                // spec.invalid is never suppressible.
-                if ($finding->ruleId === RuleRegistry::EXEMPT_RULE_ID) {
-                    return true;
-                }
-
-                return !array_any(
-                    $suppressions,
-                    static fn(SuppressionDirective $directive): bool => $directive->suppresses($finding),
-                );
-            }),
-        );
-    }
-
-    /**
-     * In-scope route URIs (leading slash trimmed) for the given descriptors. The single source of
-     * the "which routes are in scope" set — shared by the `--path`/`--diff` finding filter, the
-     * tree-walk path restriction, and schema reachability — so they cannot diverge on slash
-     * handling.
-     *
-     * @param list<ActionDescriptor> $descriptors
-     *
-     * @return array<string, true>
-     */
-    private static function descriptorUriSet(array $descriptors): array
-    {
-        $uris = [];
-
-        foreach ($descriptors as $descriptor) {
-            $uris[ltrim($descriptor->route->uri(), '/')] = true;
-        }
-
-        return $uris;
-    }
-
-    /**
-     * The document's path items whose URI is in `$allowedRouteUris` (leading slash trimmed).
-     *
-     * @param array<string, true> $allowedRouteUris
-     *
-     * @return list<OA\PathItem>
-     */
-    private static function inScopePathItems(OA\OpenApi $document, array $allowedRouteUris): array
-    {
-        if (!is_array($document->paths)) {
-            return [];
-        }
-
-        return array_values(
-            array_filter(
-                $document->paths,
-                static fn(OA\PathItem $p): bool
-                    => is_defined($p->path)
-                    && is_string($p->path)
-                    && isset($allowedRouteUris[ltrim($p->path, '/')]),
-            ),
-        );
-    }
-
-    /**
-     * Component classes reachable from the in-scope operations, transitively through
-     * component-to-component `$ref`s. Schema-derived findings are class-keyed (a FormRequest or
-     * Data class is built once and `$ref`'d by many routes), so they are scoped by membership in
-     * this set rather than by a single routeUri.
-     *
-     * Seeding from in-scope path items only — not the whole document, whose component pool still
-     * holds out-of-scope schemas — keeps a schema in scope exactly when an in-scope route reaches
-     * it.
+     * Component classes transitively reachable from in-scope operations via `$ref` chains.
      *
      * @param array<string, true>         $allowedRouteUris  in-scope route URIs, leading slash trimmed
      * @param array<string, class-string> $componentClassMap component schema name → class
@@ -858,7 +563,29 @@ final readonly class LintRunner
     }
 
     /**
-     * Schema-component names referenced via `$ref` anywhere within the given annotation subtree.
+     * @param array<string, true> $allowedRouteUris
+     *
+     * @return list<OA\PathItem>
+     */
+    private static function inScopePathItems(OA\OpenApi $document, array $allowedRouteUris): array
+    {
+        if (!is_array($document->paths)) {
+            return [];
+        }
+
+        return array_values(
+            array_filter(
+                $document->paths,
+                static fn(OA\PathItem $p): bool
+                    => is_defined($p->path)
+                    && is_string($p->path)
+                    && isset($allowedRouteUris[ltrim($p->path, '/')]),
+            ),
+        );
+    }
+
+    /**
+     * Component names referenced via `$ref` anywhere in the annotation subtree.
      *
      * @return list<string>
      */
@@ -877,11 +604,330 @@ final readonly class LintRunner
                 return;
             }
 
-            if (preg_match('~^#/components/schemas/(.+)$~', $ref, $matches) === 1) {
-                $names[] = $matches[1];
+            $name = ComponentReference::name($ref);
+
+            if ($name !== null) {
+                $names[] = $name;
             }
         });
 
         return $names;
+    }
+
+    /**
+     * Runs the tree walk, RouteRule pass, and MetaSuppressionStale for one spec.
+     *
+     * The RouteRule pass runs over `$routeRuleDescriptors`, which (unlike the tree-walk
+     * `$descriptors`) keeps first-party missing-method routes so they can be flagged without
+     * re-entering the tree-walk scope and drawing spurious operation/response findings.
+     *
+     * @param list<Rule>                  $rules
+     * @param list<ActionDescriptor>      $descriptors          Tree-walk scope (mirrors the document).
+     * @param list<ActionDescriptor>      $routeRuleDescriptors Per-route pass scope (superset).
+     * @param null|array<string, true>    $treeWalkUris         In-scope tree-walk URIs; null = unscoped.
+     * @param list<SuppressionDirective>  $suppressions
+     * @param list<string>                $only
+     * @param list<string>                $skip
+     * @param array<string, class-string> $componentClassMap
+     *
+     * @return list<OperationNode> the in-scope operations walked
+     *
+     * @throws \LogicException
+     */
+    private function walkSpec(
+        OA\OpenApi $document,
+        array $descriptors,
+        array $routeRuleDescriptors,
+        ?array $treeWalkUris,
+        array $rules,
+        array $suppressions,
+        ArrayFindingsCollector $specLocal,
+        int $level,
+        array $only,
+        array $skip,
+        array $componentClassMap = [],
+        InferenceView $inference = new InferenceView(),
+    ): array {
+        // region Tree walk
+
+        $staleChecker = new MetaSuppressionStale();
+
+        $knownRuleIds = [
+            ...$this->registry->knownIds(),
+            MetaSuppressionStale::ID,
+        ];
+
+        // Restrict to the allowed set so rules don't fire on routes excluded by --uri/--path/--diff,
+        // including missing-method routes: the per-route pass handles those, but the tree walk must
+        // not see the operations the generator still emits for them. A scoped run narrows even to an
+        // empty set (nothing left to walk); an unscoped run narrows to its discovered routes.
+        if (is_array($document->paths)) {
+            if ($treeWalkUris !== null) {
+                $document->paths = self::inScopePathItems($document, $treeWalkUris);
+            } elseif ($descriptors !== []) {
+                $document->paths = self::inScopePathItems($document, self::descriptorUriSet($descriptors));
+            }
+        }
+
+        $treeBuilder = new SpecTreeBuilder(
+            componentClassMap: $componentClassMap,
+        );
+        $api = $treeBuilder->build($document, $descriptors);
+
+        $registeredScopes = class_exists(Passport::class)
+            ? array_keys(Passport::scopes()->keyBy('id')->all())
+            : [];
+
+        $index = TreeIndex::build(
+            $api,
+            $document,
+            $knownRuleIds,
+            $registeredScopes,
+        );
+
+        $context = new LintContext(
+            api: $api,
+            index: $index,
+            rawSpec: $document,
+            actionDescriptors: $descriptors,
+            suppressions: $suppressions,
+            payloadClasses: $this->openApiRegistry->payloadClasses,
+            inference: $inference,
+        );
+
+        $walker = new SpecTreeWalker($rules);
+
+        foreach ($walker->walk($api, $context) as $finding) {
+            $specLocal->emit($finding);
+        }
+
+        // endregion
+
+        // region RouteRule pass
+
+        $routeRules = array_values(
+            array_filter(
+                $rules,
+                static fn(Rule $rule): bool => $rule instanceof RouteRule,
+            ),
+        );
+
+        if ($routeRules !== []) {
+            foreach ($routeRuleDescriptors as $descriptor) {
+                $defaults = FindingLocation::fromDescriptor($descriptor);
+
+                foreach ($routeRules as $rule) {
+                    foreach ($rule->checkRoute($descriptor, $context) as $finding) {
+                        $specLocal->emit($finding->withLocationDefaults($defaults));
+                    }
+                }
+            }
+        }
+
+        // endregion
+
+        // region MetaSuppressionStale (post-walk)
+
+        if ($this->metaRuleEnabled($staleChecker, $level, $only, $skip)) {
+            foreach ($staleChecker->check($context, $specLocal->all()) as $finding) {
+                $specLocal->emit($finding);
+            }
+        }
+        // endregion
+
+        return $api->operations;
+    }
+
+    /**
+     * Whether a manually-instantiated meta rule should run given level and --only/--skip.
+     *
+     * @param list<string> $only
+     * @param list<string> $skip
+     */
+    private function metaRuleEnabled(Rule $rule, int $level, array $only, array $skip): bool
+    {
+        $effectiveLevel = $this->registry->effectiveLevelFor($rule->id, $rule->severity);
+
+        return $effectiveLevel->value <= $level
+            && ($only === [] || in_array($rule->id, $only, true))
+            && !in_array($rule->id, $skip, true);
+    }
+
+    /**
+     * Maps in-scope operations to tag lists for the coverage denominator.
+     * Gates by URI because walkSpec()'s path restriction alone can't exclude empty-glob routes.
+     *
+     * @param list<OperationNode>      $operations
+     * @param null|array<string, true> $allowedRouteUris
+     *
+     * @return array{0: array<string, list<string>>, 1: array<string, array{file: ?string, line: ?int}>}
+     */
+    private function collectOperationCoverage(array $operations, ?array $allowedRouteUris, string $specName): array
+    {
+        $operationTags = [];
+        $operationLocations = [];
+
+        foreach ($operations as $operation) {
+            if ($allowedRouteUris !== null && !isset($allowedRouteUris[ltrim($operation->pathUri, '/')])) {
+                continue;
+            }
+
+            $key = CoverageCalculator::operationKey(
+                $specName,
+                $operation->method,
+                $operation->pathUri,
+            );
+
+            if ($key !== null) {
+                $operationTags[$key] = $operation->tags;
+                $operationLocations[$key] = ['file' => $operation->file(), 'line' => $operation->line()];
+            }
+        }
+
+        return [$operationTags, $operationLocations];
+    }
+
+    /**
+     * Post-walk pipeline: severity overrides, scope filter, --only/--skip, suppressions, level cutoff.
+     *
+     * @param list<Finding>              $rawFindings
+     * @param list<string>               $only
+     * @param list<string>               $skip
+     * @param list<SuppressionDirective> $suppressionsAll
+     * @param null|array<string, true>   $allowedRouteUris
+     * @param array<string, true>        $allowedSchemaClasses
+     * @param array<string, true>        $allComponentClasses
+     *
+     * @return list<Finding>
+     */
+    private function filterFindings(
+        array $rawFindings,
+        LintOptions $options,
+        int $level,
+        array $only,
+        array $skip,
+        array $suppressionsAll,
+        ?array $allowedRouteUris,
+        array $allowedSchemaClasses,
+        array $allComponentClasses,
+    ): array {
+        $findings = $this->registry->applyOverrides($rawFindings);
+
+        if ($allowedRouteUris !== null) {
+            $findings = array_filter(
+                $findings,
+                static function (Finding $finding) use (
+                    $allowedRouteUris,
+                    $allowedSchemaClasses,
+                    $allComponentClasses,
+                ): bool {
+                    $uri = $finding->location->routeUri;
+
+                    if ($uri !== null) {
+                        return isset($allowedRouteUris[ltrim($uri, '/')]);
+                    }
+
+                    // No routeUri: scope by reachability; unknown class = route-agnostic = keep.
+                    $sourceClass = $finding->context[Finding::CONTEXT_SOURCE_CLASS] ?? null;
+
+                    if (is_string($sourceClass) && isset($allComponentClasses[$sourceClass])) {
+                        return isset($allowedSchemaClasses[$sourceClass]);
+                    }
+
+                    return true;
+                },
+            );
+        }
+
+        if ($only !== []) {
+            $findings = array_filter(
+                $findings,
+                static fn(Finding $finding): bool => in_array($finding->ruleId, $only, true),
+            );
+        }
+
+        if ($skip !== []) {
+            $findings = array_filter(
+                $findings,
+                static fn(Finding $finding): bool
+                    => $finding->ruleId === RuleRegistry::EXEMPT_RULE_ID
+                    || !in_array($finding->ruleId, $skip, true),
+            );
+        }
+
+        if ($options->applySuppressions) {
+            $findings = $this->applySuppressions(array_values($findings), $suppressionsAll);
+        }
+
+        return array_values(
+            array_filter(
+                $findings,
+                static fn(Finding $finding): bool => $finding->severity->value <= $level,
+            ),
+        );
+    }
+
+    /**
+     * @param list<Finding>              $findings
+     * @param list<SuppressionDirective> $suppressions
+     *
+     * @return list<Finding>
+     */
+    private function applySuppressions(array $findings, array $suppressions): array
+    {
+        if ($suppressions === []) {
+            return $findings;
+        }
+
+        return array_values(
+            array_filter($findings, static function (Finding $finding) use ($suppressions): bool {
+                // spec.invalid is never suppressible.
+                if ($finding->ruleId === RuleRegistry::EXEMPT_RULE_ID) {
+                    return true;
+                }
+
+                return !array_any(
+                    $suppressions,
+                    static fn(SuppressionDirective $directive): bool => $directive->suppresses($finding),
+                );
+            }),
+        );
+    }
+
+    /**
+     * Installed generator version for the coverage report. Falls back to 'dev' when unresolvable.
+     */
+    private function generatorVersion(): string
+    {
+        if (!InstalledVersions::isInstalled('radiergummi/laravel-openapi')) {
+            return 'dev';
+        }
+
+        return InstalledVersions::getPrettyVersion('radiergummi/laravel-openapi') ?? 'dev';
+    }
+
+    /**
+     * Without a coverage gate: any finding → 1. With a gate: non-zero when below floor or over budget.
+     *
+     * @param list<Finding> $findings
+     */
+    private function resolveExitCode(array $findings, CoverageSummary $coverage, LintOptions $options): int
+    {
+        $minCoverage = $options->minCoverage ?? $this->configuredMinCoverage;
+        $maxFindings = $options->maxFindings ?? $this->configuredMaxFindings;
+
+        if ($minCoverage === null && $maxFindings === null) {
+            return $findings === [] ? 0 : 1;
+        }
+
+        if ($minCoverage !== null && $coverage->coveragePercent < $minCoverage) {
+            return 1;
+        }
+
+        if ($maxFindings !== null && count($findings) > $maxFindings) {
+            return 1;
+        }
+
+        return 0;
     }
 }

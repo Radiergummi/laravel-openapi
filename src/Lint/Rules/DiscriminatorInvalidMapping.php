@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 use OpenApi\Annotations as OA;
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -14,14 +15,13 @@ use Radiergummi\OpenApi\Lint\Tree\ComponentSchemaNode;
 use Radiergummi\OpenApi\Lint\Visitors\ComponentSchemaRule as ComponentSchemaRuleVisitor;
 use Radiergummi\OpenApi\Lint\Visitors\Finalizable;
 use Radiergummi\OpenApi\Lint\Visitors\Resettable;
+use Radiergummi\OpenApi\Support\Generator\ComponentReference;
 
 use function is_array;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
 use function sprintf;
 use function str_starts_with;
-use function strlen;
-use function substr;
 
 /**
  * Reports when a schema's `discriminator.mapping` references a schema that does not declare the
@@ -29,18 +29,14 @@ use function substr;
  */
 final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisitor, Finalizable, Resettable
 {
-    /**
-     * All component schemas collected during the walk, indexed by schema name.
-     *
-     * @var array<string, OA\Schema>
-     */
+    public string $id = 'discriminator.invalid-mapping';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Discriminator mapping references a missing component schema.';
+
+    /** @var array<string, OA\Schema> */
     private array $schemaMap = [];
 
-    /**
-     * Schemas with a discriminator that need to be checked in finalize().
-     *
-     * @var list<OA\Schema>
-     */
+    /** @var list<OA\Schema> */
     private array $pending = [];
 
     #[Override]
@@ -64,12 +60,10 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
             return [];
         }
 
-        // Index this schema for use in finalize()
         if (is_defined($schema->schema) && $schema->schema !== null) {
             $this->schemaMap[$schema->schema] = $schema;
         }
 
-        // Queue schemas with discriminators for the finalize pass
         if (
             is_defined($schema->discriminator)
             && $schema->discriminator !== null
@@ -117,8 +111,8 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
 
             if ($targetSchema === null) {
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Discriminator mapping "%s" on schema "%s" references unknown schema "%s"',
                         $discriminatorValue,
@@ -140,8 +134,8 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
 
             if (!$this->schemaHasProperty($targetSchema, $propertyName, $schemaMap)) {
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Schema "%s" mapped by discriminator on "%s" does not declare property "%s"',
                         $targetSchemaName,
@@ -165,19 +159,16 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
         }
     }
 
-    /**
-     * Resolve a `$ref` string like `#/components/schemas/Foo` to the schema
-     * key `Foo`.
-     */
+    /** Resolve a `$ref` string like `#/components/schemas/Foo` to the schema key `Foo`. */
     private function resolveRefToSchemaName(string $ref): ?string
     {
-        $prefix = OA\Components::SCHEMA_REF;
+        $name = ComponentReference::name($ref);
 
-        if (str_starts_with($ref, $prefix)) {
-            return substr($ref, strlen($prefix));
+        if ($name !== null) {
+            return $name;
         }
 
-        // Might be a plain schema name without $ref prefix
+        // Plain schema name without a $ref prefix.
         if (!str_starts_with($ref, '#/') && !str_starts_with($ref, '/')) {
             return $ref;
         }
@@ -185,24 +176,11 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
         return null;
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'discriminator.invalid-mapping';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
 
     /**
-     * Check whether a schema (or any of its `allOf` sub-schemas, including
-     * those resolved via `$ref`) has a property with the given name.
-     *
-     * @param array<string, OA\Schema> $schemaMap All component schemas, for $ref resolution
-     * @param array<string, true>      $visited   Cycle guard keyed by schema name
+     * @param array<string, OA\Schema> $schemaMap
+     * @param array<string, true>      $visited   cycle guard
      */
     private function schemaHasProperty(
         OA\Schema $schema,
@@ -234,7 +212,6 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
                 continue;
             }
 
-            // If this allOf entry is a $ref, resolve it to the actual schema first
             $ref = $sub->ref;
 
             if (is_defined($ref) && is_string($ref)) {
@@ -261,7 +238,6 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
                 continue;
             }
 
-            // Inline allOf sub-schema (no $ref) — recurse directly
             $subName = is_defined($sub->schema) ? $sub->schema : null;
 
             if ($subName !== null) {
@@ -280,9 +256,4 @@ final class DiscriminatorInvalidMapping implements Rule, ComponentSchemaRuleVisi
         return false;
     }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Discriminator mapping references a missing component schema.';
-    }
 }

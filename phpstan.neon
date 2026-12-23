@@ -15,6 +15,12 @@ parameters:
         # it is unchecked and does not leak into the Plugin::register() throws contract.
         uncheckedExceptionClasses:
             - Radiergummi\OpenApi\Registry\RegistrySealedException
+            # A duplicate #[SchemaName] is an unresolvable authoring conflict the user must fix, not
+            # a recoverable path — unchecked, so it stays out of every schema-builder throws contract.
+            - Radiergummi\OpenApi\Support\Generator\DuplicateSchemaNameException
+            # The DOM API only throws on a malformed element or attribute name; ours are literals,
+            # so reaching this exception is a programming error, not a recoverable path.
+            - DOMException
         check:
             missingCheckedExceptionInThrows: true
 
@@ -23,15 +29,22 @@ parameters:
         - tests
     scanFiles:
         - tools/survey/metrics.php
+        - tools/survey/aggregate.php
+        - tools/survey/classify.php
+        - tools/survey/synthesize.php
+        - tools/survey/typedness.php
         - .claude/skills/survey/bin/survey-assemble-spec
         - .claude/skills/survey/bin/survey-harvest-docs
     excludePaths:
         # RuleTestCase data fixtures carry intentional attribute misuse for the PHPStan rules to
         # catch; they are analysed by the rule tests in isolation, not the main pass.
         - tests/PhpStan/Data/*
-        # Fixtures carrying intentionally-malformed PHPDoc (e.g. a broken @phpstan-import-type)
+        # Fixtures carrying intentionally-malformed PHPDoc (e.g., a broken @phpstan-import-type)
         # to exercise resolver error paths — the broken annotation is the point of the fixture.
         - tests/Fixtures/Types/*
+        # Migration fixtures exercise the column reader's degrade paths (dynamic names, a
+        # non-literal enum member referencing an undefined enum), which PHPStan would flag.
+        - tests/Fixtures/Migrations/*
     tmpDir: .cache/phpstan
 
     editorUrl: 'phpstorm://open?file=%%file%%&line=%%line%%'
@@ -39,7 +52,7 @@ parameters:
 
     ignoreErrors:
         # Test fixtures intentionally read attributes off the typed returns of $this->user() /
-        # $this->route(...) to mirror real-world consumer patterns (e.g. $this->user()->customer_id).
+        # $this->route(...) to mirror real-world consumer patterns (e.g., $this->user()->customer_id).
         # The lib stubs these accesses at runtime via AnyValue + SpecTimeRequest; PHPStan cannot
         # model that statically. property.notFound fires when the typed return is an interface
         # without the accessed property; property.nonObject fires when the typed return is nullable.
@@ -49,11 +62,6 @@ parameters:
                 - tests/
         -
             identifier: property.nonObject
-            paths:
-                - tests/
-        -
-            message: '#Call to an undefined method (Mockery\\ExpectationInterface|Mockery\\HigherOrderMessage|Mockery\\MockInterface)(\|(Mockery\\ExpectationInterface|Mockery\\HigherOrderMessage|Mockery\\MockInterface))*::.+#'
-            identifier: method.notFound
             paths:
                 - tests/
         # AnyValue routes any method call through __call to return itself; PHPStan can't see
@@ -85,7 +93,7 @@ parameters:
             paths:
                 - tests/
         # Lint-rule fixtures intentionally pass empty strings to attribute slots typed
-        # `non-empty-string` (e.g. `#[Header('')]`, `#[ExternalDocs(url: '')]`) so the runtime
+        # `non-empty-string` (e.g., `#[Header('')]`, `#[ExternalDocs(url: '')]`) so the runtime
         # lint rules that flag empty values have something to catch. The static rejection is the
         # point everywhere else; here the empty literal is the test input.
         -
@@ -95,11 +103,26 @@ parameters:
                 - tests/Fixtures/Lint/
         # The ReturnTypeNudgeController fixture intentionally omits return types — the missing
         # return type is exactly what the `operation.return-type-missing` lint rule detects, so
-        # adding types would defeat the fixture.
+        # adding types would defeat the fixture. The untyped-return resolution fixtures reproduce
+        # the AureusERP/Koel pattern (resource returned from an untyped action), where the missing
+        # return type is the input under test.
         -
             identifier: missingType.return
             paths:
                 - tests/Fixtures/Lint/ReturnTypeNudgeController.php
+                - tests/Feature/Plugins/ApiResources/UntypedReturnResolutionTest.php
+                - tests/Unit/Plugins/ApiResources/ResourceClassLocatorTest.php
+                # Bare `return;` fixtures need an untyped method (a void return mixed with a
+                # resource return is itself the input under test for sentinel-branch handling).
+                - tests/Unit/Plugins/ApiResources/ReturnExpressionResourceReaderTest.php
+        # The container-return fixtures reproduce loosely-typed consumer code: an action typed
+        # `: Collection` / Eloquent `Collection` whose body actually returns a resource collection
+        # (`X::collection(...)`). The mismatched signature is the input under test — the gate-widen
+        # reads the body's resource factory regardless of the (imprecise) container return type.
+        -
+            identifier: return.type
+            paths:
+                - tests/Feature/Plugins/ApiResources/ContainerReturnTypeTest.php
         # Attribute-misuse fixtures intentionally trip the bundled PHPStan rules so the linter
         # / generator tests have something to consume. The static rules report the misuse for
         # everyone else; here the misuse is the test input. Identifiers use camelCase because
@@ -120,9 +143,37 @@ parameters:
             paths:
                 - tests/Fixtures/
         -
+            identifier: openapi.response.contentlessStatusHasBody
+            paths:
+                - tests/Fixtures/
+        -
             identifier: openapi.visibility.hideExposeConflict
             paths:
                 - tests/Fixtures/
+        -
+            identifier: openapi.allowedFilter.duplicate
+            paths:
+                - tests/Unit/Plugins/QueryBuilder/Lint/QueryBuilderFilterDuplicateTest.php
+        # `JsonResource::collect()` is a recent Laravel static factory the vendored framework
+        # (and the Laravel 12 CI leg) does not declare; the return-expression fixtures call it
+        # only to be parsed by the AST-name-based reader, never invoked. PHPStan resolves the
+        # static call and rightly reports it missing against the installed framework.
+        -
+            identifier: staticMethod.notFound
+            paths:
+                - tests/Unit/Plugins/ApiResources/ReturnExpressionResourceReaderTest.php
+                - tests/Feature/Plugins/ApiResources/ReturnExpressionResolutionTest.php
+        # The abort-scan fixture deliberately passes an unknown named argument (`status:` instead
+        # of `code:`) to prove the body scan degrades gracefully. The malformed call against the
+        # real abort_if signature is the test input; for everyone else PHPStan rightly rejects it.
+        -
+            identifier: argument.unknown
+            paths:
+                - tests/Fixtures/AbortFixtureController.php
+        -
+            identifier: argument.missing
+            paths:
+                - tests/Fixtures/AbortFixtureController.php
         # Tests and fixtures don't document checked exceptions via @throws — they are not part
         # of the public API surface and the throws.* lint rules don't apply to them.
         -
@@ -174,11 +225,20 @@ parameters:
             identifier: argument.type
             paths:
                 - tests/
-        # Tests pass string literals (e.g. controller / service-provider FQNs typed by the user)
+        # Tests pass string literals (e.g., controller / service-provider FQNs typed by the user)
         # to parameters typed `class-string` or `class-string<T>|T`. The literals resolve at
         # runtime; PHPStan can't track them statically.
         -
             message: '~^Parameter (#\d+ )?\$\w+ of (function|method|static method|class|attribute class) [^ ]+( constructor)? expects class-string(<T of object>\|T of object)?, string given\.$~'
+            identifier: argument.type
+            paths:
+                - tests/
+        # Spatie's QueryBuilder::allowedFilters()/allowedSorts()/allowedIncludes() are typed as
+        # variadic `AllowedFilter|string ...$filters` but flatten a single array argument at
+        # runtime — and the array form is the documented idiom the #15 chain reader targets, so
+        # the fixtures must use it.
+        -
+            message: '~^Parameter #1 \.\.\.\$(filters|sorts|includes) of method Spatie\\QueryBuilder\\QueryBuilder<[^>]+>::allowed(Filters|Sorts|Includes)\(\) expects Spatie\\QueryBuilder\\Allowed\w+\|string, (array|list)<.+> given\.$~'
             identifier: argument.type
             paths:
                 - tests/
@@ -202,7 +262,7 @@ parameters:
             identifier: argument.type
             paths:
                 - tests/
-        # Tests pass values from optional-return APIs (e.g. swagger-php Schema|null) into
+        # Tests pass values from optional-return APIs (e.g., swagger-php Schema|null) into
         # helpers that demand the non-null type — they've just primed the value.
         -
             message: '~^Parameter (#\d+ )?\$\w+ of function [^ ]+ expects OpenApi\\Annotations\\\w+, OpenApi\\Annotations\\\w+\|null given\.$~'
@@ -222,7 +282,7 @@ parameters:
             identifier: argument.type
             paths:
                 - tests/
-        # Helpers / fixtures return `list<X>` while builders return `array<X>` (e.g. array_keys);
+        # Helpers / fixtures return `list<X>` while builders return `array<X>` (e.g., array_keys);
         # the values are still well-typed.
         -
             message: '#should return list<[^>]+> but returns array<[^>]+>\.$#'

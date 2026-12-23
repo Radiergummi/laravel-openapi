@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
@@ -17,13 +18,13 @@ use function sprintf;
 
 /**
  * Reports operation tags that are not declared in the top-level `tags` array.
- *
- * The OpenAPI specification recommends declaring all tags at the root level with descriptions.
- * This rule ensures every tag used by an operation has a corresponding entry in the top-level
- * `tags` array.
  */
 final class TagUndeclaredAtRoot implements Rule, ApiRuleVisitor
 {
+    public string $id = 'tag.undeclared-at-root';
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = 'Operation uses a tag not declared in the document-level tags array.';
+
     /**
      * @return iterable<Finding>
      */
@@ -37,8 +38,8 @@ final class TagUndeclaredAtRoot implements Rule, ApiRuleVisitor
                 }
 
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Tag "%s" used on %s %s is not declared in the top-level tags array',
                         $tag,
@@ -55,21 +56,6 @@ final class TagUndeclaredAtRoot implements Rule, ApiRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'tag.undeclared-at-root';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation uses a tag not declared in the document-level tags array.';
-    }
 }

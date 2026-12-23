@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\SecuritySchemeTypes;
@@ -15,13 +16,17 @@ use Radiergummi\OpenApi\Lint\Visitors\OperationRule as OperationRuleVisitor;
 use function in_array;
 use function sprintf;
 
-final readonly class SecurityInvalidScope implements Rule, OperationRuleVisitor
+final class SecurityInvalidScope implements Rule, OperationRuleVisitor
 {
+    public string $id = 'security.invalid-scope';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Operation requires a scope not declared in securitySchemes.';
+
     /**
      * @param null|list<string> $registeredScopes Known scope identifiers. When null, scopes are
      *                                            resolved from the context index.
      */
-    public function __construct(private ?array $registeredScopes = null) {}
+    public function __construct(private readonly ?array $registeredScopes = null) {}
 
     /**
      * @return iterable<Finding>
@@ -31,7 +36,7 @@ final readonly class SecurityInvalidScope implements Rule, OperationRuleVisitor
     {
         $knownScopes = $this->registeredScopes ?? $context->index->registeredScopes;
 
-        // An empty scope list means scope coverage cannot be verified — either no scopes are
+        // An empty scope list means scope coverage cannot be verified: either no scopes are
         // registered or Passport is not installed. Skip the check rather than flagging every
         // spec scope as undefined (false positives).
         if ($knownScopes === []) {
@@ -42,7 +47,7 @@ final readonly class SecurityInvalidScope implements Rule, OperationRuleVisitor
 
         foreach ($operation->security as $requirement) {
             // Only oauth2/oidc schemes carry a scope registry. Skip non-scope-bearing schemes
-            // (e.g. Sanctum's http/bearer scheme, whose abilities surface as scopes).
+            // (e.g., Sanctum's http/bearer scheme, whose abilities surface as scopes).
             if (!$schemeTypes->carriesScopes($requirement['scheme'])) {
                 continue;
             }
@@ -53,8 +58,8 @@ final readonly class SecurityInvalidScope implements Rule, OperationRuleVisitor
                 }
 
                 yield new Finding(
-                    ruleId: $this->id(),
-                    level: $this->level(),
+                    ruleId: $this->id,
+                    severity: $this->severity,
                     message: sprintf(
                         'Operation %s %s references undefined scope "%s"',
                         $operation->method->forDisplay(),
@@ -67,21 +72,6 @@ final readonly class SecurityInvalidScope implements Rule, OperationRuleVisitor
         }
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'security.invalid-scope';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Operation requires a scope not declared in securitySchemes.';
-    }
 }

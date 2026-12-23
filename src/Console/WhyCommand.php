@@ -6,51 +6,60 @@ namespace Radiergummi\OpenApi\Console;
 
 use Illuminate\Console\Command;
 use InvalidArgumentException;
+use Radiergummi\OpenApi\Enums\HttpMethod;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Generator\ComponentSchemaRegistry;
+use Radiergummi\OpenApi\Support\Generator\OperationBuilder;
+use Radiergummi\OpenApi\Support\Generator\TagDeriver;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionDecision;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
+use Radiergummi\OpenApi\Support\Provenance\FieldProvenance;
+use Radiergummi\OpenApi\Support\Provenance\SchemaProvenance;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
+use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use ReflectionException;
+use RuntimeException;
+use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 use UnexpectedValueException;
 
 use function app;
 use function array_map;
 use function array_values;
+use function class_basename;
 use function count;
 use function implode;
 use function str_contains;
 
 /**
- * OpenAPI Why Command
- *
  * Explains whether and why a given route is included or excluded across all defined specs.
+ *
  * Accepts a route name (exact match) or a URI substring. If the substring matches multiple
  * routes, the command lists the candidates and exits non-zero.
- *
- * @bundle Radiergummi\OpenApi\Console
  */
 class WhyCommand extends Command
 {
     protected $signature = 'openapi:why
         {route : Route name (exact match) or URI substring.}
-        {--for-env= : Override the environment for Hide/Expose evaluation.}';
+        {--e|for-env= : Override the environment for Hide/Expose evaluation.}
+        {--fields : Also build the operation and explain how each derived field got its value.}';
 
     protected $description = 'Explain inclusion of a route across all defined specs';
 
     /**
      * @throws InvalidArgumentException
      * @throws ReflectionException
+     * @throws RuntimeException
      * @throws UnexpectedValueException
+     * @throws UnsupportedException
      */
     public function handle(
         RouteIntrospector $introspector,
         SpecRegistry $registry,
         InclusionEvaluator $evaluator,
     ): int {
-        // --env is reserved by Laravel for the global "boot in environment X" switch, so we
-        // cannot reuse it. --for-env carries the same intent: override the environment used for
-        // #[Hide] / #[Expose] resolution without changing APP_ENV for the rest of the run.
+        // --env is a reserved Laravel global; --for-env (short -e) overrides the environment for
+        // #[Hide]/#[Expose] without changing APP_ENV.
         $query = (string) $this->argument('route');
         $env = (string) ($this->option('for-env') ?? app()->environment());
 
@@ -93,6 +102,10 @@ class WhyCommand extends Command
                 : 'excluded from all specs'),
         );
 
+        if ($this->option('fields')) {
+            $this->printFields($descriptor);
+        }
+
         return self::SUCCESS;
     }
 
@@ -130,7 +143,7 @@ class WhyCommand extends Command
         $middleware = array_values(
             array_map(
                 static fn(mixed $entry): string => (string) $entry,
-                $descriptor->route->gatherMiddleware(),
+                app(RouteMiddlewareGatherer::class)->middlewareFor($descriptor->route),
             ),
         );
 
@@ -152,6 +165,113 @@ class WhyCommand extends Command
 
         $this->line('    → ' . $decision->summary);
         $this->line('');
+    }
+
+    /**
+     * Builds the operation per emitted verb (mirroring the paths stage) and prints the source
+     * and reason behind each derived field.
+     *
+     * @throws InvalidArgumentException
+     * @throws ReflectionException
+     * @throws RuntimeException
+     * @throws UnsupportedException
+     */
+    private function printFields(ActionDescriptor $descriptor): void
+    {
+        $builder = app(OperationBuilder::class);
+        $tag = (new TagDeriver())->derive($descriptor);
+
+        $verbs = array_values(array_filter(
+            array_map(
+                static fn(string $routeMethod): ?HttpMethod => HttpMethod::fromString($routeMethod),
+                $descriptor->route->methods(),
+            ),
+            static fn(?HttpMethod $method): bool => $method !== null && $method !== HttpMethod::Head,
+        ));
+
+        $labelVerb = count($verbs) > 1;
+
+        foreach ($verbs as $verb) {
+            $operation = $builder->build($descriptor->withHttpMethod($verb), [$tag]);
+
+            $this->line('');
+            $this->line($labelVerb ? "Fields ({$verb->forDisplay()}):" : 'Fields:');
+
+            if ($operation->provenance === []) {
+                $this->line('    (no derived fields)');
+
+                continue;
+            }
+
+            $this->printProvenance($operation->provenance);
+        }
+
+        // Building the operations above populates the component registry as a side effect, so its
+        // provenance now covers the schemas this route references.
+        $this->printComponentProvenance(app(ComponentSchemaRegistry::class)->allProvenance());
+    }
+
+    /**
+     * Renders the producer (and any degraded/contested detail) behind each component schema this
+     * route pulled into the registry.
+     *
+     * @param array<string, SchemaProvenance> $provenance
+     *
+     * @throws InvalidArgumentException
+     */
+    private function printComponentProvenance(array $provenance): void
+    {
+        if ($provenance === []) {
+            return;
+        }
+
+        $this->line('');
+        $this->line('Components:');
+
+        foreach ($provenance as $key => $entry) {
+            $detail = class_basename($entry->producer);
+
+            if ($entry->degraded) {
+                $detail .= ' (degraded' . ($entry->reason !== null ? ": {$entry->reason}" : '') . ')';
+            } elseif ($entry->reason !== null) {
+                $detail .= " ({$entry->reason})";
+            }
+
+            $this->components->twoColumnDetail($key, $detail);
+
+            if ($entry->supersededBy !== []) {
+                $this->components->bulletList(
+                    array_map(
+                        static fn(string $producer): string => 'superseded: ' . class_basename($producer),
+                        $entry->supersededBy,
+                    ),
+                );
+            }
+        }
+    }
+
+    /**
+     * @param list<FieldProvenance> $provenance
+     *
+     * @throws InvalidArgumentException
+     */
+    private function printProvenance(array $provenance): void
+    {
+        foreach ($provenance as $entry) {
+            $this->components->twoColumnDetail(
+                $entry->field,
+                "{$entry->value}  {$entry->source} ({$entry->reason})",
+            );
+
+            if ($entry->supersededBy !== []) {
+                $this->components->bulletList(
+                    array_map(
+                        static fn(string $candidate): string => "superseded: {$candidate}",
+                        $entry->supersededBy,
+                    ),
+                );
+            }
+        }
     }
 
     // endregion

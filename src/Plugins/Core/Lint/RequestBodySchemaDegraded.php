@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Plugins\Core\Lint;
 
-use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
 use Radiergummi\OpenApi\Lint\RuleRegistry;
 use Radiergummi\OpenApi\Plugins\Core\Support\SchemaFromFormRequest;
@@ -24,26 +24,10 @@ use Radiergummi\OpenApi\Plugins\Core\Support\SchemaFromFormRequest;
  */
 final class RequestBodySchemaDegraded implements Rule
 {
-    /**
-     * fixHint: emitted by SchemaFromFormRequest alongside every finding.
-     */
-    public const string FIX_HINT = 'rules() threw during introspection. Common causes: a type-check against runtime state (e.g. `instanceof User`), a call into a container service that is not bound at spec-time, or a `match`/`switch` on a runtime value. Refactor rules() to depend only on the request payload, or suppress this finding on the FormRequest class with `#[IgnoreLint(\'request-body.schema-degraded\', reason: \'…\')]` and document the limitation in the API description.';
+    public string $id = 'request-body.schema-degraded';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'A FormRequest threw during introspection; its request body schema is a placeholder and does not reflect the real validation rules.';
 
-    #[Override]
-    public function id(): string
-    {
-        return 'request-body.schema-degraded';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A FormRequest threw during introspection; its request body schema is a placeholder and does not reflect the real validation rules.';
-    }
 }

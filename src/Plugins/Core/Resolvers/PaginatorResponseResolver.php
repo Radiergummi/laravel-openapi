@@ -4,31 +4,36 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Plugins\Core\Resolvers;
 
+use Illuminate\Http\Resources\Json\JsonResource;
 use OpenApi\Annotations as OA;
+use Override;
 use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Attributes\ResponseResource;
+use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponse;
 use Radiergummi\OpenApi\Contracts\Registry\PrimaryResponseResolver;
 use Radiergummi\OpenApi\Contracts\Registry\RefSchemaResolver;
 use Radiergummi\OpenApi\Enums\MediaType;
 use Radiergummi\OpenApi\Enums\PaginatorKind;
+use Radiergummi\OpenApi\Plugins\Core\Support\PaginatorCallReader;
 use Radiergummi\OpenApi\Plugins\Core\Support\PaginatorSchemaFactory;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Routing\ReturnContainer;
+use Radiergummi\OpenApi\Support\Routing\ReturnShapeResolver;
 use Radiergummi\OpenApi\Support\Routing\ReturnTypeExtractor;
 use ReflectionFunctionAbstract;
+use ReflectionMethod;
 use ReflectionNamedType;
 
 use function class_exists;
+use function is_a;
 use function sprintf;
 
 /**
- * Resolves a paginator return type (`LengthAwarePaginator`, `Paginator`, `CursorPaginator`) into
- * its `200 OK` response.
+ * Resolves a paginator return type (`LengthAwarePaginator`, `Paginator`, `CursorPaginator`) into its `200 OK` response.
  *
- * The paginated item type is resolved with this precedence (attribute wins):
- *   1. A `#[ResponseResource]` attribute on the action.
- *   2. The `return Paginator<Item>` PHPDoc generic argument.
- * When neither is present the resolver logs a generation warning and returns null, deferring to
- * the next resolver (and ultimately the bare-200 fallback).
+ * Item type precedence: `#[ResponseResource]` attribute, then `@return Paginator<Item>` generic.
+ * Falls back to the body scan ({@see PaginatorCallReader}) when the return type is not itself a
+ * paginator, but only for actions ApiResources / SpatieData would not claim.
  */
 final readonly class PaginatorResponseResolver implements PrimaryResponseResolver
 {
@@ -37,12 +42,15 @@ final readonly class PaginatorResponseResolver implements PrimaryResponseResolve
      */
     public function __construct(
         private ReturnTypeExtractor $returnTypeExtractor,
+        private ReturnShapeResolver $shapeResolver,
         private PaginatorSchemaFactory $schemaFactory,
+        private PaginatorCallReader $paginatorCallReader,
         private LoggerInterface $logger,
         private array $refSchemaResolvers = [],
     ) {}
 
-    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?OA\Response
+    #[Override]
+    public function resolvePrimaryResponse(ActionDescriptor $descriptor): ?PrimaryResponse
     {
         $reflector = $descriptor->actionReflector;
 
@@ -56,7 +64,13 @@ final readonly class PaginatorResponseResolver implements PrimaryResponseResolve
             return null;
         }
 
-        $kind = PaginatorKind::fromClass($returnType->getName());
+        // The descriptor answers "is this a paginator, and which kind" from the native type; a
+        // non-paginator return whose body paginates still needs the body scan.
+        $shape = $this->shapeResolver->describe($reflector);
+
+        $kind = $shape->container === ReturnContainer::Paginated
+            ? $shape->paginatorKind
+            : $this->kindFromBody($descriptor, $reflector, $returnType);
 
         if ($kind === null) {
             return null;
@@ -78,11 +92,76 @@ final readonly class PaginatorResponseResolver implements PrimaryResponseResolve
 
         $envelope = $this->schemaFactory->envelope($kind, $this->itemsFor($itemClass));
 
-        return new OA\Response([
+        return PrimaryResponse::of(new OA\Response([
             'response' => '200',
             'description' => 'OK',
             'content' => [MediaType::Json->schema($envelope)],
-        ]);
+        ]));
+    }
+
+    /**
+     * Detects paginator kind from the action body, skipping actions ApiResources / SpatieData would claim.
+     */
+    private function kindFromBody(
+        ActionDescriptor $descriptor,
+        ReflectionFunctionAbstract $reflector,
+        ReflectionNamedType $returnType,
+    ): ?PaginatorKind {
+        if ($this->isResourceOrDataType($returnType->getName())) {
+            return null;
+        }
+
+        // Mirrors ResourceClassLocator's two-level read; Core only consumes #[ResponseResource] for bare models.
+        if ($this->namesResponseResourceClass($reflector, $descriptor)) {
+            return null;
+        }
+
+        // Closures don't use the paginate() idiom; body scan requires a concrete method.
+        if (!$reflector instanceof ReflectionMethod) {
+            return null;
+        }
+
+        return $this->paginatorCallReader->detect($reflector);
+    }
+
+    /**
+     * Whether the class is a Laravel API Resource or Spatie Data type (matched by FQCN string to avoid imports).
+     */
+    private function isResourceOrDataType(string $class): bool
+    {
+        /** @noinspection ClassConstantCanBeUsedInspection */
+        return array_any([
+            'Illuminate\\Http\\Resources\\Json\\JsonResource',
+            'Illuminate\\Http\\Resources\\Json\\ResourceCollection',
+            'Illuminate\\Http\\Resources\\Json\\AnonymousResourceCollection',
+            'Spatie\\LaravelData\\Data',
+            'Spatie\\LaravelData\\DataCollection',
+            'Spatie\\LaravelData\\PaginatedDataCollection',
+            'Spatie\\LaravelData\\CursorPaginatedDataCollection',
+        ], fn(string $type): bool => is_a($class, $type, allow_string: true));
+    }
+
+    /**
+     * Whether a method- or controller-level `#[ResponseResource]` names a `JsonResource` class.
+     */
+    private function namesResponseResourceClass(
+        ReflectionFunctionAbstract $reflector,
+        ActionDescriptor $descriptor,
+    ): bool {
+        $attribute = $reflector->getAttributes(ResponseResource::class)[0] ?? null;
+
+        if ($attribute === null && $descriptor->controller !== null) {
+            $attribute = $descriptor->controller->getAttributes(ResponseResource::class)[0] ?? null;
+        }
+
+        if ($attribute === null) {
+            return false;
+        }
+
+        $class = $attribute->newInstance()->class;
+
+        return class_exists($class)
+            && is_a($class, JsonResource::class, allow_string: true);
     }
 
     /**
@@ -95,8 +174,7 @@ final readonly class PaginatorResponseResolver implements PrimaryResponseResolve
         if ($attribute !== null) {
             $instance = $attribute->newInstance();
 
-            // $instance->collection is intentionally not consulted here — a paginator envelope is
-            // always a collection by definition.
+            // $instance->collection is not consulted: a paginator envelope is always a collection.
             if (class_exists($instance->class)) {
                 return $instance->class;
             }
@@ -119,8 +197,7 @@ final readonly class PaginatorResponseResolver implements PrimaryResponseResolve
     }
 
     /**
-     * Turns the item class into an `OA\Items`: a `$ref` when a registered resolver claims the
-     * class, otherwise a generic object item.
+     * Returns a `$ref` item when a resolver claims the class, otherwise a generic object item.
      *
      * @param class-string $itemClass
      */
@@ -134,9 +211,6 @@ final readonly class PaginatorResponseResolver implements PrimaryResponseResolve
             }
         }
 
-        // No registered ref resolver claimed the class (e.g. a plain model). Return a generic
-        // object schema — not a warning, as this is a valid outcome when the item type is outside
-        // the resolver chain.
         return new OA\Items(['type' => 'object']);
     }
 }

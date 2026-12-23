@@ -13,10 +13,13 @@ New to the package? Read [Getting started](getting-started.md), then
 | [Getting started](getting-started.md) | Install, generate the first spec, view the playground. |
 | [Auto-derivation](auto-derivation.md) | Which part of the spec comes from which part of your code. |
 | [Request bodies](request-bodies.md) | `FormRequest` vs Spatie Data; validation-rule → schema mapping. |
+| [What needs attributes, and why](what-needs-attributes.md) | The gradient: well-typed code is automatic; dynamic/runtime-shaped code needs an attribute, and why. |
 | [Attributes](attributes.md) | Escape-hatch catalog. |
-| [Recipes](recipes.md) | Short snippets for streaming, multipart, polymorphism, links, operationIds, and security schemes. |
+| [Recipes](recipes.md) | Short snippets for streaming, multipart, polymorphism, links, operationIds, security schemes, and serving docs behind a reverse proxy. |
 | [Plugins](plugins.md) | Bundled plugins: SpatieData, ApiResources, QueryBuilder, Fractal, SwaggerPhp. |
+| [Migrating from L5-Swagger](migrating-from-l5-swagger.md) | Positioning vs annotation-driven swagger-php, and the end-to-end migration path. |
 | [Linting](linting.md) | `openapi:lint`, severity levels, rule catalog, `#[IgnoreLint]`. |
+| [CI integration](ci.md) | GitHub Actions, spec-drift check, and pre-commit / git-hook recipes. |
 | [Multi-spec](multi-spec.md) | Multiple OpenAPI documents from one app. |
 | [Configuration](config.md) | `config/openapi.php` keys. |
 | [Troubleshooting](troubleshooting.md) | Symptom index. |
@@ -40,6 +43,6 @@ New to the package? Read [Getting started](getting-started.md), then
 
 ## Worked examples
 
-Five runnable Laravel apps live under [`examples/`](../examples/). Each
+Eight runnable Laravel apps live under [`examples/`](../examples/). Each
 serves the same flights + bookings API in a different style. See
 [`examples/README.md`](../examples/README.md) for the matrix.

@@ -4,47 +4,24 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Plugins\Core\Lint;
 
-use Override;
-use Radiergummi\OpenApi\Contracts\Extraction\SelfDocumentingRule;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
-use Radiergummi\OpenApi\Lint\RuleRegistry;
-use Radiergummi\OpenApi\Support\Extraction\RuleDocumentation;
 use Radiergummi\OpenApi\Support\Extraction\ValidationRulesToSchema;
 
 /**
  * Registration stub for the `rule.invalid-enum-value` finding.
  *
- * Detection runs during spec generation in {@see ValidationRulesToSchema}: when a
- * {@see SelfDocumentingRule} returns a {@see RuleDocumentation} whose `$enum` list contains a
- * value that is neither int, float, nor string, the offending entries are dropped and this rule
- * ID is emitted directly into the {@see FindingsCollector}.
- *
- * This class exists solely to register the rule ID with the {@see RuleRegistry} so that:
- * - `#[IgnoreLint('rule.invalid-enum-value')]` is not flagged by `meta.unknown-rule`
- * - severity overrides in `config/openapi.lint.severity_overrides` apply
- * - the ID appears in the lint catalog
+ * Detection runs in {@see ValidationRulesToSchema}: non-scalar enum values are dropped and this
+ * rule ID is emitted into the {@see FindingsCollector}. This class exists only to register the
+ * rule ID so suppressions, severity overrides, and the lint catalog work correctly.
  */
 final class RuleInvalidEnumValue implements Rule
 {
-    /** fixHint: emitted by ValidationRulesToSchema alongside every rule.invalid-enum-value finding. */
-    public const string FIX_HINT = 'Return enum values as int|float|string from RuleDocumentation::$enum.';
+    public string $id = 'rule.invalid-enum-value';
+    public Severity $severity = Severity::Underspecified;
+    public string $description = 'A SelfDocumentingRule returned a non-scalar enum value; the entry was dropped.';
 
-    #[Override]
-    public function id(): string
-    {
-        return 'rule.invalid-enum-value';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 2;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'A SelfDocumentingRule returned a non-scalar enum value; the entry was dropped.';
-    }
 }

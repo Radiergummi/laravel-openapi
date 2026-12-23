@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Attributes\Link;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Fix\FixableRule;
 use Radiergummi\OpenApi\Lint\Fix\Fixer;
@@ -27,6 +28,10 @@ use function sprintf;
  */
 final class LinkDuplicateName implements FixableRule, OperationRuleVisitor
 {
+    public string $id = 'link.duplicate-name';
+    public Severity $severity = Severity::Broken;
+    public string $description = 'Two links on the same response share the same name.';
+
     /**
      * @return iterable<Finding>
      */
@@ -56,8 +61,8 @@ final class LinkDuplicateName implements FixableRule, OperationRuleVisitor
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Link name "%s" is declared %d times on %s::%s()',
                     $name,
@@ -71,6 +76,8 @@ final class LinkDuplicateName implements FixableRule, OperationRuleVisitor
         }
     }
 
+
+
     #[Override]
     public function fixer(): Fixer
     {
@@ -78,27 +85,11 @@ final class LinkDuplicateName implements FixableRule, OperationRuleVisitor
             attribute: Link::class,
             member: MemberKind::Method,
             mode: RemoveMode::Dedupe,
-            discriminator: static fn(object $attr): ?string => $attr instanceof Link
+            discriminator: static fn(object $attr): ?string
+                => $attr instanceof Link
                 ? $attr->name
                 : null,
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'link.duplicate-name';
-    }
-
-    #[Override]
-    public function level(): int
-    {
-        return 0;
-    }
-
-    #[Override]
-    public function description(): string
-    {
-        return 'Two links on the same response share the same name.';
-    }
 }

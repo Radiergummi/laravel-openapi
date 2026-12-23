@@ -11,24 +11,20 @@ use OpenApi\Annotations as OA;
 
 use function array_key_exists;
 use function array_map;
-use function array_merge;
+use function array_replace_recursive;
 use function array_values;
 use function is_array;
 use function sprintf;
 use function storage_path;
 
 /**
- * Materialises {@see SpecDefinition} value objects from the application's
- * `config('openapi.*')` keys plus the optional `config('openapi.specs')` map.
+ * Materialises {@see SpecDefinition} value objects from `config('openapi.*')`.
  *
- * The default spec is implicit: it is always present and built from root keys
- * (`info`, `servers`, `tags`, `output_path`, `routes.spec.uri`, `routes.playground.uri`).
- * An explicit `'default'` entry in `'specs'` may add a `match` config or override any of
- * the per-spec fields; missing keys fall back to root.
+ * The default spec is always present, built from root config keys. An explicit `'default'`
+ * entry in `config('openapi.specs')` may override any per-spec field; missing keys fall
+ * back to root. Results are memoised for the scoped lifetime.
  *
- * Resolved lazily on first call and memoised for the lifetime of the registry
- * instance (which is bound `scoped` by the service provider — one instance per
- * generation run / per request).
+ * @internal
  */
 #[Scoped]
 final class SpecRegistry
@@ -112,8 +108,10 @@ final class SpecRegistry
      */
     private function buildSpec(string $name, array $overrides): SpecDefinition
     {
+        // Deep-merge info so a nested override (e.g. `info.contact.email`) patches without
+        // clobbering siblings. `servers`/`tags` are replaced wholesale.
         $infoArray = is_array($overrides['info'] ?? null)
-            ? array_merge($this->rootInfo, $overrides['info'])
+            ? array_replace_recursive($this->rootInfo, $overrides['info'])
             : $this->rootInfo;
 
         $serversArray = is_array($overrides['servers'] ?? null) ? $overrides['servers'] : $this->rootServers;
@@ -136,20 +134,11 @@ final class SpecRegistry
         $match = is_array($overrides['match'] ?? null) ? $overrides['match'] : [];
 
         $outputPath = $this->resolveOutputPath($name, $overrides);
-        $routeUri = $this->resolveOptional(
-            $overrides,
-            'route_uri',
-            $name === 'default'
-                ? $this->rootRouteUri
-                : sprintf('openapi-%s.yaml', $name),
-        );
-        $playgroundUri = $this->resolveOptional(
-            $overrides,
-            'playground_uri',
-            $name === 'default'
-                ? $this->rootPlaygroundUri
-                : sprintf('docs/%s', $name),
-        );
+        $routes = new SpecRouteConfig($this->rootRouteUri, $this->rootPlaygroundUri);
+
+        // `SpecDefinition` uses null to opt out of HTTP serving; the helper signals it with false.
+        $routeUri = $routes->routeUri($name, $overrides);
+        $playgroundUri = $routes->playgroundUri($name, $overrides);
 
         return new SpecDefinition(
             name: $name,
@@ -158,8 +147,8 @@ final class SpecRegistry
             tags: $tags,
             match: $match,
             outputPath: $outputPath,
-            routeUri: $routeUri,
-            playgroundUri: $playgroundUri,
+            routeUri: $routeUri === false ? null : $routeUri,
+            playgroundUri: $playgroundUri === false ? null : $playgroundUri,
         );
     }
 
@@ -175,24 +164,6 @@ final class SpecRegistry
         return $name === 'default'
             ? $this->rootOutputPath
             : rtrim($this->storagePath, '/') . sprintf('/openapi-%s.yaml', $name);
-    }
-
-    /**
-     * @param array<string, mixed> $overrides
-     */
-    private function resolveOptional(array $overrides, string $key, string $default): ?string
-    {
-        if (!array_key_exists($key, $overrides)) {
-            return $default;
-        }
-
-        $value = $overrides[$key];
-
-        if ($value === false || $value === null) {
-            return null;
-        }
-
-        return (string) $value;
     }
 
     /**

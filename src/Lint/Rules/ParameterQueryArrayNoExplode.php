@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\Tree\OperationNode;
@@ -15,11 +16,14 @@ use Radiergummi\OpenApi\Lint\Visitors\QueryParameterRule as QueryParameterRuleVi
 use function sprintf;
 
 /**
- * Reports query parameters with an array schema that do not explicitly set `style` or `explode`,
- * which can lead to ambiguous serialisation across different clients and servers.
+ * Reports array query parameters that do not explicitly set `style` or `explode`.
  */
 final class ParameterQueryArrayNoExplode implements Rule, QueryParameterRuleVisitor
 {
+    public string $id = 'parameter.query-array-no-explode';
+    public Severity $severity = Severity::Degraded;
+    public string $description = 'Array query parameter is missing explode: true.';
+
     /**
      * @return iterable<Finding>
      */
@@ -39,8 +43,8 @@ final class ParameterQueryArrayNoExplode implements Rule, QueryParameterRuleVisi
         $operation = $queryParameter->parent();
 
         yield new Finding(
-            ruleId: $this->id(),
-            level: $this->level(),
+            ruleId: $this->id,
+            severity: $this->severity,
             message: sprintf(
                 'Query parameter "%s" on %s %s has an array schema but does not set style or explode',
                 $queryParameter->name,
@@ -51,21 +55,6 @@ final class ParameterQueryArrayNoExplode implements Rule, QueryParameterRuleVisi
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return 'parameter.query-array-no-explode';
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 1;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return 'Array query parameter is missing explode: true.';
-    }
 }

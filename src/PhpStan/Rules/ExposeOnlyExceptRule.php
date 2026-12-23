@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\PhpStan\Rules;
 
+use Override;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Rules\Rule;
@@ -16,14 +17,14 @@ use Radiergummi\OpenApi\PhpStan\Support\AttributeHelpers;
 use function assert;
 
 /**
- * Flags `#[Expose]` usages that set both `only` and `except`. The attribute constructor itself
- * throws `LogicException` at runtime, but only when reflection reads the attribute — which is at
- * spec generation, not test time. This lifts the check to edit time.
+ * Flags `#[Expose]` usages that set both `only` and `except`, lifting the runtime `LogicException`
+ * to edit time.
  *
  * @implements Rule<Node\Attribute>
  */
 final class ExposeOnlyExceptRule implements Rule
 {
+    #[Override]
     public function getNodeType(): string
     {
         return Node\Attribute::class;
@@ -34,6 +35,7 @@ final class ExposeOnlyExceptRule implements Rule
      *
      * @throws ShouldNotHappenException
      */
+    #[Override]
     public function processNode(Node $node, Scope $scope): array
     {
         assert($node instanceof Node\Attribute);

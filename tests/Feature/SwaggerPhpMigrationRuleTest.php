@@ -10,13 +10,21 @@ use Psr\Log\LoggerInterface;
 use Radiergummi\OpenApi\Lint\LintOptions;
 use Radiergummi\OpenApi\Lint\LintResult;
 use Radiergummi\OpenApi\Lint\LintRunner;
-use Radiergummi\OpenApi\Plugins\SwaggerPhp\Stages\HarvestAuthoredAnnotationsStage;
+use Radiergummi\OpenApi\Plugins\SwaggerPhp\Lint\Fix\RedundantOaAnnotationFixer;
+use Radiergummi\OpenApi\Plugins\SwaggerPhp\Lint\OaRedundantWithInference;
 use Radiergummi\OpenApi\Plugins\SwaggerPhp\Support\AuthoredAnnotationScanner;
 use Radiergummi\OpenApi\Plugins\SwaggerPhp\SwaggerPhpPlugin;
-use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Generator\OpenApiGenerator;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\AttributeServer;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\DivergentRefParentData;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\EssentialAttributeData;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\PlainStructData;
 use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RedundantAnnotationController;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RedundantAttributeData;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RedundantDocblockData;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RefChildData;
+use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RefParentData;
 use Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\ServerController;
 
 uses()->group('openapi', 'plugin:spatie-data');
@@ -86,21 +94,21 @@ function responseRefFor(OA\OpenApi $document, string $needle): ?string
 // endregion
 
 it('leaves the affected operations unchanged once the redundant annotations are gone', function (): void {
-    // The "same API surface" invariant: removing the redundant annotations yields the
-    // inference-only control document, and the flagged operations' response schemas are identical
-    // between the harvested document and that control.
+    // The "same API surface" invariant: removing the redundant annotations yields the inferred view,
+    // and the flagged operations' response schemas are identical between the harvested document and
+    // the pre-merge operation retained off the same single generation.
     migrationRuleSetup();
 
     $harvested = app(OpenApiGenerator::class)->generate(app(SpecRegistry::class)->default(), 'testing');
-    $control = app(OpenApiGenerationOrchestrator::class)
-        ->inferenceOnly('default', [HarvestAuthoredAnnotationsStage::class], 'testing')
-        ->document;
+    $inference = retainedInferenceView();
 
-    expect(responseRefFor($control, 'redundant-attribute'))
-        ->not->toBeNull()
+    expect(inferredResponseRef($inference->operationForRoute('get', 'redundant-attribute')))
+        ->not
+        ->toBeNull()
         ->toBe(responseRefFor($harvested, 'redundant-attribute'))
-        ->and(responseRefFor($control, 'redundant-docblock'))
-        ->not->toBeNull()
+        ->and(inferredResponseRef($inference->operationForRoute('get', 'redundant-docblock')))
+        ->not
+        ->toBeNull()
         ->toBe(responseRefFor($harvested, 'redundant-docblock'));
 });
 
@@ -110,7 +118,7 @@ it('flags an attribute-shape annotation inference reproduces, under --only migra
     $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
 
     expect(migrationFindingClasses($result))
-        ->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RedundantAttributeData::class);
+        ->toContain(RedundantAttributeData::class);
 });
 
 it('flags a docblock-shape annotation inference reproduces, under --only migration.*', function (): void {
@@ -119,7 +127,7 @@ it('flags a docblock-shape annotation inference reproduces, under --only migrati
     $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
 
     expect(migrationFindingClasses($result))
-        ->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RedundantDocblockData::class);
+        ->toContain(RedundantDocblockData::class);
 });
 
 it('stays off an ordinary (default-level) lint run', function (): void {
@@ -142,14 +150,14 @@ it('is disabled as a family by --skip migration.*', function (): void {
 
 it('does not flag an annotation inference cannot reproduce', function (): void {
     // AttributeServer is a plain class: inference produces no component schema for it, so its
-    // authored #[OA\Schema] is load-bearing and must not be flagged.
+    // authored #[OA\Schema] is essential and must not be flagged.
     Route::get('/servers/{id}', [ServerController::class, 'show']);
     migrationRuleSetup();
 
     $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
 
     expect(migrationFindingClasses($result))
-        ->not->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\AttributeServer::class);
+        ->not->toContain(AttributeServer::class);
 });
 
 it('does not flag a class that has no authored annotation', function (): void {
@@ -160,19 +168,19 @@ it('does not flag a class that has no authored annotation', function (): void {
     $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
 
     expect(migrationFindingClasses($result))
-        ->not->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\PlainStructData::class);
+        ->not->toContain(PlainStructData::class);
 });
 
 it('keeps an annotation carrying a description inference cannot derive', function (): void {
     // Inference reproduces the shape but not the human-written description, so it does not subsume
     // the authored schema — the annotation stays.
-    Route::get('/load-bearing', [RedundantAnnotationController::class, 'loadBearing']);
+    Route::get('/essential', [RedundantAnnotationController::class, 'essential']);
     migrationRuleSetup();
 
     $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
 
     expect(migrationFindingClasses($result))
-        ->not->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\LoadBearingAttributeData::class);
+        ->not->toContain(EssentialAttributeData::class);
 });
 
 it('does not flag a schema another authored annotation still references by name', function (): void {
@@ -184,7 +192,31 @@ it('does not flag a schema another authored annotation still references by name'
     $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
 
     expect(migrationFindingClasses($result))
-        ->not->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RefChildData::class);
+        ->not->toContain(RefChildData::class);
+});
+
+it('flags a parent whose $ref the author named differently but whose target inference reproduces', function (): void {
+    // RefParentData's authored child $ref is `RefChild`; convention names the same class `RefChildData`.
+    // The oracle now follows both refs to their (equivalent) target schemas, so the parent is flagged.
+    Route::get('/ref-parent', [RedundantAnnotationController::class, 'refParent']);
+    migrationRuleSetup();
+
+    $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
+
+    expect(migrationFindingClasses($result))
+        ->toContain(RefParentData::class);
+});
+
+it('does not flag a parent whose divergently-named $ref target genuinely differs', function (): void {
+    // The authored child target (`DivergentChild`) carries a description inference cannot reproduce,
+    // so following the parent's $ref fails subsumption and the parent is kept.
+    Route::get('/divergent-ref-parent', [RedundantAnnotationController::class, 'divergentRefParent']);
+    migrationRuleSetup();
+
+    $result = app(LintRunner::class)->run(new LintOptions(only: ['migration.*']));
+
+    expect(migrationFindingClasses($result))
+        ->not->toContain(DivergentRefParentData::class);
 });
 
 it('expands a family glob configured in openapi.lint.enabled_rules', function (): void {
@@ -195,15 +227,15 @@ it('expands a family glob configured in openapi.lint.enabled_rules', function ()
     $result = app(LintRunner::class)->run(new LintOptions());
 
     expect(migrationFindingClasses($result))
-        ->toContain(\Radiergummi\OpenApi\Tests\Fixtures\SwaggerPhp\RedundantAttributeData::class);
+        ->toContain(RedundantAttributeData::class);
 });
 
 it('exposes its fixer and human-readable description', function (): void {
     migrationRuleSetup();
 
-    $rule = app(\Radiergummi\OpenApi\Plugins\SwaggerPhp\Lint\OaRedundantWithInference::class);
+    $rule = app(OaRedundantWithInference::class);
 
     expect($rule->fixer())
-        ->toBeInstanceOf(\Radiergummi\OpenApi\Plugins\SwaggerPhp\Lint\Fix\RedundantOaAnnotationFixer::class)
-        ->and($rule->description())->toContain('inference');
+        ->toBeInstanceOf(RedundantOaAnnotationFixer::class)
+        ->and($rule->description)->toContain('inference');
 });

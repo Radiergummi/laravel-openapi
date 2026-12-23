@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Rules\VisibilityAttributeNoOp;
 use Radiergummi\OpenApi\Support\Visibility\VisibilityMode;
 use Radiergummi\OpenApi\Support\Visibility\VisibilityResolver;
@@ -24,8 +25,9 @@ function visibilityNoOpFindings(VisibilityMode $mode, string $method): array
 it('has the correct rule id and level', function (): void {
     $rule = new VisibilityAttributeNoOp(new VisibilityResolver(VisibilityMode::Public));
 
-    expect($rule->id())->toBe('visibility.attribute-no-op')
-        ->and($rule->level())->toBe(2);
+    expect($rule->id)
+        ->toBe('visibility.attribute-no-op')
+        ->and($rule->severity)->toBe(Severity::Underspecified);
 });
 
 it('flags an unconditional #[Expose] under public-default visibility', function (): void {

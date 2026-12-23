@@ -6,13 +6,12 @@ namespace Radiergummi\OpenApi\Lint\Rules;
 
 use Override;
 use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\LintContext;
 use Radiergummi\OpenApi\Lint\SuppressionDirective;
-use Radiergummi\OpenApi\Lint\TreeIndex;
 use Radiergummi\OpenApi\Lint\Visitors\PostWalkRule;
-use Radiergummi\OpenApi\Plugins\Core\CorePlugin;
 
 use function sprintf;
 
@@ -21,18 +20,16 @@ use function sprintf;
  * add noise and may hide that a previous issue was resolved.
  *
  * Implements {@see PostWalkRule} because it needs the complete set of findings from all other
- * rules before it can determine which suppressions are stale. Intentionally excluded from the
- * RULES array in {@see CorePlugin}.
+ * rules before it can determine which suppressions are stale. Not registered in the default
+ * rule set; callers reference the ID via {@see self::ID}.
  */
 final class MetaSuppressionStale implements Rule, PostWalkRule
 {
-    /**
-     * Canonical rule ID.
-     *
-     * Exposed as a constant because this rule is not part of the registered rule set, so callers
-     * assembling the known-rule-ID list (the lint command, or tests building a {@see TreeIndex}
-     * directly) must reference it without instantiating the rule.
-     */
+    public string $id = self::ID;
+    public Severity $severity = Severity::Inconsistent;
+    public string $description = '#[IgnoreLint] directive did not suppress any finding.';
+
+    /** Not in the registered rule set, so callers reference the ID via this constant. */
     public const string ID = 'meta.suppression-stale';
 
     /**
@@ -59,8 +56,8 @@ final class MetaSuppressionStale implements Rule, PostWalkRule
             }
 
             yield new Finding(
-                ruleId: $this->id(),
-                level: $this->level(),
+                ruleId: $this->id,
+                severity: $this->severity,
                 message: sprintf(
                     'Suppression for %s did not suppress any finding — it may be stale',
                     $directive->ruleId,
@@ -87,21 +84,6 @@ final class MetaSuppressionStale implements Rule, PostWalkRule
         );
     }
 
-    #[Override]
-    public function id(): string
-    {
-        return self::ID;
-    }
 
-    #[Override]
-    public function level(): int
-    {
-        return 3;
-    }
 
-    #[Override]
-    public function description(): string
-    {
-        return '#[IgnoreLint] directive did not suppress any finding.';
-    }
 }
