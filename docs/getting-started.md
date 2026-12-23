@@ -45,7 +45,7 @@ from controller signatures and PHPDoc, and writes an OpenAPI 3.1 YAML file to
 
 | Command / Route | Purpose |
 |---|---|
-| `php artisan openapi:generate` | Regenerate the YAML. Pass a spec name to target one spec; `--output=path` overrides the destination (`-` for stdout); `--format=json` emits JSON; `--no-validate` skips the swagger-php validation pass (faster). |
+| `php artisan openapi:generate` | Regenerate the YAML. Pass a spec name to target one spec; `--output=path` overrides the destination (`-` for stdout); `--format=json` emits JSON; `--no-validate` skips the swagger-php validation pass (faster); `--source-map` also writes `<document>.map.json`, a [source map](troubleshooting.md#the-source-map-as-a-file) of the document. |
 | `php artisan openapi:lint` | Report documentation gaps. `--explain` makes each finding cite where the value it reports on comes from. |
 | `php artisan openapi:why <route>` | Explain why a route is included in (or excluded from) each defined spec. Accepts a route name or URI substring; `--for-env=` (short `-e`) overrides the environment for `#[Hide]`/`#[Expose]` evaluation; `--fields` additionally builds the operation and explains how each derived field (summary, success status, tags) got its value. The first stop when a route doesn't appear, or when a field's value surprises you. |
 | `php artisan openapi:explain <pointer>` | Explain where one value of the generated document comes from, given its JSON Pointer: the pipeline stage that wrote it, the controller action or component builder behind it, and for a derived operation field the source that won. `--spec=` picks the spec; `--json` prints the explanation as JSON. See [Troubleshooting](troubleshooting.md#where-does-this-value-in-the-spec-come-from). |

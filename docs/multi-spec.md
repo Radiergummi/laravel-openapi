@@ -157,6 +157,11 @@ php artisan openapi:generate --explain    # per-route inclusion decisions on std
 
 `--output=` requires a single spec name when multiple specs are configured.
 
+With `--source-map`, each spec gets its own
+[source map](troubleshooting.md#the-source-map-as-a-file) beside its document
+(`<output_path>.map.json`). A spec whose output is `-` cannot have one, so the
+run is refused before anything is written.
+
 ## Linting
 
 ```bash

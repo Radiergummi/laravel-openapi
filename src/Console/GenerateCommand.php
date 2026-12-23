@@ -14,6 +14,7 @@ use OpenApi\Context;
 use Radiergummi\OpenApi\Support\Diagnostics\PluginHintInspector;
 use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapArtifact;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
 use Radiergummi\OpenApi\Support\Spec\SpecDefinition;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
@@ -28,6 +29,8 @@ use UnexpectedValueException;
 use function app;
 use function array_filter;
 use function array_values;
+use function base_path;
+use function basename;
 use function config;
 use function count;
 use function dirname;
@@ -47,12 +50,16 @@ class GenerateCommand extends Command
      */
     private const array SUPPORTED_FORMATS = ['yaml', 'json'];
 
+    /** Appended to the document's path, so each document's map sits beside it under its name. */
+    private const string SOURCE_MAP_SUFFIX = '.map.json';
+
     protected $signature = 'openapi:generate
         {spec? : Name of the spec to generate. Omit to generate every defined spec.}
         {--output= : Override output path. Requires a single spec target. Use "-" for stdout.}
         {--format=yaml : Output format: yaml or json.}
         {--explain : Print one (route × spec) decision line per route on stderr.}
-        {--no-validate : Skip the swagger-php validation pass (faster; the document is machine-built and normally valid).}';
+        {--no-validate : Skip the swagger-php validation pass (faster; the document is machine-built and normally valid).}
+        {--source-map : Also write <document>.map.json, tracing every value to the stage, action or builder behind it (slower).}';
 
     protected $description = 'Generate an OpenAPI 3.1 document from the application\'s route definitions';
 
@@ -91,6 +98,21 @@ class GenerateCommand extends Command
             return self::FAILURE;
         }
 
+        $sourceMap = (bool) $this->option('source-map');
+
+        // Checked for every target before the first is generated, so a run that cannot finish
+        // writes nothing at all.
+        foreach ($sourceMap ? $targets : [] as $spec) {
+            if (($outputOverride ?? $spec->outputPath) === '-') {
+                new Factory($this->errorOutput())->error(
+                    "--source-map needs a file to write the map beside, but spec '{$spec->name}' "
+                    . 'goes to standard output. Pass --output=<file> or drop --source-map.',
+                );
+
+                return self::FAILURE;
+            }
+        }
+
         if ($explain) {
             $this->emitExplain($evaluator, $introspector, $registry->all());
         }
@@ -98,7 +120,14 @@ class GenerateCommand extends Command
         $this->emitPluginHints($pluginHints);
 
         foreach ($targets as $spec) {
-            $document = $orchestrator->generateOne($spec->name, app()->environment());
+            $document = $orchestrator->generateOne(
+                $spec->name,
+                app()->environment(),
+                recordSourceMap: $sourceMap,
+            );
+
+            // Read straight after the run it describes, before anything else touches its state.
+            $map = $sourceMap ? $orchestrator->recordedSourceMap() : null;
 
             if ($validate && !$this->validate($document)) {
                 return self::FAILURE;
@@ -120,6 +149,28 @@ class GenerateCommand extends Command
             if ($path !== '-') {
                 $this->components->info("OpenAPI document for spec '{$spec->name}' written to {$path}");
             }
+
+            if ($map === null) {
+                continue;
+            }
+
+            $mapPath = $path . self::SOURCE_MAP_SUFFIX;
+
+            try {
+                $this->writeOutput(
+                    $mapPath,
+                    new SourceMapArtifact($map, $spec->name, basename($path), base_path())->toJson(),
+                );
+            } catch (Throwable $exception) {
+                $this->components->error(
+                    "Failed to write the source map for spec '{$spec->name}' to {$mapPath}: "
+                    . $exception->getMessage(),
+                );
+
+                return self::FAILURE;
+            }
+
+            $this->components->info("Source map for spec '{$spec->name}' written to {$mapPath}");
         }
 
         return self::SUCCESS;
@@ -267,7 +318,9 @@ class GenerateCommand extends Command
             throw new RuntimeException("Output directory is not writable: {$path}");
         }
 
-        file_put_contents($path, $content);
+        if (file_put_contents($path, $content) === false) {
+            throw new RuntimeException("Could not write to {$path}");
+        }
     }
 
     // endregion
