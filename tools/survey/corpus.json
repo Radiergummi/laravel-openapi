@@ -10,7 +10,9 @@
       "apiPrefix": "/api",
       "php": "8.4",
       "publishedSpec": null,
-      "bootstrap": "bootstrap/advisingapp.sh"
+      "bootstrap": "bootstrap/advisingapp.sh",
+      "sourcePaths": ["app-modules"],
+      "bootstrapWrites": ["config/database.php"]
     },
     {
       "name": "AureusERP",
@@ -21,7 +23,8 @@
       "apiPrefix": "/admin/api/v1",
       "php": "8.4",
       "publishedSpec": null,
-      "bootstrap": "bootstrap/aureuserp.sh"
+      "bootstrap": "bootstrap/aureuserp.sh",
+      "sourcePaths": ["plugins"]
     },
     {
       "name": "Bagisto",
@@ -32,7 +35,8 @@
       "apiPrefix": "/api",
       "php": "8.4",
       "publishedSpec": null,
-      "bootstrap": "bootstrap/bagisto.sh"
+      "bootstrap": "bootstrap/bagisto.sh",
+      "sourcePaths": ["packages"]
     },
     {
       "name": "BookStack",

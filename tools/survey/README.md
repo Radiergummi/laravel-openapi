@@ -25,6 +25,8 @@ the remaining generalization work.
 | `typedness` | Architectural segmentation tier (`well-typed`, `mixed`, `dynamic`, `dynamic-fractal`) used by `typedness.php`. See [`well-typed-bar.md`](well-typed-bar.md) for the criteria. |
 | `publishedSpec` | Repo-relative path to the app's own published spec, or `null` |
 | `bootstrap` | Repo-relative path to the per-app bootstrap script |
+| `sourcePaths` | Optional. Extra repo-relative directories holding generation-relevant code, checked by the source-tree guard on top of `app`, `src`, `routes` and `config` (e.g. `packages` for a modular app) |
+| `bootstrapWrites` | Optional. Tracked files under those directories that the app's own bootstrap script edits, which the source-tree guard therefore ignores |
 
 The SHA pins results to a specific tree state. Re-running any app without
 changing its SHA reproduces the same baseline numbers. Bumping a SHA is
@@ -52,11 +54,14 @@ $WS/
   apps/<name>/repo/          a cloned app, pinned to a ref
   apps/<name>/runbook.md      per-app live log (stamped from runbook-template.md)
   apps/<name>/generated-spec.json, generate.log, lint.json, lint.log
+  results.json, manifest.json the last finished corpus run
+  .run-incomplete             present while a corpus run has not finished
   SCORECARD.md                headline results table (you maintain this)
 ```
 
-Everything under `$WS` is local-only and is never committed anywhere. The app
-code is never modified or committed — this is black-box.
+Everything under `$WS` is local-only and is never committed anywhere. The baseline
+never modifies app code — this is black-box. (The attribute-completion phase adds
+uncommitted scratch to it, which is why `corpus.sh` checks.)
 
 ## Prerequisites
 
@@ -71,6 +76,9 @@ code is never modified or committed — this is black-box.
 | Script | Role |
 |--------|------|
 | `corpus.sh [--only <name>]` | Runner + aggregator: iterates `corpus.json`, running clone → bootstrap → `run.sh` → `metrics.php` for each app. Writes `$WS/results.json` (per-app metrics) and `$WS/manifest.json` (provenance). |
+| `tree-state.php <corpus.json> <ws-dir> [<name>]` | Source-tree guard: lists every cloned app whose generation-relevant paths carry uncommitted changes and exits 3 if any does. `corpus.sh` runs it before measuring and reuses it for the manifest's `sourceTree` record. Read-only; safe to `require`. |
+| `snapshot.sh <dest-dir> <library-commit>` | Freezes a finished run (`results.json`, `manifest.json`, each app's specs and run records) into `<dest-dir>`. Refuses while a run is in progress or marked incomplete, and when the manifest's `libraryCommit` is not `<library-commit>`. |
+| `specdiff.php <baseline-dir> <candidate-dir> [--json]` | Leaf-level diff of the generated specs in two snapshots, with the per-boot churn masked: every differing JSON pointer, a count and the number of leaves compared. Exits 1 on any difference. `--self-test` runs its positive controls. Safe to `require`. |
 | `metrics.php <app-dir> [--prefix=/api] [--published=<spec>]` | Deterministic per-app metrics extractor. Reads `generated-spec.json`, `lint.json`, and `run.json` from `<app-dir>` and prints the metrics JSON. Safe to `require` in tests. |
 | `setup.sh <name> <repo-url> <ref>` | Shallow-clone an app at a pinned ref into `$WS/apps/<name>/repo` and stamp a runbook. Does not bootstrap the app (that step is app-specific, manual). |
 | `run.sh <name>` | Run `openapi:generate` + `openapi:lint` in the app; capture spec, logs, exit codes; print a scorecard line. A crash is captured as data, not aborted on. |
@@ -101,14 +109,135 @@ library always relinks to the current `$LIB`), runs the per-app bootstrap, runs
   run rewrites every entry; `--only <name>` **merges** — it replaces just that
   app's entry and preserves the rest, so it is a safe backfill.
 - **`manifest.json`** — provenance record: per-app pinned SHA + actual on-disk
-  HEAD SHA + the library commit actually installed into that app's vendor, the
-  library commit under test, and a run timestamp. The manifest covers the full
-  corpus regardless of `--only`.
+  HEAD SHA + the library commit actually installed into that app's vendor + the
+  app's `sourceTree` state (see below), the library commit under test, whether
+  the run was allowed onto modified trees (`allowDirty`), and a run timestamp.
+  The manifest covers the full corpus regardless of `--only`.
+
+### Modified app trees are refused
+
+The baseline is defined on **unmodified** source, but the annotation scratch a lift
+leaves in an app tree stays there until someone resets it. Before measuring
+anything, `corpus.sh` therefore checks every app it is about to run (just the one
+with `--only`) and **aborts** if any has modified, deleted or untracked files under
+`app/`, `src/`, `routes/`, `config/` or the app's `sourcePaths`, naming each app
+with its file count:
+
+```
+  Vito: 50 modified or untracked file(s) under app, src, routes, config
+error: the app trees listed above carry uncommitted source changes (annotation scratch?) — aborting, nothing was measured
+```
+
+It never resets the tree itself: the scratch is the product of an expensive lift,
+so throwing it away has to be a deliberate act. Pick one:
+
+- `survey-reset <app>` (from the survey skill) to discard the scratch and measure
+  the baseline. It restores tracked files; delete untracked ones by hand.
+- `SURVEY_ALLOW_DIRTY=1 tools/survey/corpus.sh …` to measure the modified trees on
+  purpose. The figures are then **not** baseline figures.
+
+Only those paths are inspected, so `.env`, sqlite files, caches and build output
+never trip the guard, and neither do the files the harness writes itself (the
+published `config/openapi.php`, plus each app's `bootstrapWrites`). If a bootstrap
+script starts editing another tracked source file, declare it in `bootstrapWrites`
+rather than reaching for `SURVEY_ALLOW_DIRTY`.
+
+Whether or not the opt-in was used, each manifest app entry records
+`sourceTree: {dirtyFiles, fingerprint}` (`null` when the app is not cloned).
+`fingerprint` is a SHA-256 over the dirty paths, their status and their content,
+`null` for a clean tree. `dirtyFiles: 0` everywhere is what makes a results file a
+baseline; two runs are a valid candidate-vs-baseline pair only when each app's
+fingerprint is the same in both. The state is read when the manifest is written.
+
+While a run is in flight `$WS/.run-incomplete` holds a line for it: its scope
+(`full`, or the `--only` app) and the library commit it intends to measure. The
+line is removed only after both files are written, so **while the marker exists,
+the aggregate is not from a finished run** — a run that was killed changes neither
+file, and leaves that app's artifacts half-written. The run's last line is
+`wrote …/results.json and …/manifest.json`; a background task that ended without
+printing it did not finish.
+
+The marker tracks every scope that is outstanding. A successful `--only A` removes
+only A's line, so an interrupted `--only B` keeps the marker in place until B (or
+the whole corpus) runs to the end. A whole-corpus run clears everything; an
+`--only` run never clears an interrupted whole-corpus run. The manifest's `scope`
+says whether the last finished run was `full` or a single app.
 
 A run holds an exclusive lock on `$WS` (`$WS/.survey.lock`): a second `corpus.sh`
 against the same workspace fails fast rather than racing on the shared aggregate
-and flipping each app's vendor link mid-generation. A stale lock left by a killed
-run is reclaimed automatically.
+and flipping each app's vendor link mid-generation. `snapshot.sh` takes the same
+lock. A stale lock left by a killed run is reclaimed automatically.
+
+## Comparing two runs
+
+`results.json` counts **fields** — paths, operations, schemas, findings. A change
+that adds, edits or removes a keyword *inside* an existing schema moves none of
+them, so two runs can have identical metrics and different specs. Comparing a
+candidate against a baseline therefore always takes both instruments, and the
+spec diff is not optional:
+
+```bash
+# with LIB on the baseline commit
+tools/survey/corpus.sh
+tools/survey/snapshot.sh "$WS/snapshots/baseline" <baseline-sha>
+
+# with LIB on the candidate commit
+tools/survey/corpus.sh
+tools/survey/snapshot.sh "$WS/snapshots/candidate" <candidate-sha>
+
+php tools/survey/specdiff.php "$WS/snapshots/baseline" "$WS/snapshots/candidate"
+```
+
+Always go through `snapshot.sh` instead of copying `$WS` by hand. It is the step
+that proves the aggregate belongs to the commit under test: it copies nothing
+while a run is in progress, while `.run-incomplete` exists, or when
+`manifest.json` names another `libraryCommit`. It holds the workspace lock from
+its first check to the end of the copy, so a `corpus.sh` started meanwhile fails
+fast instead of rewriting artifacts under it. Without it, a candidate run that
+was killed leaves the baseline's files in place, the "candidate" is the baseline,
+and the comparison is a perfect, meaningless pass.
+
+`specdiff.php` flattens every `generated-spec.json` and `generated-spec.stack.json`
+to JSON-pointer → leaf and lists each pointer whose leaf differs:
+
+```
+Koel  generated-spec.json  /components/schemas/AlbumResource/properties/id/minimum
+    - 0
+    + (absent)
+…
+masked livewire-hash: 24 in baseline, 24 in candidate
+documents compared: 22, not compared: 0
+differing leaves: 6 of 134210
+```
+
+Reading it:
+
+- **The denominator matters.** `0 of 134210` is a flat result; `0 of 0`, or a
+  document listed as `NOT COMPARED` (missing or not JSON on both sides, as for an
+  app that is `blocked-compat` in both runs), is no result for that document.
+  With nothing comparable at all it exits 2, never 0.
+- **Empty containers are leaves** (`{}` / `[]`), so `absent` → `type: []` shows up,
+  and scalars keep their JSON type (`1`, `1.0` and `"1"` differ). A list that
+  turned into an object with the same members (`["a","b"]` → `{"0":"a","1":"b"}`,
+  PHP's numeric-key serialisation hazard) is reported at the container's pointer
+  as `[…]` against `{…}`.
+- **Two kinds of per-boot churn are masked**, and the report counts how often each
+  mask fired: the Livewire endpoint hash (`livewire-<hex>` / `livewire_<hex>`, in
+  path keys, string values and the operationId derived from the path) and the
+  random suffix of an unnamed route's generated name (`generated_<16 chars>` /
+  `generated::<16 chars>`, in `operationId` values only). Anything else in the
+  same string is still compared. A token the masks do not recognise is reported as
+  a difference, so new churn shows up as noise to investigate, never as silence.
+- It refuses two snapshots of the **same run** (same `libraryCommit` and
+  `generatedAt`), warns when both measured the same commit, and warns per app when
+  the recorded `sourceTree` fingerprints differ, since then a difference may come
+  from the app code.
+- Arrays are compared by position, so an element inserted at the front of a list
+  reports every later element too.
+
+`php tools/survey/specdiff.php --self-test` checks that each mask hides only its
+own churn and that each of these shapes is detected. Run it after touching the
+masks.
 
 CI exposure is a manually-dispatched `survey` workflow
 (`.github/workflows/survey.yml`), milestone-gated. It is never triggered per-PR.
@@ -129,6 +258,7 @@ explicit permission or anonymization per that issue.
 
 1. **Baseline (these scripts).** Generate + lint on **unmodified** source; record
    robustness and coverage. Deterministic — the numbers come from here.
+   `corpus.sh` enforces "unmodified" (see *Modified app trees are refused*).
 2. **Attribute-completion (judgment).** Add the library's authoring attributes to
    the app's code (kept as uncommitted scratch) to close inference gaps, and
    measure the lift. See [`methodology.md`](methodology.md).
