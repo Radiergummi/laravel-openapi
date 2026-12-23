@@ -14,6 +14,8 @@ use Radiergummi\OpenApi\Console\GenerateCommand;
 use Radiergummi\OpenApi\Http\DocsController;
 use Radiergummi\OpenApi\Lint\ArrayFindingsCollector;
 use Radiergummi\OpenApi\Lint\FindingsCollector;
+use Radiergummi\OpenApi\Support\Provenance\SourceMap;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Support\Spec\SpecDefinition;
 use Radiergummi\OpenApi\Support\Spec\SpecRegistry;
 use ReflectionException;
@@ -57,6 +59,38 @@ final readonly class OpenApiGenerationOrchestrator
             $environment ?? $this->environment,
             $retainInferredView,
         );
+    }
+
+    /**
+     * Generates one spec with attribution switched on and returns the resulting source map.
+     *
+     * Kept apart from {@see generateOne()} because recording serialises the document after every
+     * stage: it is for a command answering "where does this come from", never for a normal run.
+     *
+     * @throws BindingResolutionException
+     * @throws InvalidArgumentException   if the named spec is not defined
+     * @throws ReflectionException
+     * @throws RuntimeException
+     * @throws UnexpectedValueException
+     * @throws UnsupportedException
+     */
+    public function explainOne(string $name, ?string $environment = null): SourceMap
+    {
+        $spec = $this->registry->get($name);
+
+        return $this->withFreshScopedState(function () use ($spec, $environment): SourceMap {
+            // Enabled after the reset, so it is this run's fresh recorder that listens.
+            $recorder = $this->container->make(SourceMapRecorder::class);
+            $recorder->enable();
+
+            $this->container
+                ->make(OpenApiGenerator::class)
+                ->generate($spec, $environment ?? $this->environment);
+
+            $components = $this->container->make(ComponentSchemaRegistry::class);
+
+            return $recorder->build($components->allProvenance(), $components->componentClassMap());
+        });
     }
 
     /**

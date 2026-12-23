@@ -25,6 +25,9 @@ use Radiergummi\OpenApi\Support\Generator\OperationIdDeriver;
 use Radiergummi\OpenApi\Support\Generator\OverrideMatcher;
 use Radiergummi\OpenApi\Support\Generator\TagDeriver;
 use Radiergummi\OpenApi\Support\Inclusion\InclusionEvaluator;
+use Radiergummi\OpenApi\Support\Provenance\JsonPointer;
+use Radiergummi\OpenApi\Support\Provenance\OperationOrigin;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Support\Routing\RouteIntrospector;
 use ReflectionClass;
 use ReflectionException;
@@ -54,6 +57,7 @@ final readonly class PathsStage implements SpecStage
         private InclusionEvaluator $evaluator,
         private Dispatcher $events,
         private FindingsCollector $findings,
+        private SourceMapRecorder $sourceMap,
         private TagDeriver $tagDeriver = new TagDeriver(),
         private OperationIdDeriver $operationIdDeriver = new OperationIdDeriver(),
     ) {}
@@ -154,10 +158,29 @@ final readonly class PathsStage implements SpecStage
 
             $context->bindAction($operationSchema, $verbAction);
 
-            OpenApiExtensions::applyOperationTransformers(
+            $operationContext = new OperationContext($verbAction, $method);
+
+            if (!$this->sourceMap->recording) {
+                OpenApiExtensions::applyOperationTransformers($operationSchema, $operationContext);
+
+                continue;
+            }
+
+            $pointer = JsonPointer::fromTokens($pathItem instanceof OA\Webhook
+                ? ['webhooks', (string) $pathItem->webhook, $method->value]
+                : ['paths', (string) $pathItem->path, $method->value]);
+
+            // The records describe the operation as built, so they are taken on either side of
+            // the transformers: what those change is no longer what the builder derived.
+            $this->sourceMap->recordOperation(
+                $pointer,
+                OperationOrigin::fromDescriptor($verbAction, $resolved->provenance),
                 $operationSchema,
-                new OperationContext($verbAction, $method),
             );
+
+            OpenApiExtensions::applyOperationTransformers($operationSchema, $operationContext);
+
+            $this->sourceMap->recordTransformedOperation($pointer, $operationSchema);
         }
     }
 

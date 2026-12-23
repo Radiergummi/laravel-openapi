@@ -5,6 +5,7 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Added
+- `openapi:explain <pointer>` explains where one value of the generated document comes from, given its JSON Pointer (path keys may be typed with plain slashes). It reports the pipeline stage that last wrote the value and any earlier one, the controller action behind an operation with file and line, the winning source and superseded candidates for a derived operation field, and the producer and source class of a component schema. A pointer the document lacks exits non-zero with the nearest existing node and, where one did, the stage that removed it. Attribution is recorded for this command only, so ordinary generation is unaffected. (#208)
 - Initial public release: OpenAPI 3.1 generation and documentation linting for Laravel.
 - Bundled Spatie Data plugin and FormRequest request-schema support.
 - `openapi:generate`, `openapi:lint`, `openapi:clear` artisan commands.
