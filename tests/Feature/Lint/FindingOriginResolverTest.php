@@ -270,6 +270,57 @@ it('cites nothing when the finding names a source location other than the operat
     'no location' => [null, null, true],
 ]);
 
+it('places a finding without a spec only when its file and line prove the action', function (
+    ?string $file,
+    ?int $line,
+    ?string $pointer,
+    bool $cited,
+): void {
+    $method = new ReflectionMethod(ResolverFixtureController::class, 'index');
+    $finding = new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: $file,
+            line: $line === null ? null : $method->getStartLine() + $line,
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/things',
+            jsonPointer: $pointer,
+        ),
+    );
+
+    $origin = new FindingOriginResolver()->resolveWithoutSpec($finding, ['default' => resolverMap()]);
+
+    expect($origin?->toArray()['pointer'] ?? null)->toBe($cited ? THINGS_OPERATION : null);
+})->with([
+    'the action itself' => [__FILE__, 0, null, true],
+    'another method of the file' => [__FILE__, 9, null, false],
+    'another file' => [__DIR__ . '/LintOriginTest.php', 0, null, false],
+    // Without both there is nothing to hold against the action, in whichever spec.
+    'a file without a line' => [__FILE__, null, null, false],
+    'a line without a file' => [null, 0, null, false],
+    'no location' => [null, null, null, false],
+    // A pointer says nothing without the document it points into.
+    'a pointer the map resolves' => [__FILE__, 0, '#' . THINGS_OPERATION . '/summary', false],
+]);
+
+it('places a finding without a spec in none of no maps', function (): void {
+    $finding = new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: __FILE__,
+            line: 1,
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/things',
+        ),
+    );
+
+    expect(new FindingOriginResolver()->resolveWithoutSpec($finding, []))->toBeNull();
+});
+
 it('looks a listed rule up under the member it reports on', function (string $ruleId, string $member): void {
     expect(data_get(resolveOrigin($ruleId, uri: '/resolver/complete'), 'pointer'))
         ->toBe("/paths/~1resolver~1complete/get/{$member}");

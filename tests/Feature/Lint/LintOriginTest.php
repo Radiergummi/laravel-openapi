@@ -22,14 +22,17 @@ use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\RootStage;
 use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Tests\Fixtures\AddressFixtureData;
+use Radiergummi\OpenApi\Tests\Fixtures\Lint\OriginPreBuildController;
 use ReflectionMethod;
 
 use function array_filter;
 use function array_keys;
 use function array_map;
+use function array_unique;
 use function array_values;
 use function json_decode;
 use function ksort;
+use function sort;
 
 use const JSON_THROW_ON_ERROR;
 
@@ -424,6 +427,218 @@ it('ignores the flag where no findings are printed', function (array $options): 
     '--check' => [['--check' => true, '--only' => 'summary.missing']],
     '--fix' => [['--fix' => true, '--only' => 'summary.missing']],
 ]);
+
+// endregion
+
+// region Findings raised before any spec is built
+
+it('cites the action behind a finding that names an operation but no spec', function (
+    string $ruleId,
+    string $action,
+): void {
+    RouteFacade::get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless'])
+        ->name('origin.contentless');
+    RouteFacade::get('/api/origin/unresolvable', [OriginPreBuildController::class, 'unresolvable'])
+        ->name('origin.unresolvable');
+
+    $finding = findingAt(lintFindingsAsJson(['--explain' => true]), $ruleId);
+
+    expect($finding['spec'])->toBeNull()
+        ->and($finding['origin'])->toBe([
+            'pointer' => "/paths/~1api~1origin~1{$action}/get",
+            'stages' => [],
+            'operation' => [
+                'action' => OriginPreBuildController::class . '::' . $action,
+                'file' => new ReflectionMethod(OriginPreBuildController::class, $action)->getFileName(),
+                'line' => new ReflectionMethod(OriginPreBuildController::class, $action)->getStartLine(),
+                'route' => "origin.{$action}",
+            ],
+            'field' => null,
+            'component' => null,
+        ]);
+})->with([
+    ['response.contentless-status-has-body', 'contentless'],
+    ['response.ref-unresolvable', 'unresolvable'],
+]);
+
+it('cites the action when every spec that holds the operation built it from that action', function (
+    string $ruleId,
+    string $action,
+): void {
+    // The named spec matches the routes and the default spec is a catch-all, so both hold them.
+    RouteFacade::get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless']);
+    RouteFacade::get('/api/origin/unresolvable', [OriginPreBuildController::class, 'unresolvable']);
+    config()->set('openapi.specs', ['mirror' => ['match' => ['prefix' => 'api/origin/*']]]);
+    app()->forgetScopedInstances();
+
+    $findings = lintFindingsAsJson(['--explain' => true]);
+    $finding = findingAt($findings, $ruleId);
+    $specs = array_values(array_unique(array_map(
+        static fn(array $other): ?string => $other['spec'],
+        array_filter(
+            $findings,
+            static fn(array $other): bool => ltrim((string) $other['location']['routeUri'], '/')
+                === "api/origin/{$action}",
+        ),
+    )));
+
+    sort($specs);
+
+    expect($specs)->toBe([null, 'default', 'mirror'])
+        ->and($finding['spec'])->toBeNull()
+        ->and($finding['origin']['operation']['action'])
+        ->toBe(OriginPreBuildController::class . '::' . $action);
+})->with([
+    ['response.contentless-status-has-body', 'contentless'],
+    ['response.ref-unresolvable', 'unresolvable'],
+]);
+
+it('finds the operation of a spec-less finding in the one spec that holds it', function (): void {
+    RouteFacade::get('/api/origin/pinned-contentless', [OriginPreBuildController::class, 'pinnedContentless']);
+    config()->set('openapi.specs', ['pinned' => ['match' => ['prefix' => 'no/such/prefix/*']]]);
+    app()->forgetScopedInstances();
+
+    $finding = findingAt(
+        lintFindingsAsJson(['--explain' => true]),
+        'response.contentless-status-has-body',
+    );
+
+    expect($finding['spec'])->toBeNull()
+        ->and($finding['origin']['operation']['action'])
+        ->toBe(OriginPreBuildController::class . '::pinnedContentless');
+});
+
+it('cites the action of a route pinned to an unknown spec beside a known one', function (): void {
+    // The route still has an operation, in the spec that exists.
+    RouteFacade::get('/api/origin/partly-pinned', [OriginPreBuildController::class, 'partlyPinned']);
+    config()->set('openapi.specs', ['pinned' => ['match' => ['prefix' => 'no/such/prefix/*']]]);
+    app()->forgetScopedInstances();
+
+    $finding = findingAt(lintFindingsAsJson(['--explain' => true]), 'spec.unknown-reference');
+
+    expect($finding['spec'])->toBeNull()
+        ->and($finding['origin']['operation']['action'])
+        ->toBe(OriginPreBuildController::class . '::partlyPinned')
+        ->and($finding['origin']['field'])->toBeNull()
+        ->and($finding['origin']['stages'])->toBe([]);
+});
+
+it('cites nothing for a spec-less finding whose spec was not built in this run', function (): void {
+    RouteFacade::get('/api/origin/pinned-contentless', [OriginPreBuildController::class, 'pinnedContentless']);
+    config()->set('openapi.specs', ['pinned' => ['match' => ['prefix' => 'no/such/prefix/*']]]);
+    app()->forgetScopedInstances();
+
+    $finding = findingAt(
+        lintFindingsAsJson(['--explain' => true, '--spec' => 'default']),
+        'response.contentless-status-has-body',
+    );
+
+    expect($finding)->not->toHaveKey('origin');
+});
+
+it('cites nothing for a spec-less finding on a route no document has an operation for', function (): void {
+    RouteFacade::get('/api/origin/orphaned', [OriginPreBuildController::class, 'orphanedContentless']);
+
+    $findings = lintFindingsAsJson(['--explain' => true]);
+
+    expect(findingAt($findings, 'spec.route-orphaned'))->not->toHaveKey('origin')
+        ->and(findingAt($findings, 'response.contentless-status-has-body'))->not->toHaveKey('origin');
+});
+
+it('cites nothing for a spec-less finding on a route another route\'s action was built for', function (): void {
+    // Two domains, one path and method: the document holds one operation for both routes.
+    RouteFacade::domain('one.example.test')
+        ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless']);
+    RouteFacade::domain('two.example.test')
+        ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentlessOnAnotherDomain']);
+
+    $actions = [];
+
+    foreach (lintFindingsAsJson(['--explain' => true]) as $finding) {
+        if ($finding['rule_id'] !== 'response.contentless-status-has-body') {
+            continue;
+        }
+
+        $declared = $finding['location']['line']
+            === new ReflectionMethod(OriginPreBuildController::class, 'contentless')->getStartLine()
+            ? 'contentless'
+            : 'contentlessOnAnotherDomain';
+        $actions[$declared] = $finding['origin']['operation']['action'] ?? null;
+    }
+
+    ksort($actions);
+
+    // Only the finding on the action the operation was built from is about that operation.
+    expect(array_keys($actions))->toBe(['contentless', 'contentlessOnAnotherDomain'])
+        ->and(array_values(array_filter($actions)))->toHaveCount(1)
+        ->and($actions['contentless'] ?? OriginPreBuildController::class . '::contentless')
+        ->toBe(OriginPreBuildController::class . '::contentless')
+        ->and(
+            $actions['contentlessOnAnotherDomain']
+                ?? OriginPreBuildController::class . '::contentlessOnAnotherDomain',
+        )->toBe(OriginPreBuildController::class . '::contentlessOnAnotherDomain');
+});
+
+it('cites nothing for a spec-less finding the specs place differently', function (): void {
+    // One action behind two routes of one path, each in a spec of its own: the maps name
+    // different routes for the operation, and the finding does not say which document it is about.
+    RouteFacade::domain('one.example.test')
+        ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless'])
+        ->middleware('origin.one')
+        ->name('origin.one');
+    RouteFacade::domain('two.example.test')
+        ->get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless'])
+        ->middleware('origin.two')
+        ->name('origin.two');
+    config()->set('openapi.specs', [
+        'one' => ['match' => ['middleware' => 'origin.one']],
+        'two' => ['match' => ['middleware' => 'origin.two']],
+    ]);
+    app()->forgetScopedInstances();
+
+    $findings = lintFindingsAsJson(['--explain' => true]);
+    $specLess = array_values(array_filter(
+        $findings,
+        static fn(array $finding): bool => $finding['rule_id'] === 'response.contentless-status-has-body',
+    ));
+    $routes = [];
+
+    foreach ($findings as $finding) {
+        if (isset($finding['origin']['operation']['route'], $finding['spec'])) {
+            $routes[$finding['spec']] = $finding['origin']['operation']['route'];
+        }
+    }
+
+    // The scoped findings prove the maps disagree; without that the assertion below is vacuous.
+    expect($routes['one'] ?? null)->toBe('origin.one')
+        ->and($routes['two'] ?? null)->toBe('origin.two')
+        ->and($specLess)->not->toBeEmpty();
+
+    foreach ($specLess as $finding) {
+        expect($finding)->not->toHaveKey('origin');
+    }
+});
+
+it('reports spec-less findings identically with and without origins', function (): void {
+    RouteFacade::get('/api/origin/contentless', [OriginPreBuildController::class, 'contentless']);
+    RouteFacade::get('/api/origin/unresolvable', [OriginPreBuildController::class, 'unresolvable']);
+
+    $plain = lintFindingsAsJson();
+    $withOrigins = array_map(
+        static function (array $finding): array {
+            unset($finding['origin']);
+
+            return $finding;
+        },
+        lintFindingsAsJson(['--explain' => true]),
+    );
+
+    expect($withOrigins)->toBe($plain)
+        ->and(findingAt($plain, 'response.contentless-status-has-body'))->not->toHaveKey('origin')
+        ->and(findingAt($plain, 'response.contentless-status-has-body')['spec'])->toBeNull()
+        ->and(findingAt($plain, 'response.ref-unresolvable'))->not->toHaveKey('origin')
+        ->and(findingAt($plain, 'response.ref-unresolvable')['spec'])->toBeNull();
+});
 
 // endregion
 
