@@ -137,6 +137,62 @@ it('flags a field record that one of the operation\'s own transformers overtook'
         ->and($status->fieldChangedBy)->toBeNull();
 });
 
+it('flags a list field a later stage only shortened', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+    $operation->tags = ['Users', 'Internal'];
+
+    $recorder->recordOperation('/paths/~1api~1users/get', new OperationOrigin(
+        action: null,
+        file: null,
+        line: null,
+        routeName: null,
+        fields: [new FieldProvenance('tags', 'Users, Internal', 'convention', 'from the controller')],
+    ), $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    $operation->tags = ['Users'];
+    $recorder->recordStage(OverridesStage::class, $document);
+
+    $map = $recorder->build([], []);
+
+    // The surviving element was never rewritten, so only the removal beside it gives this away.
+    expect($map->explain('/paths/api/users/get/tags')->stages)->toBe([PathsStage::class => 1])
+        ->and($map->explain('/paths/api/users/get/tags')->fieldChangedBy)->toBe(OverridesStage::class)
+        ->and($map->explain('/paths/api/users/get/tags/0')->fieldChangedBy)->toBe(OverridesStage::class);
+});
+
+it('judges staleness on the whole field when one element of it is asked about', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+    $operation->tags = ['Users', 'Internal'];
+
+    $recorder->recordOperation('/paths/~1api~1users/get', new OperationOrigin(
+        action: null,
+        file: null,
+        line: null,
+        routeName: null,
+        fields: [new FieldProvenance('tags', 'Users, Internal', 'convention', 'from the controller')],
+    ), $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    $operation->tags = ['Users', 'Public'];
+    $recorder->recordStage(OverridesStage::class, $document);
+
+    $untouched = $recorder->build([], [])->explain('/paths/api/users/get/tags/0');
+
+    expect($untouched->stages)->toBe([PathsStage::class => 1])
+        ->and($untouched->fieldChangedBy)->toBe(OverridesStage::class);
+});
+
 it('does not flag a field a transformer left alone', function (): void {
     $recorder = new SourceMapRecorder();
     $recorder->enable();

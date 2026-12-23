@@ -98,7 +98,7 @@ final readonly class SourceMap
             reference: $this->referenceOnPath($tokens),
             operation: $this->operationFor($tokens),
             field: $field,
-            fieldChangedBy: $field === null ? null : $this->changerOf($tokens, $stages),
+            fieldChangedBy: $field === null ? null : $this->changerOf($tokens),
             componentKey: $this->componentKeyFor($tokens),
             componentClass: $this->componentClasses[$this->componentKeyFor($tokens) ?? ''] ?? null,
             component: $this->componentProvenance[$this->componentKeyFor($tokens) ?? ''] ?? null,
@@ -112,13 +112,18 @@ final readonly class SourceMap
      * document transformer) or one of the operation's own transformers can replace the value
      * afterwards, leaving the record to describe one the document no longer has.
      *
-     * @param list<string>                        $tokens
-     * @param array<class-string<SpecStage>, int> $stages
+     * @param list<string> $tokens
      */
-    private function changerOf(array $tokens, array $stages): ?string
+    private function changerOf(array $tokens): ?string
     {
+        // Judged on the whole field, not on the node asked about: a list an override shortened
+        // keeps its surviving elements untouched, and an element asked about on its own says
+        // nothing of a sibling that was replaced.
+        $member = $tokens[3] ?? null;
+        $fieldRoot = JsonPointer::fromTokens(array_slice($tokens, 0, $member === 'responses' ? 5 : 4));
+
         $laterStage = array_find(
-            array_keys($stages),
+            array_keys($this->lastWritersUnder($fieldRoot)),
             static fn(string $stage): bool => $stage !== PathsStage::class,
         );
 
@@ -126,9 +131,15 @@ final readonly class SourceMap
             return $laterStage;
         }
 
+        foreach ($this->removals as $removed => $stage) {
+            if ($removed === $fieldRoot || str_starts_with($removed, $fieldRoot . '/')) {
+                return $stage;
+            }
+        }
+
         $transformed = $this->operationFor($tokens)->transformedMembers ?? [];
 
-        return in_array($tokens[3] ?? null, $transformed, strict: true) ? self::OPERATION_TRANSFORMER : null;
+        return in_array($member, $transformed, strict: true) ? self::OPERATION_TRANSFORMER : null;
     }
 
     /**
