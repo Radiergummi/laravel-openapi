@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Plugins\Core\ErrorContributors;
 
+use Closure;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Container\Attributes\Scoped;
 use Override;
@@ -25,6 +26,7 @@ use ReflectionNamedType;
 use ReflectionParameter;
 use Throwable;
 
+use function array_any;
 use function array_map;
 use function base_path;
 use function class_basename;
@@ -51,7 +53,11 @@ use function strtoupper;
 final readonly class ThrowsErrorContributor implements ErrorResponseContributor
 {
     /**
+     * `$otherContributors` yields the registered contributors but this one. It is resolved late,
+     * since they are built alongside it.
+     *
      * @param array<string, array{status: int, description: string}> $exceptionMap
+     * @param null|Closure(): list<ErrorResponseContributor>         $otherContributors
      */
     public function __construct(
         private FindingsCollector $findings,
@@ -59,6 +65,7 @@ final readonly class ThrowsErrorContributor implements ErrorResponseContributor
         private SoleThrowReader $soleThrowReader,
         #[Config('openapi.exception_responses', default: [])]
         private array $exceptionMap = [],
+        private ?Closure $otherContributors = null,
     ) {}
 
     /**
@@ -98,7 +105,11 @@ final readonly class ThrowsErrorContributor implements ErrorResponseContributor
 
         $implicit = $this->implicitThrow($descriptor);
 
-        return $implicit === null ? $descriptors : [...$descriptors, $implicit];
+        if ($implicit === null || $this->isSupplied($implicit->status, $descriptor, $descriptors)) {
+            return $descriptors;
+        }
+
+        return [...$descriptors, $implicit];
     }
 
     /**
@@ -132,6 +143,33 @@ final readonly class ThrowsErrorContributor implements ErrorResponseContributor
             exceptionClass: $class,
             description: (string) $entry['description'],
             action: $descriptor,
+            // The author declared nothing, so the description must not become the one every
+            // other operation shares for the status.
+            shareableDescription: false,
+        );
+    }
+
+    /**
+     * Whether a declared throw or another contributor already documents the status.
+     *
+     * An undeclared throw only fills a gap. What a form request, a route binding or a middleware
+     * says about the status describes a response that is served before the throw is reached, and
+     * this contributor runs ahead of them, so it has to ask instead of being overruled.
+     *
+     * @param list<ErrorDescriptor> $declared
+     */
+    private function isSupplied(int $status, ActionDescriptor $action, array $declared): bool
+    {
+        $others = $this->otherContributors === null ? [] : ($this->otherContributors)();
+        $supplied = $declared;
+
+        foreach ($others as $contributor) {
+            $supplied = [...$supplied, ...$contributor->contribute($action)];
+        }
+
+        return array_any(
+            $supplied,
+            static fn(ErrorDescriptor $descriptor): bool => $descriptor->status === $status,
         );
     }
 

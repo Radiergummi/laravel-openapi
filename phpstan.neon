@@ -48,6 +48,9 @@ parameters:
         # One action per shape of a throwing `never` body the lone-throw reader must match or
         # refuse: unreachable statements, a non-Throwable operand and `new static` are the point.
         - tests/Fixtures/NeverThrowFixtureController.php
+        # An HTTP exception whose constructor parameters are untyped on purpose: the reader has to
+        # treat such a parameter as one that may be the status.
+        - tests/Fixtures/NeverThrow/InterfaceStatusFixtureException.php
     tmpDir: .cache/phpstan
 
     editorUrl: 'phpstorm://open?file=%%file%%&line=%%line%%'

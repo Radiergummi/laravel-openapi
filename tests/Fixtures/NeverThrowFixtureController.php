@@ -6,23 +6,32 @@ namespace Radiergummi\OpenApi\Tests\Fixtures;
 
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Validation\Validator;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Controller;
 use Illuminate\Validation\ValidationException;
 use Radiergummi\OpenApi\Attributes\Response;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\Article;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\Concerns\RefusesFixtureRequests;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\FixedStatusFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\GoneFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\InheritedVariableStatusFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\InterfaceFixedFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\InterfaceStatusFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\MissingFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\ShortNameFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\StatusArgumentFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\TeapotFixtureException;
 use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\ValidationFixtureException;
+use Radiergummi\OpenApi\Tests\Fixtures\NeverThrow\VariableStatusFixtureException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException as Missing;
+use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Throwable;
 
+use function __;
 use function abort;
 use function report;
 use function response;
@@ -69,6 +78,41 @@ class NeverThrowFixtureController extends Controller
         throw new FixedStatusFixtureException();
     }
 
+    public function fixedStatusWithMessage(): never
+    {
+        throw new FixedStatusFixtureException(__('messages.payment'));
+    }
+
+    public function frameworkWithCode(): never
+    {
+        throw new NotFoundHttpException('gone', null, 503, ['X-Reason' => 'gone']);
+    }
+
+    public function laravelWithUntypedArguments(): never
+    {
+        throw new ThrottleRequestsException('slow down', null, [], 503);
+    }
+
+    public function variableStatusDefault(): never
+    {
+        throw new VariableStatusFixtureException();
+    }
+
+    public function variableStatusMessageOnly(): never
+    {
+        throw new VariableStatusFixtureException(__('messages.bad'));
+    }
+
+    public function variableStatusNamedMessage(): never
+    {
+        throw new VariableStatusFixtureException(message: 'bad');
+    }
+
+    public function interfaceBuiltByPhp(): never
+    {
+        throw new InterfaceFixedFixtureException('conflict', 503);
+    }
+
     public function aliased(): never
     {
         throw new Missing();
@@ -99,6 +143,47 @@ class NeverThrowFixtureController extends Controller
     public function validationWithValidator(): never
     {
         throw new ValidationException($this->validator);
+    }
+
+    /**
+     * @throws ConflictHttpException
+     */
+    public function declaredOther(): never
+    {
+        throw new NotFoundHttpException();
+    }
+
+    /**
+     * @throws NotFoundHttpException
+     */
+    public function declaredSameStatus(): never
+    {
+        throw new MissingFixtureException();
+    }
+
+    public function missing(): never
+    {
+        throw new MissingFixtureException();
+    }
+
+    public function afterFormRequest(SimpleFormRequest $request): never
+    {
+        throw new UnprocessableEntityHttpException();
+    }
+
+    public function afterBinding(Article $article): never
+    {
+        throw new NotFoundHttpException();
+    }
+
+    public function ordinaryForm(SimpleFormRequest $request): JsonResponse
+    {
+        return new JsonResponse();
+    }
+
+    public function ordinaryBinding(Article $article): JsonResponse
+    {
+        return new JsonResponse();
     }
 
     /**
@@ -213,6 +298,36 @@ class NeverThrowFixtureController extends Controller
     public function statusArgument(): never
     {
         throw new StatusArgumentFixtureException(503, 'x');
+    }
+
+    public function variableStatus(): never
+    {
+        throw new VariableStatusFixtureException('unavailable', 503);
+    }
+
+    public function variableStatusNamed(): never
+    {
+        throw new VariableStatusFixtureException(status: 503);
+    }
+
+    public function variableStatusUnpacked(): never
+    {
+        throw new VariableStatusFixtureException(...$this->arguments);
+    }
+
+    public function variableStatusInherited(): never
+    {
+        throw new InheritedVariableStatusFixtureException('unavailable', 503);
+    }
+
+    public function interfaceStatus(): never
+    {
+        throw new InterfaceStatusFixtureException(503);
+    }
+
+    public function interfaceStatusUntyped(): never
+    {
+        throw new InterfaceStatusFixtureException(fallback: 503);
     }
 
     public function validationWithResponse(): never
