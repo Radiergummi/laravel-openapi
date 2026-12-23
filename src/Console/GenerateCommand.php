@@ -212,10 +212,22 @@ class GenerateCommand extends Command
             E_USER_WARNING | E_USER_NOTICE | E_USER_DEPRECATED,
         );
 
+        // swagger-php types `multipleOf` as an integer, but JSON Schema allows any positive number
+        // and a decimal column needs a fractional one. Correct its table for this pass, so a valid
+        // document is not rejected, and put it back for anything else that reads it.
+        $declaredMultipleOfType = OA\Schema::$_types['multipleOf'] ?? null;
+        OA\Schema::$_types['multipleOf'] = 'number';
+
         try {
             $valid = $analysis->validate();
         } finally {
             restore_error_handler();
+
+            if ($declaredMultipleOfType === null) {
+                unset(OA\Schema::$_types['multipleOf']);
+            } else {
+                OA\Schema::$_types['multipleOf'] = $declaredMultipleOfType;
+            }
         }
 
         foreach ($warnings as $warning) {
