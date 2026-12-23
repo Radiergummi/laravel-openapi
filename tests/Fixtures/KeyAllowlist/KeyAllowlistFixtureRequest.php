@@ -28,6 +28,9 @@ final class KeyAllowlistFixtureRequest extends FormRequest
             'limits.*' => ['integer', 'max:100'],
             'limits.daily' => ['required'],
             'limits.monthly' => ['integer', 'max:500'],
+            'ratings' => ['array', new KeysInFixtureRule(['taste', 'price'])],
+            'ratings.*' => ['nullable', 'integer', 'max:5'],
+            'ratings.taste' => ['integer', 'max:3'],
         ];
     }
 }

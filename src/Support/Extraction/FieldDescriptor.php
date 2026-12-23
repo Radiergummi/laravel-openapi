@@ -297,26 +297,49 @@ final class FieldDescriptor
         FieldDescriptor $own,
         OA\Schema $target,
     ): void {
-        $shared = new OA\Schema([]);
-        $wildcard->applyTo($shared);
+        // Laravel merges the two rule lists into one, and `nullable` anywhere in it admits null:
+        // the one thing either side grants rather than demands, so it is settled for the pair.
+        $shared = self::schemaWithoutNullability($wildcard);
+        $specific = self::schemaWithoutNullability($own);
 
-        $specific = new OA\Schema([]);
-        $own->applyTo($specific);
+        if (self::disagree($shared, $specific)) {
+            $target->allOf = [$shared, $specific];
+        } else {
+            copy_schema_fields($shared, $target);
+            copy_schema_fields($specific, $target);
+        }
 
-        foreach (get_object_vars($specific) as $field => $value) {
-            $other = $shared->{$field};
+        if ($wildcard->nullable || $own->nullable) {
+            NullableSchema::applyTo($target);
+        }
+    }
 
-            // Keywords of one schema are already a conjunction. Only a keyword both sides set,
-            // each to its own value, needs the two kept apart.
+    private static function schemaWithoutNullability(FieldDescriptor $descriptor): OA\Schema
+    {
+        $required = clone $descriptor;
+        $required->nullable = false;
+
+        $schema = new OA\Schema([]);
+        $required->applyTo($schema);
+
+        return $schema;
+    }
+
+    /**
+     * Reports whether both schemas set one keyword, each to its own value. Short of that they can
+     * share a schema, whose keywords are a conjunction already.
+     */
+    private static function disagree(OA\Schema $first, OA\Schema $second): bool
+    {
+        foreach (get_object_vars($second) as $field => $value) {
+            $other = $first->{$field};
+
             if (is_schema_field($field, $value) && is_defined($other) && $other !== $value) {
-                $target->allOf = [$shared, $specific];
-
-                return;
+                return true;
             }
         }
 
-        copy_schema_fields($shared, $target);
-        copy_schema_fields($specific, $target);
+        return false;
     }
 
     /**

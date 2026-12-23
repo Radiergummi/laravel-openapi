@@ -922,6 +922,74 @@ it('holds a named property to both schemas where it disagrees with the wildcard'
         ->and($property->allOf[1]->maximum)->toBe(10);
 });
 
+// Laravel merges the wildcard's rules into the key's own list, where `nullable` on either side
+// admits null for the key.
+it('admits null on a named property when either its own rules or the wildcard do', function (
+    bool $wildcardNullable,
+    bool $ownNullable,
+): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+    $values->nullable = $wildcardNullable;
+
+    $own = new FieldDescriptor();
+    $own->type = 'integer';
+    $own->maximum = 10;
+    $own->nullable = $ownNullable;
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $values;
+    $descriptor->properties = ['a' => $own];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    $property = $target->properties[0];
+
+    expect($property->type)
+        ->toBe(['integer', 'null'])
+        ->and($property->maximum)->toBe(10)
+        ->and(isUndefined($property->allOf))->toBeTrue();
+})->with([
+    'wildcard only' => [true, false],
+    'own rules only' => [false, true],
+    'both' => [true, true],
+]);
+
+it('admits null beside the allOf of a named property that disagrees with a nullable wildcard', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+    $values->maximum = 5;
+    $values->nullable = true;
+
+    $own = new FieldDescriptor();
+    $own->type = 'integer';
+    $own->maximum = 10;
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a'];
+    $descriptor->items = $values;
+    $descriptor->properties = ['a' => $own];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    $property = $target->properties[0];
+    $inner = nonNullBranch($property->oneOf);
+
+    expect($property->oneOf)
+        ->toHaveCount(2)
+        ->and($inner->allOf)->toHaveCount(2)
+        ->and($inner->allOf[0]->type)->toBe('integer')
+        ->and($inner->allOf[0]->maximum)->toBe(5)
+        ->and($inner->allOf[1]->maximum)->toBe(10)
+        // The wildcard still admits null for the keys that have no rules of their own.
+        ->and($target->additionalProperties->type)->toBe(['integer', 'null']);
+});
+
 it('does not apply array element rules to the named properties of a plain object', function (): void {
     $element = new FieldDescriptor();
     $element->type = 'integer';

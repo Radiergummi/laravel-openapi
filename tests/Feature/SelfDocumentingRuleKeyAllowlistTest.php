@@ -122,6 +122,17 @@ it('holds a key with rules of its own to the wildcard rule under a key allowlist
         ->and(acceptsInstance($limits, (object) ['daily' => 1, 'yearly' => 365]))->toBeFalse();
 });
 
+it('admits null on a key with rules of its own when the wildcard rule is nullable', function (): void {
+    $ratings = keyAllowlistProperties()['ratings'];
+
+    expect(acceptsInstance($ratings, (object) ['taste' => null, 'price' => null]))
+        ->toBeTrue()
+        ->and(acceptsInstance($ratings, (object) ['taste' => 3, 'price' => 5]))->toBeTrue()
+        ->and(acceptsInstance($ratings, (object) ['taste' => 4]))->toBeFalse()
+        ->and(acceptsInstance($ratings, (object) ['price' => 6]))->toBeFalse()
+        ->and(acceptsInstance($ratings, (object) ['taste' => 'good']))->toBeFalse();
+});
+
 it('reads a bare array property of a Data class as an object under a key allowlist', function (): void {
     Route::post('/oa-fixture/key-allowlist-data', [KeyAllowlistFixtureController::class, 'storeData']);
 
