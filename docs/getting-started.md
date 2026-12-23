@@ -66,6 +66,8 @@ To include them, remove `SkipSelfRoutes::class` from `config('openapi.filters')`
 
 The routes Laravel registers on its own (the `/up` health check and the local
 disk's file routes) are excluded the same way, by `SkipFrameworkRoutes::class`.
+One exception: on Laravel 12 with `route:cache`, `/up` is documented (see
+[Framework routes and the route cache](config.md#framework-routes-and-the-route-cache)).
 
 Everything else in your route table is documented, web routes included. If the
 spec should cover only your API, scope it with a `match` rule on the spec
