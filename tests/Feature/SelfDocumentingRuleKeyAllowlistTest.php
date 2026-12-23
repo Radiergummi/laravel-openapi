@@ -93,3 +93,22 @@ it('emits an allowlist schema that enforces the value type and the key count', f
         ->and(acceptsInstance($weights, (object) ['huge' => 9]))->toBeFalse()
         ->and(acceptsInstance($weights, [1, 2]))->toBeFalse();
 });
+
+it('applies a wildcard rule under a key allowlist to a key with rules of its own', function (): void {
+    $limits = keyAllowlistProperties()['limits'];
+
+    expect($limits)->toEqual([
+        'type' => 'object',
+        'required' => ['daily'],
+        'properties' => ['daily' => ['type' => 'integer']],
+        'propertyNames' => ['enum' => ['daily', 'monthly']],
+        'additionalProperties' => ['type' => 'integer'],
+    ]);
+
+    expect(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 30]))
+        ->toBeTrue()
+        ->and(acceptsInstance($limits, (object) ['daily' => 'one']))->toBeFalse()
+        ->and(acceptsInstance($limits, (object) ['daily' => 1, 'monthly' => 'thirty']))->toBeFalse()
+        ->and(acceptsInstance($limits, (object) ['monthly' => 30]))->toBeFalse()
+        ->and(acceptsInstance($limits, (object) ['daily' => 1, 'yearly' => 365]))->toBeFalse();
+});

@@ -24,6 +24,9 @@ final class KeyAllowlistFixtureRequest extends FormRequest
             'flags' => [new KeysInFixtureRule(['beta'])],
             'weights' => ['array', 'min:1', 'max:2', new KeysInFixtureRule(['small', 'medium', 'large'])],
             'weights.*' => ['integer'],
+            'limits' => ['array', new KeysInFixtureRule(['daily', 'monthly'])],
+            'limits.*' => ['integer'],
+            'limits.daily' => ['required'],
         ];
     }
 }

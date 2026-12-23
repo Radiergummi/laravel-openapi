@@ -796,4 +796,52 @@ it('moves the value schema and key counts into the non-null branch of a nullable
         ->and(isUndefined($target->minProperties))->toBeTrue();
 });
 
+// `additionalProperties` does not reach a key that `properties` names, so a named key would
+// otherwise escape the wildcard rule Laravel applies to every value.
+it('applies the wildcard descriptor of an allowlist object to its named properties', function (): void {
+    $values = new FieldDescriptor();
+    $values->type = 'integer';
+    $values->maximum = 10;
+
+    $inheriting = new FieldDescriptor();
+    $inheriting->required = true;
+
+    $overriding = new FieldDescriptor();
+    $overriding->maximum = 5;
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->propertyNames = ['a', 'b', 'c'];
+    $descriptor->items = $values;
+    $descriptor->properties = ['a' => $inheriting, 'b' => $overriding];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    [$first, $second] = $target->properties;
+
+    expect($first->type)
+        ->toBe('integer')
+        ->and($first->maximum)->toBe(10)
+        ->and($second->type)->toBe('integer')
+        ->and($second->maximum)->toBe(5)
+        ->and($target->required)->toBe(['a'])
+        ->and($target->additionalProperties->type)->toBe('integer');
+});
+
+it('does not apply array element rules to the named properties of a plain object', function (): void {
+    $element = new FieldDescriptor();
+    $element->type = 'integer';
+
+    $descriptor = new FieldDescriptor();
+    $descriptor->type = 'object';
+    $descriptor->items = $element;
+    $descriptor->properties = ['a' => new FieldDescriptor()];
+
+    $target = new OA\Schema([]);
+    $descriptor->applyTo($target);
+
+    expect(isUndefined($target->properties[0]->type))->toBeTrue();
+});
+
 // endregion

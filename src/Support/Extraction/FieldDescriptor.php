@@ -207,6 +207,9 @@ final class FieldDescriptor
             $target->maxProperties = $this->maxProperties;
         }
 
+        // A wildcard under a key allowlist describes the values of a keyed array, not elements.
+        $itemsAreValues = $this->propertyNames !== null && $target->type === 'object';
+
         // Nested object properties. Emitted before the nullable block so they migrate into the
         // oneOf inner schema. In merge mode, only fill a bare placeholder.
         $canFillProperties = $overwrite
@@ -218,6 +221,13 @@ final class FieldDescriptor
 
             foreach ($this->properties as $name => $childDescriptor) {
                 $childProperty = new OA\Property(['property' => $name]);
+
+                // `additionalProperties` passes over a named key, so the wildcard's constraints
+                // are laid down here first and the key's own rules written over them.
+                if ($itemsAreValues) {
+                    $this->items?->applyTo($childProperty);
+                }
+
                 $childDescriptor->applyTo($childProperty);
                 $childProperties[] = $childProperty;
 
@@ -234,9 +244,6 @@ final class FieldDescriptor
         }
 
         $targetIsMap = $target->type === 'object' && is_defined($target->additionalProperties);
-
-        // A wildcard under a key allowlist describes the values of a keyed array, not elements.
-        $itemsAreValues = $this->propertyNames !== null && $target->type === 'object';
 
         if ($this->items !== null && !$targetIsMap && !$itemsAreValues) {
             if ($overwrite || is_undefined($target->items)) {

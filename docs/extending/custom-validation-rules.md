@@ -105,7 +105,8 @@ dimensions:
 - **Sibling rules follow the object reading.** `min`, `max`, `between` and `size` beside the `array`
   rule become `minProperties` / `maxProperties`, since Laravel counts the keys of a keyed array.
   A wildcard rule (`'dimensions.*' => ['integer']`) describes the values and is emitted as
-  `additionalProperties: { type: integer }`, not as array `items`.
+  `additionalProperties: { type: integer }`, not as array `items`. A key that also has rules of its
+  own (`dimensions.width`) starts from the wildcard's constraints and writes its own over them.
 - **Non-string names are dropped** and reported as `rule.invalid-property-name`; an allowlist left
   with no names is not emitted.
 
