@@ -87,10 +87,11 @@ final readonly class FindingOriginResolver
      *
      * Such a finding comes from a rule that reads the routes before any spec is built. It is about
      * an action, which no spec, one, or several may hold, so there is no map that is its own. An
-     * origin is cited only when the action proves the match: the finding must name a file and a
-     * line, which {@see self::resolve()} then requires to be those of the action the operation
-     * was built from. A pointer says nothing without the document it points into, so a finding
-     * carrying one is not placed, and neither is one that the maps place differently.
+     * origin is cited only when the route and the action prove the match: the finding must name a
+     * file and a line, which {@see self::resolve()} then requires to be those of the action the
+     * operation was built from, and the operation must have been built from the finding's own
+     * route. Every map that passes cites the same thing, so the first one is taken. A pointer says
+     * nothing without the document it points into, so a finding carrying one is not placed.
      *
      * @param iterable<SourceMap> $maps
      */
@@ -102,23 +103,17 @@ final readonly class FindingOriginResolver
             return null;
         }
 
-        $cited = null;
-
         foreach ($maps as $map) {
             $origin = $this->resolve($finding, $map);
 
-            if ($origin === null) {
-                continue;
+            // These locations are built from the route itself, so a missing name is an unnamed
+            // route and not a name left out: it only matches an operation built from one.
+            if ($origin !== null && $origin->routeName() === $location->routeName) {
+                return $origin;
             }
-
-            if ($cited !== null && $cited->toArray() !== $origin->toArray()) {
-                return null;
-            }
-
-            $cited = $origin;
         }
 
-        return $cited;
+        return null;
     }
 
     /**

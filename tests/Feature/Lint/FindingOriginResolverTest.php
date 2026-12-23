@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Tests\Feature\Lint;
 
+use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Route as RouteFacade;
 use OpenApi\Annotations as OA;
@@ -276,6 +277,9 @@ it('places a finding without a spec only when its file and line prove the action
     ?string $pointer,
     bool $cited,
 ): void {
+    // Discovery names every route it reads, so the map comes first and the finding names the
+    // route as a rule reading the routes would.
+    $map = resolverMap();
     $method = new ReflectionMethod(ResolverFixtureController::class, 'index');
     $finding = new Finding(
         ruleId: 'any.rule',
@@ -284,13 +288,14 @@ it('places a finding without a spec only when its file and line prove the action
         location: new FindingLocation(
             file: $file,
             line: $line === null ? null : $method->getStartLine() + $line,
+            routeName: RouteFacade::getRoutes()->match(Request::create('/resolver/things'))->getName(),
             routeMethod: HttpMethod::Get,
             routeUri: 'resolver/things',
             jsonPointer: $pointer,
         ),
     );
 
-    $origin = new FindingOriginResolver()->resolveWithoutSpec($finding, ['default' => resolverMap()]);
+    $origin = new FindingOriginResolver()->resolveWithoutSpec($finding, ['default' => $map]);
 
     expect($origin?->toArray()['pointer'] ?? null)->toBe($cited ? THINGS_OPERATION : null);
 })->with([
@@ -321,9 +326,10 @@ it('places a finding without a spec in none of no maps', function (): void {
     expect(new FindingOriginResolver()->resolveWithoutSpec($finding, []))->toBeNull();
 });
 
-it('places a finding without a spec nowhere when it names no route and the maps name two', function (): void {
+it('places a finding without a spec only in a map that built the operation from its route', function (): void {
     // One action behind two routes of one path, each in a spec of its own: the maps name
-    // different routes for the operation, and the finding does not say which one it is about.
+    // different routes for the operation. A finding built from a route names it, so one that
+    // names none is about an unnamed route, which neither operation was built from.
     RouteFacade::domain('one.example.test')
         ->get('/resolver/shared', [ResolverFixtureController::class, 'nested'])
         ->middleware('resolver.one')
@@ -359,10 +365,11 @@ it('places a finding without a spec nowhere when it names no route and the maps 
         'operation.route',
     );
 
-    expect($route(null, ['one' => $maps['one']]))->toBe('resolver.one')
-        ->and($route(null, ['two' => $maps['two']]))->toBe('resolver.two')
+    expect($route(null, ['one' => $maps['one']]))->toBeNull()
         ->and($route(null, $maps))->toBeNull()
+        ->and($route('resolver.one', $maps))->toBe('resolver.one')
         ->and($route('resolver.two', $maps))->toBe('resolver.two')
+        ->and($route('resolver.two', ['one' => $maps['one']]))->toBeNull()
         ->and($route('resolver.elsewhere', $maps))->toBeNull();
 });
 
