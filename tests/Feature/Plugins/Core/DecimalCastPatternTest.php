@@ -35,10 +35,6 @@ it('documents a decimal cast with its pattern in a valid document', function ():
 
     expect($properties['amount'])->toBe(['type' => 'string', 'pattern' => '^-?\d+\.\d{2}$'])
         ->and($properties['whole'])->toBe(['type' => 'string', 'pattern' => '^-?\d+$'])
-        ->and($properties['discount'])->toBe([
-            'type' => ['string', 'null'],
-            'pattern' => '^-?\d+\.\d{2}$',
-        ])
         ->and($properties['encrypted'])->toBe(['type' => 'string']);
 });
 

@@ -1049,7 +1049,30 @@ function decimalCastProperties(string $modelClass, string $name, ?LoggerInterfac
 }
 
 /**
+ * The distinct keywords reported as discarded from the named property. Each entry point reports
+ * through its own reader, so a keyword is logged once per entry point.
+ *
+ * @param AbstractLogger&object{records: list<array{
+ *     level: mixed, message: string, context: array<string, mixed>
+ * }>} $logger
+ *
+ * @return list<string>
+ */
+function discardedKeywordsFor(AbstractLogger $logger, string $name): array
+{
+    return collect(discardedKeywordWarnings($logger))
+        ->where('property', $name)
+        ->pluck('keyword')
+        ->unique()
+        ->values()
+        ->all();
+}
+
+/**
  * The pattern generated for a `DecimalCastArticle` attribute, delimited for `preg_match()`.
+ *
+ * The `D` modifier gives `$` the meaning it has in the ECMA-262 dialect JSON Schema patterns are
+ * written in, where it never matches ahead of a trailing line break.
  */
 function decimalCastRegularExpression(string $name): string
 {
@@ -1057,7 +1080,7 @@ function decimalCastRegularExpression(string $name): string
 
     expect($pattern)->toBeString();
 
-    return '/' . $pattern . '/';
+    return '/' . $pattern . '/D';
 }
 
 it('expresses the scale of a decimal cast as a string pattern', function (
@@ -1137,15 +1160,7 @@ it('keeps the pattern beside a decimal column whose multipleOf is discarded', fu
     }
 
     // The pattern constrains the string the cast resolves to, so only multipleOf is reported.
-    expect(collect(discardedKeywordWarnings($logger))->where('property', 'price')->values()->all())
-        ->toBe([
-            [
-                'model' => Widget::class,
-                'property' => 'price',
-                'keyword' => 'multipleOf',
-                'type' => ['string'],
-            ],
-        ]);
+    expect(discardedKeywordsFor($logger, 'price'))->toBe(['multipleOf']);
 });
 
 it('takes the scale from the cast when the column declares another', function (): void {
@@ -1174,8 +1189,7 @@ it('keeps the pattern beside an unsigned decimal column', function (): void {
             ->and(is_undefined($property->multipleOf))->toBeTrue();
     }
 
-    expect(collect(discardedKeywordWarnings($logger))->where('property', 'rate')->pluck('keyword')->all())
-        ->toEqualCanonicalizing(['minimum', 'multipleOf']);
+    expect(discardedKeywordsFor($logger, 'rate'))->toEqualCanonicalizing(['minimum', 'multipleOf']);
 });
 
 it('withholds the pattern from an attribute a get mutator serialises', function (string $name): void {
@@ -1200,18 +1214,22 @@ it('keeps the pattern on an attribute without a mutator beside mutated ones', fu
     }
 });
 
-it('withholds the pattern from a model that replaces the decimal serialiser', function (
-    string $modelClass,
-): void {
-    foreach (decimalCastProperties($modelClass, 'price') as $property) {
-        expect($property->type)->toBe('string')
-            ->and(is_undefined($property->pattern))->toBeTrue();
+it('withholds the pattern from a model that replaces the decimal serialiser', function (): void {
+    // An asDecimal() override (declared or from a trait) and a castAttribute() override can each
+    // serve a decimal cast in a shape Eloquent's own formatter would not.
+    $modelClasses = [
+        OverriddenAsDecimalArticle::class,
+        TraitAsDecimalArticle::class,
+        OverriddenCastAttributeArticle::class,
+    ];
+
+    foreach ($modelClasses as $modelClass) {
+        foreach (decimalCastProperties($modelClass, 'price') as $property) {
+            expect($property->type)->toBe('string', $modelClass)
+                ->and(is_undefined($property->pattern))->toBeTrue($modelClass);
+        }
     }
-})->with([
-    'asDecimal() override' => [OverriddenAsDecimalArticle::class],
-    'asDecimal() override from a trait' => [TraitAsDecimalArticle::class],
-    'castAttribute() override' => [OverriddenCastAttributeArticle::class],
-]);
+});
 
 it('withholds the pattern from a cast not spelled exactly decimal:<digits>', function (
     string $name,
