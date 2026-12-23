@@ -338,9 +338,9 @@ it('wraps a typeless schema that does carry a constraint', function (): void {
 
 // endregion
 
-// region Empty type array: neither widened nor split, both of which yield a null-only schema
+// region Empty keyword arrays: illegal ones are dropped, vacuous ones justify no wrapper
 
-it('leaves a schema whose type is an empty array untouched', function (): void {
+it('drops an empty type array rather than widening or wrapping it', function (): void {
     $target = new OA\Schema(['type' => []]);
     NullableSchema::applyTo($target);
 
@@ -348,16 +348,16 @@ it('leaves a schema whose type is an empty array untouched', function (): void {
     // type array vanishes inside the wrapper, leaving oneOf: [{}, {type: 'null'}], whose first
     // branch matches null too, so exactly-one fails and null is the one value rejected.
     expect($target->type)
-        ->toBe([])
+        ->toBe(Generator::UNDEFINED)
         ->and($target->oneOf)->toBe(Generator::UNDEFINED);
 });
 
-it('leaves an empty type array untouched through wrap() as well', function (): void {
+it('drops an empty type array through wrap() without mutating the input', function (): void {
     $schema = new OA\Schema(['type' => []]);
     $result = NullableSchema::wrap($schema);
 
     expect($result->type)
-        ->toBe([])
+        ->toBe(Generator::UNDEFINED)
         ->and($result->oneOf)->toBe(Generator::UNDEFINED)
         ->and($schema->type)->toBe([]);
 });
@@ -367,7 +367,7 @@ it('keeps documentation on a schema whose type is an empty array', function (): 
     NullableSchema::applyTo($target);
 
     expect($target->type)
-        ->toBe([])
+        ->toBe(Generator::UNDEFINED)
         ->and($target->oneOf)->toBe(Generator::UNDEFINED)
         ->and($target->description)->toBe('Anything at all.');
 });
@@ -379,10 +379,44 @@ it('still splits when an empty type array accompanies a real constraint', functi
     // The empty type array justifies no wrapper of its own, but it must not suppress one either.
     expect($target->minLength)
         ->toBe(Generator::UNDEFINED)
-        ->and($target->type)->toBe([])
+        ->and($target->type)->toBe(Generator::UNDEFINED)
         ->and($target->oneOf)->toHaveCount(2)
         ->and($target->oneOf[0]->minLength)->toBe(3)
+        ->and($target->oneOf[0]->type)->toBe(Generator::UNDEFINED)
         ->and($target->oneOf[1]->type)->toBe('null');
+});
+
+it('still widens a scalar type that an empty composition array accompanies', function (): void {
+    $target = new OA\Schema(['type' => 'string', 'oneOf' => []]);
+    NullableSchema::applyTo($target);
+
+    expect($target->type)
+        ->toBe(['string', 'null'])
+        ->and($target->oneOf)->toBe(Generator::UNDEFINED);
+});
+
+it('wraps an empty enum, which matches nothing and so is null-only once nullable', function (): void {
+    $target = new OA\Schema(['enum' => []]);
+    NullableSchema::applyTo($target);
+
+    expect($target->enum)
+        ->toBe(Generator::UNDEFINED)
+        ->and($target->oneOf)->toHaveCount(2)
+        ->and($target->oneOf[0]->enum)->toBe([])
+        ->and($target->oneOf[1]->type)->toBe('null');
+});
+
+it('moves a vacuous empty keyword into a wrapper another keyword justifies', function (): void {
+    $target = new OA\Schema(['type' => 'object', 'properties' => [], 'required' => []]);
+    NullableSchema::applyTo($target);
+
+    expect($target->properties)
+        ->toBe(Generator::UNDEFINED)
+        ->and($target->required)->toBe(Generator::UNDEFINED)
+        ->and($target->oneOf)->toHaveCount(2)
+        ->and($target->oneOf[0]->type)->toBe('object')
+        ->and($target->oneOf[0]->properties)->toBe([])
+        ->and($target->oneOf[0]->required)->toBe([]);
 });
 
 // endregion
@@ -393,16 +427,32 @@ it('still splits when an empty type array accompanies a real constraint', functi
 // 3.0-style and drops a multi-member type array entirely, so every candidate output collapses to the
 // same bytes and the assertion stops discriminating.
 
-it('emits an empty type array unchanged in a 3.1 document', function (): void {
-    $target = new OA\Schema(['type' => [], '_context' => new Context(['version' => '3.1.0'])]);
+it('emits nothing for an illegal empty array keyword in a 3.1 document', function (string $keyword): void {
+    $target = new OA\Schema([$keyword => [], '_context' => new Context(['version' => '3.1.0'])]);
     NullableSchema::applyTo($target);
 
-    // Both near misses are visible here: widening emits {"type":["null"]} and splitting emits
-    // {"oneOf":[{},{"type":"null"}]}.
-    expect(json_encode($target))->toBe('{"type":[]}');
-});
+    // The near misses are all visible here: handing it back emits the illegal keyword, widening an
+    // empty type emits {"type":["null"]}, and splitting emits a oneOf that rejects null or
+    // admits nothing else.
+    expect(json_encode($target))->toBe('{}');
+})->with(['type', 'allOf', 'anyOf', 'oneOf']);
 
-it('emits the empty type array on the outer node of a nullable $ref (existing behaviour)', function (): void {
+it('emits a vacuous empty keyword unwrapped in a 3.1 document', function (
+    string $keyword,
+    string $rendered,
+): void {
+    $target = new OA\Schema([$keyword => [], '_context' => new Context(['version' => '3.1.0'])]);
+    NullableSchema::applyTo($target);
+
+    // A wrapper here is oneOf: [<matches everything>, {type: 'null'}]: null matches both branches,
+    // so the nullable schema would reject exactly null.
+    expect(json_encode($target))->toBe($rendered);
+})->with([
+    'required' => ['required', '{"required":[]}'],
+    'properties' => ['properties', '{"properties":{}}'],
+]);
+
+it('emits a clean wrapper for a nullable $ref beside an empty type array', function (): void {
     $target = new OA\Schema([
         'ref' => '#/components/schemas/MyModel',
         'type' => [],
@@ -410,12 +460,21 @@ it('emits the empty type array on the outer node of a nullable $ref (existing be
     ]);
     NullableSchema::applyTo($target);
 
-    // Pins what happens today rather than what should: a $ref always splits, so the widening guard
-    // never runs and the empty type array stays outside the wrapper instead of vanishing inside it,
-    // adding a stray keyword a plain nullable $ref does not carry. Consistent with the composite
-    // case above, and unreachable from any producer, so it is recorded rather than chased.
+    // A $ref always splits and never reaches the widening step, so the empty type array has to be
+    // dropped before that decision or it survives on the outer node beside the wrapper.
     expect(json_encode($target))
-        ->toBe('{"type":[],"oneOf":[{"$ref":"#\/components\/schemas\/MyModel"},{"type":"null"}]}');
+        ->toBe('{"oneOf":[{"$ref":"#\/components\/schemas\/MyModel"},{"type":"null"}]}');
+});
+
+it('emits a null-only wrapper when an empty enum sits beside an empty type array', function (): void {
+    $target = new OA\Schema([
+        'type' => [],
+        'enum' => [],
+        '_context' => new Context(['version' => '3.1.0']),
+    ]);
+    NullableSchema::applyTo($target);
+
+    expect(json_encode($target))->toBe('{"oneOf":[{"enum":[]},{"type":"null"}]}');
 });
 
 // endregion

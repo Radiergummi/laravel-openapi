@@ -7,6 +7,8 @@ namespace Radiergummi\OpenApi\Support\Generator;
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
 
+use function array_any;
+use function array_filter;
 use function get_object_vars;
 use function in_array;
 use function is_array;
@@ -14,6 +16,8 @@ use function is_string;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_schema_field;
 use function Radiergummi\OpenApi\is_undefined;
+
+use const ARRAY_FILTER_USE_BOTH;
 
 /**
  * OAS 3.1-compatible nullable schema wrapping (OAS 3.1 removed `nullable`), and the single owner
@@ -28,10 +32,12 @@ use function Radiergummi\OpenApi\is_undefined;
  *   check requires.
  * - A schema carrying no constraints at all is left untouched: it already permits null, and a
  *   `oneOf` would in fact forbid it, since null matches both branches and exactly-one then fails.
- * - An empty `type` array is degenerate input this rule can neither widen nor wrap, so it is
- *   returned exactly as supplied (`type: []`), for spec validation to report: widening appends to
- *   nothing and yields `type: ['null']`, which looks valid but admits only null, and wrapping
- *   renders as `oneOf: [{}, {type: 'null'}]`, which rejects null instead.
+ *   The same holds for a schema whose only constraints are empty and match everything
+ *   (`required: []`, `properties: {}`): they move into a wrapper another keyword justifies, but
+ *   never justify one themselves.
+ * - An empty `type`, `allOf`, `anyOf` or `oneOf` array is illegal JSON Schema (each requires at
+ *   least one member), so it is dropped before anything else is decided. It can then neither be
+ *   widened into `type: ['null']`, which admits only null, nor carried into a wrapper, nor emitted.
  * - A schema that already permits null (a `'null'` type, or a `oneOf`/`anyOf` branch typed `null`)
  *   is likewise left untouched, so applying the rule twice is the same as applying it once.
  *
@@ -68,6 +74,15 @@ final class NullableSchema
      */
     private const array ANNOTATION_CARRIERS = ['attachables', 'encoding'];
 
+    /** Keywords the JSON Schema meta-schema requires to hold at least one member when an array. */
+    private const array NON_EMPTY_ARRAY_KEYWORDS = ['allOf', 'anyOf', 'oneOf', 'type'];
+
+    /**
+     * Keywords that are legal when empty and then match every instance, null included. An empty
+     * `enum` is deliberately absent: it matches nothing, so a nullable one really is null-only.
+     */
+    private const array VACUOUS_WHEN_EMPTY = ['properties', 'required'];
+
     /** @codeCoverageIgnore */
     private function __construct() {}
 
@@ -90,6 +105,8 @@ final class NullableSchema
      */
     public static function applyTo(OA\Schema $target): void
     {
+        self::dropIllegalEmptyArrays($target);
+
         // Applying the rule twice would nest the wrapper, and null then matches both outer
         // branches: `oneOf` demands exactly one, so the schema would accept nothing at all.
         if (self::isAlreadyNullable($target)) {
@@ -102,6 +119,26 @@ final class NullableSchema
         }
 
         self::split($target);
+    }
+
+    /**
+     * Removes every keyword holding an empty array where the meta-schema demands a member.
+     *
+     * Whatever such a keyword was meant to say, emitting it fails spec validation, and no later
+     * step can place it correctly: this rule is the last to touch the schema.
+     */
+    private static function dropIllegalEmptyArrays(OA\Schema $target): void
+    {
+        foreach (get_object_vars($target) as $field => $value) {
+            if (self::isIllegalEmptyArray($field, $value)) {
+                $target->{$field} = Generator::UNDEFINED;
+            }
+        }
+    }
+
+    private static function isIllegalEmptyArray(string $field, mixed $value): bool
+    {
+        return $value === [] && in_array($field, self::NON_EMPTY_ARRAY_KEYWORDS, strict: true);
     }
 
     /**
@@ -143,7 +180,7 @@ final class NullableSchema
     /**
      * Widens a `type` consisting of nothing but scalars to include `'null'`, in place.
      *
-     * Returns false when the type is structured, mixed, empty, or absent, meaning the schema needs
+     * Returns false when the type is structured, mixed, or absent, meaning the schema needs
      * the `oneOf` split instead.
      */
     private static function widenType(OA\Schema $target): bool
@@ -160,7 +197,7 @@ final class NullableSchema
             return true;
         }
 
-        if (!is_defined($type) || !is_array($type) || $type === []) {
+        if (!is_defined($type) || !is_array($type)) {
             return false;
         }
 
@@ -176,18 +213,15 @@ final class NullableSchema
     }
 
     /**
-     * Reports whether a field is a `type` carrying an empty array.
+     * Reports whether a constraint keyword is one that cannot justify a wrapper on its own.
      *
-     * That is degenerate input rather than an absent constraint: the array form means "one of these
-     * types", an empty list offers none, and the meta-schema requires it non-empty. Neither
-     * transformation salvages it, so it stays on the node exactly as supplied and spec validation
-     * can report it. Widening leaves `type: ['null']`, admitting only null; moving it into the
-     * wrapper makes it vanish (a bare inner schema serialises 3.0-style, which filters an empty type
-     * array out), leaving `oneOf: [{}, {type: 'null'}]`, which rejects null instead.
+     * Placement and justification are separate decisions: every constraint moves into the inner
+     * branch, but a branch built from nothing except these would match null as well, and null
+     * matching both branches is exactly what `oneOf` rejects.
      */
-    private static function isEmptyTypeArray(string $field, mixed $value): bool
+    private static function isVacuous(string $field, mixed $value): bool
     {
-        return $field === 'type' && $value === [];
+        return $value === [] && in_array($field, self::VACUOUS_WHEN_EMPTY, strict: true);
     }
 
     /**
@@ -199,27 +233,29 @@ final class NullableSchema
      */
     private static function split(OA\Schema $target): void
     {
-        $inner = new OA\Schema([]);
-        $moved = false;
+        $constraints = array_filter(
+            get_object_vars($target),
+            static fn(mixed $value, string $field): bool => is_schema_field($field, $value)
+                && !in_array($field, self::DOCUMENTATION_KEYWORDS, strict: true)
+                && !in_array($field, self::ANNOTATION_CARRIERS, strict: true),
+            ARRAY_FILTER_USE_BOTH,
+        );
 
-        foreach (get_object_vars($target) as $field => $value) {
-            if (
-                !is_schema_field($field, $value)
-                || self::isEmptyTypeArray($field, $value)
-                || in_array($field, self::DOCUMENTATION_KEYWORDS, strict: true)
-                || in_array($field, self::ANNOTATION_CARRIERS, strict: true)
-            ) {
-                continue;
-            }
-
-            $inner->{$field} = $value;
-            $target->{$field} = Generator::UNDEFINED;
-            $moved = true;
-        }
+        $justified = array_any(
+            $constraints,
+            static fn(mixed $value, string $field): bool => !self::isVacuous($field, $value),
+        );
 
         // An unconstrained schema already permits null; wrapping it would reject null instead.
-        if (!$moved) {
+        if (!$justified) {
             return;
+        }
+
+        $inner = new OA\Schema([]);
+
+        foreach ($constraints as $field => $value) {
+            $inner->{$field} = $value;
+            $target->{$field} = Generator::UNDEFINED;
         }
 
         $target->oneOf = [
