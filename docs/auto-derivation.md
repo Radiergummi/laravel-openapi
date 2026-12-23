@@ -371,10 +371,12 @@ Eloquent's own decimal cast may not be what formats the served value:
   treated the same way.
 - **The model declares its own `asDecimal()` or `castAttribute()`**, directly or
   through a trait, since either can format the value differently.
-- **The cast is not spelled exactly `decimal:<digits>`.** Eloquent matches the
-  cast string case-sensitively, so `Decimal:2`, `decimal: 2`, `decimal:2,3` and a
-  bare `decimal` are not decimal casts to it, and `encrypted:decimal:2` applies
-  no decimal formatting at all.
+- **The cast is not spelled exactly `decimal:<digits>`.** Only that spelling is
+  certain to serve the scale the generator reads. Eloquent matches the cast
+  case-sensitively, so `Decimal:2` gets no decimal formatting, and neither does
+  `encrypted:decimal:2`. Looser spellings Eloquent still accepts or rejects at
+  runtime (`decimal: 2`, `decimal:2,3`, a bare `decimal`) are withheld out of
+  caution.
 
 One case is beyond reflection: casts swapped at runtime with `mergeCasts()` or
 `withCasts()`. They are invisible to the generator and invalidate every

@@ -31,6 +31,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\DescribedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\EncryptedCastArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\InheritedAsDecimalArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\InheritedCastAttributeArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\JsonColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\NullableColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenAsDecimalArticle;
@@ -1098,6 +1099,7 @@ it('expresses the scale of a decimal cast as a string pattern', function (
     'no fraction' => ['whole', '^-?\d+$'],
     'multi-digit scale' => ['precise', '^-?\d+\.\d{10}$'],
     'zero-padded scale' => ['padded', '^-?\d+\.\d{2}$'],
+    'zero-padded zero scale' => ['padded_whole', '^-?\d+$'],
 ]);
 
 it('generates a pattern every value Eloquent serialises under the cast matches', function (
@@ -1132,6 +1134,7 @@ it('generates a pattern every value Eloquent serialises under the cast matches',
     'no fraction, rounding to zero' => ['whole', '-0.4', '0'],
     'no fraction, rounding away from zero' => ['whole', '-0.5', '-1'],
     'no fraction, float' => ['whole', 12.5, '13'],
+    'zero-padded zero scale' => ['padded_whole', '12.3456', '12'],
 ]);
 
 it('generates a pattern that rejects what the cast never serialises', function (
@@ -1223,14 +1226,14 @@ it('keeps the pattern on an attribute no get mutator serialises', function (stri
 ]);
 
 it('withholds the pattern from a model that replaces the decimal serialiser', function (): void {
-    // An asDecimal() override (declared, from a trait or inherited from an application base model)
-    // and a castAttribute() override can each serve a decimal cast in a shape Eloquent's own
-    // formatter would not.
+    // An asDecimal() or castAttribute() override can serve a decimal cast in a shape Eloquent's own
+    // formatter would not, whether the model declares it, takes it from a trait or inherits it.
     $modelClasses = [
         OverriddenAsDecimalArticle::class,
         TraitAsDecimalArticle::class,
         InheritedAsDecimalArticle::class,
         OverriddenCastAttributeArticle::class,
+        InheritedCastAttributeArticle::class,
     ];
 
     foreach ($modelClasses as $modelClass) {
