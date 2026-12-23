@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
 use Illuminate\Database\Eloquent\Casts\AsStringable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
 use OpenApi\Annotations as OA;
 use OpenApi\Generator;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PropertyTagValueNode;
@@ -53,16 +54,16 @@ use function is_float;
 use function is_int;
 use function is_string;
 use function ltrim;
+use function preg_match;
 use function Radiergummi\OpenApi\copy_schema_fields;
 use function Radiergummi\OpenApi\is_defined;
 use function Radiergummi\OpenApi\is_undefined;
-use function str_replace;
+use function sprintf;
 use function str_starts_with;
 use function strtok;
 use function strtolower;
 use function substr;
 use function trim;
-use function ucwords;
 
 /**
  * Builds an OpenAPI schema for an Eloquent model from its metadata: cast keys, fillable fields,
@@ -92,6 +93,23 @@ final class EloquentModelToSchema
         'maxItems' => ['array'],
         'uniqueItems' => ['array'],
     ];
+
+    /**
+     * A cast Eloquent serialises through its own decimal formatter, capturing the scale. Eloquent
+     * matches the cast string case-sensitively, so no other spelling qualifies.
+     */
+    private const string DECIMAL_CAST_EXPRESSION = '/^decimal:(\d+)$/D';
+
+    /**
+     * What Eloquent's decimal cast serialises for a scale above zero: plain notation, an optional
+     * minus sign, and exactly as many fraction digits as the scale.
+     */
+    private const string DECIMAL_PATTERN = '^-?\d+\.\d{%d}$';
+
+    /**
+     * What Eloquent's decimal cast serialises for a scale of zero.
+     */
+    private const string INTEGRAL_DECIMAL_PATTERN = '^-?\d+$';
 
     /**
      * The formats this class can emit, mapped to the type members each is defined for. Unlike the
@@ -229,6 +247,7 @@ final class EloquentModelToSchema
             }
 
             $property = $this->castToProperty($propertyName, $castString, $tag?->type);
+            $this->applyDecimalCastPattern($property, $metadata['reflection'], $castString);
 
             if ($property !== null) {
                 return $property;
@@ -419,6 +438,100 @@ final class EloquentModelToSchema
     }
 
     /**
+     * Adds the pattern of a `decimal:<scale>` cast to the property that cast produced.
+     *
+     * The pattern is exact, so it is written only when Eloquent's own decimal cast is certain to
+     * format the served value: the cast string is judged as declared (an `encrypted:decimal:2` or
+     * `Decimal:2` cast is no decimal cast to Eloquent), and a get mutator or a replaced serialiser
+     * leaves the property a bare string.
+     *
+     * @param ReflectionClass<Model> $reflection
+     *
+     * @throws ReflectionException
+     */
+    private function applyDecimalCastPattern(
+        ?OA\Property $property,
+        ReflectionClass $reflection,
+        string $cast,
+    ): void {
+        if ($property === null || preg_match(self::DECIMAL_CAST_EXPRESSION, $cast, $matches) !== 1) {
+            return;
+        }
+
+        if (
+            $this->hasGetMutator($reflection, $property->property)
+            || $this->replacesDecimalSerialiser($reflection)
+        ) {
+            return;
+        }
+
+        $scale = (int) $matches[1];
+
+        $property->pattern = $scale === 0
+            ? self::INTEGRAL_DECIMAL_PATTERN
+            : sprintf(self::DECIMAL_PATTERN, $scale);
+    }
+
+    /**
+     * Whether the model may serialise the attribute through a get mutator instead of its cast.
+     *
+     * Decided by signature alone, so an `Attribute` that only defines a setter counts as well.
+     *
+     * @param ReflectionClass<Model> $reflection
+     *
+     * @throws ReflectionException
+     */
+    private function hasGetMutator(ReflectionClass $reflection, string $name): bool
+    {
+        [$attributeMethod, $legacyMethod] = $this->accessorMethodNames($name);
+
+        if ($reflection->hasMethod($legacyMethod)) {
+            return true;
+        }
+
+        if (!$reflection->hasMethod($attributeMethod)) {
+            return false;
+        }
+
+        $returnType = $reflection->getMethod($attributeMethod)->getReturnType();
+
+        return $returnType instanceof ReflectionNamedType && $returnType->getName() === Attribute::class;
+    }
+
+    /**
+     * Whether the model declares its own `asDecimal()` or `castAttribute()`, either of which can
+     * serve a decimal cast in a shape Eloquent's would not.
+     *
+     * @param ReflectionClass<Model> $reflection
+     *
+     * @throws ReflectionException
+     */
+    private function replacesDecimalSerialiser(ReflectionClass $reflection): bool
+    {
+        foreach (['asDecimal', 'castAttribute'] as $methodName) {
+            if ($reflection->getMethod($methodName)->getDeclaringClass()->getName() !== Model::class) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The method names Eloquent resolves an accessor for the attribute from: the `Attribute`-returning
+     * form first, then the legacy `get…Attribute` form.
+     *
+     * Derived with Eloquent's own helpers, which are multibyte-aware: PHP folds only ASCII case
+     * when it looks a method up, so any other derivation misses `getÜberAttribute()`.
+     *
+     * @return array{string, string}
+     */
+    private function accessorMethodNames(string $name): array
+    {
+        return [Str::camel($name), 'get' . Str::studly($name) . 'Attribute'];
+    }
+
+    /**
      * Converts an OA\Schema into a named OA\Property by copying every defined JSON-Schema field.
      */
     private function propertyFromSchema(string $name, OA\Schema $schema): OA\Property
@@ -598,10 +711,7 @@ final class EloquentModelToSchema
      */
     private function propertyFromAccessor(ReflectionClass $reflection, string $name): ?OA\Property
     {
-        $studly = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $name)));
-        $candidates = [$studly, 'get' . $studly . 'Attribute'];
-
-        foreach ($candidates as $methodName) {
+        foreach ($this->accessorMethodNames($name) as $methodName) {
             if (!$reflection->hasMethod($methodName)) {
                 continue;
             }
@@ -1068,6 +1178,7 @@ final class EloquentModelToSchema
                 }
 
                 $property = $this->castToProperty($name, $castString, $tag?->type);
+                $this->applyDecimalCastPattern($property, $reflection, $castString);
 
                 // Unrecognised cast: defer to the `@property` tag, or fall back to untyped.
                 if ($property === null && $tag !== null) {
