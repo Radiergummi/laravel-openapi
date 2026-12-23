@@ -31,6 +31,7 @@ use Radiergummi\OpenApi\Tests\Fixtures\Models\FactoryArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\JsonColumnArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\OverriddenTimestampsArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\ShapedArticle;
+use Radiergummi\OpenApi\Tests\Fixtures\Models\SplitPropertyArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\UntimestampedArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\VisibleArticle;
 use Radiergummi\OpenApi\Tests\Fixtures\Models\Widget;
@@ -652,6 +653,48 @@ it('leaves an enum-cast $ref property untouched by a migration enum column', fun
         ->toBe('#/components/schemas/ArticleStatus')
         ->and(is_undefined($property->enum))->toBeTrue()
         ->and(is_undefined($property->type))->toBeTrue();
+});
+
+it('writes no migration keyword beside the oneOf of a nullable relation tag', function (): void {
+    // The tag resolved to oneOf: [{$ref}, {type: 'null'}], so the outer node carries no $ref for
+    // the reference guard to see, and string('author', 255) would land beside the oneOf.
+    $property = modelProperty(buildModelSchema(SplitPropertyArticle::class), 'author');
+
+    expect($property->oneOf)->toHaveCount(2)
+        ->and($property->oneOf[0]->ref)->toBe('#/components/schemas/Author')
+        ->and(is_undefined($property->maxLength))->toBeTrue()
+        ->and(is_undefined($property->oneOf[0]->maxLength))->toBeTrue()
+        ->and(is_undefined($property->type))->toBeTrue();
+});
+
+it('writes no migration type beside the oneOf of a nullable structured tag', function (): void {
+    // A json() column says `object`. Beside oneOf: [{type: 'array'}, {type: 'null'}] that outer
+    // type must hold as well as one branch, so the list the tag documents would match nothing.
+    $schema = buildModelSchema(SplitPropertyArticle::class);
+    $labels = modelProperty($schema, 'labels');
+    $settings = modelProperty($schema, 'settings');
+
+    expect(is_undefined($labels->type))->toBeTrue()
+        ->and($labels->oneOf)->toHaveCount(2)
+        ->and($labels->oneOf[0]->type)->toBe('array')
+        ->and($labels->oneOf[1]->type)->toBe('null')
+        ->and(is_undefined($settings->type))->toBeTrue()
+        ->and($settings->oneOf)->toHaveCount(2)
+        ->and($settings->oneOf[0]->type)->toBe('object');
+});
+
+it('writes no raw column default onto a split property', function (): void {
+    // Both sources hold the stored JSON text, not the decoded value either oneOf branch describes.
+    $schema = buildModelSchema(SplitPropertyArticle::class);
+
+    expect(is_undefined(modelProperty($schema, 'labels')->default))->toBeTrue()
+        ->and(is_undefined(modelProperty($schema, 'settings')->default))->toBeTrue();
+});
+
+it('still reads a migration comment as the description of a split property', function (): void {
+    $property = modelProperty(buildModelSchema(SplitPropertyArticle::class), 'author');
+
+    expect($property->description)->toBe('Who wrote it.');
 });
 
 it('fills the property default from the model $attributes array', function (): void {

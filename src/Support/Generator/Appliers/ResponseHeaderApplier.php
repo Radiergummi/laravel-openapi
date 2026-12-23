@@ -7,6 +7,7 @@ namespace Radiergummi\OpenApi\Support\Generator\Appliers;
 use OpenApi\Annotations as OA;
 use Radiergummi\OpenApi\Attributes\ResponseHeader as ResponseHeaderAttribute;
 use Radiergummi\OpenApi\Routing\ActionDescriptor;
+use Radiergummi\OpenApi\Support\Generator\ScalarSchemaTypes;
 use Radiergummi\OpenApi\Support\Routing\RouteMiddlewareGatherer;
 
 use function array_all;
@@ -27,12 +28,6 @@ use function str_starts_with;
  */
 final readonly class ResponseHeaderApplier
 {
-    /**
-     * Schema types that cannot describe an addressable resource. Deliberately a local copy: the
-     * equivalent list on `NullableSchema` is private, and no public one exists.
-     */
-    private const array SCALAR_SCHEMA_TYPES = ['string', 'integer', 'number', 'boolean'];
-
     public function __construct(
         private RouteMiddlewareGatherer $middlewareGatherer,
     ) {}
@@ -162,7 +157,7 @@ final readonly class ResponseHeaderApplier
     private function isScalarType(mixed $type): bool
     {
         if (is_string($type)) {
-            return in_array($type, self::SCALAR_SCHEMA_TYPES, strict: true);
+            return in_array($type, ScalarSchemaTypes::NAMES, strict: true);
         }
 
         if (!is_array($type)) {
@@ -175,7 +170,7 @@ final readonly class ResponseHeaderApplier
         return $declared !== [] && array_all(
             $declared,
             static fn(mixed $member): bool
-                => in_array($member, self::SCALAR_SCHEMA_TYPES, strict: true),
+                => in_array($member, ScalarSchemaTypes::NAMES, strict: true),
         );
     }
 

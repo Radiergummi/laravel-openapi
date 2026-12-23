@@ -78,7 +78,10 @@ The resolver interfaces live in `src/Contracts/Registry/`:
   return type or attributes. Return a `Contracts\Registry\PrimaryResponse`
   built with `PrimaryResponse::of($response)`, or `null` to pass to the next
   resolver. Pass `statusIsExplicit: true` when you read the status from the
-  action itself, so the route convention does not overwrite it. If your resolver
+  action itself, so the route convention does not overwrite it, and add
+  `statusSource: ExplicitStatusSource::DeclaredReturnType` when that status
+  follows from the declared return type and not from the method body, so
+  `openapi:why` attributes it correctly (the default is the handler body). If your resolver
   consumes a custom authoring attribute, have the attribute implement the
   `Contracts\Attributes\PrimaryResponseAuthoringAttribute` marker — body-scan
   resolvers earlier in the chain check for it and step aside, so explicit
