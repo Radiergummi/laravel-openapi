@@ -169,7 +169,7 @@ routes run the same action: `operation.route` is always the finding's own route.
 | Format | With `--explain` |
 |---|---|
 | `cli` | One `origin:` line per known part, under the finding's location. |
-| `json` | An `origin` object on the finding: `pointer`, `stages`, `operation` (`action`, `file`, `line`, `route`), `field` (`field`, `value`, `source`, `reason`, `supersededBy`, `changedBy`) and `component` (`key`, `class`, `producer`, `degraded`, `reason`, `supersededBy`), each `null` when unknown. These are the member shapes `openapi:explain --json` prints. The key is absent on a finding without an origin. |
+| `json` | An `origin` object on the finding: `pointer`, `stages`, `operation` (`action`, `file`, `line`, `route`), `field` (`field`, `value`, `source`, `reason`, `supersededBy`, `changedBy`) and `component` (`key`, `class`, `producer`, `degraded`, `reason`, `supersededBy`). `operation`, `field` and `component` are `null` when unknown; `stages` is then an empty list. These are the member shapes `openapi:explain --json` prints. The key is absent on a finding without an origin. |
 | `github` | ` Origin: …` appended to the annotation text, parts separated by `;`. |
 | `markdown` | ` Origin: …` appended to the Message cell. The table's columns do not change. |
 | `cobertura`, `lcov` | Not shown: coverage reports carry no finding text. |
