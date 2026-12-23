@@ -47,7 +47,8 @@
       "apiPrefix": "/api",
       "php": "8.4",
       "publishedSpec": null,
-      "bootstrap": "bootstrap/bookstack.sh"
+      "bootstrap": "bootstrap/bookstack.sh",
+      "bootstrapWrites": ["app/Config/openapi.php"]
     },
     {
       "name": "Coolify",

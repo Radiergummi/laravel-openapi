@@ -26,7 +26,7 @@ the remaining generalization work.
 | `publishedSpec` | Repo-relative path to the app's own published spec, or `null` |
 | `bootstrap` | Repo-relative path to the per-app bootstrap script |
 | `sourcePaths` | Optional. Extra repo-relative directories holding generation-relevant code, checked by the source-tree guard on top of `app`, `src`, `routes` and `config` (e.g. `packages` for a modular app) |
-| `bootstrapWrites` | Optional. Tracked files under those directories that the app's own bootstrap script edits, which the source-tree guard therefore ignores |
+| `bootstrapWrites` | Optional. Files under those directories that the app's bootstrap writes (a tracked file its script edits, or the published config in an app with a non-standard config path), which the source-tree guard therefore ignores |
 
 The SHA pins results to a specific tree state. Re-running any app without
 changing its SHA reproduces the same baseline numbers. Bumping a SHA is
@@ -141,7 +141,9 @@ Only those paths are inspected, so `.env`, sqlite files, caches and build output
 never trip the guard, and neither do the files the harness writes itself (the
 published `config/openapi.php`, plus each app's `bootstrapWrites`). If a bootstrap
 script starts editing another tracked source file, declare it in `bootstrapWrites`
-rather than reaching for `SURVEY_ALLOW_DIRTY`.
+rather than reaching for `SURVEY_ALLOW_DIRTY`. The same goes for an app that moves
+its config directory: BookStack's is `app/Config`, so the published config lands at
+`app/Config/openapi.php` and is declared there.
 
 Whether or not the opt-in was used, each manifest app entry records
 `sourceTree: {dirtyFiles, fingerprint}` (`null` when the app is not cloned).
