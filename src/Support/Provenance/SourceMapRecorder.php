@@ -12,6 +12,7 @@ use RuntimeException;
 
 use function array_key_exists;
 use function array_key_last;
+use function array_keys;
 use function is_array;
 use function json_decode;
 use function json_encode;
@@ -61,6 +62,13 @@ final class SourceMapRecorder
     /** @var array<string, OperationOrigin> */
     private array $operations = [];
 
+    /**
+     * Each operation as built, before its transformers ran.
+     *
+     * @var array<string, array<array-key, mixed>>
+     */
+    private array $builtOperations = [];
+
     /** @var array<array-key, mixed> */
     private array $document = [];
 
@@ -82,21 +90,7 @@ final class SourceMapRecorder
             return;
         }
 
-        try {
-            $decoded = json_decode(
-                json_encode($document, JSON_THROW_ON_ERROR),
-                associative: true,
-                flags: JSON_THROW_ON_ERROR,
-            );
-        } catch (JsonException $exception) {
-            // Skipping the stage would silently attribute its writes to the next one.
-            throw new RuntimeException(
-                sprintf('Could not serialise the document after %s: %s', $stage, $exception->getMessage()),
-                previous: $exception,
-            );
-        }
-
-        $this->document = is_array($decoded) ? $decoded : [];
+        $this->document = self::decode($document, $stage);
 
         $leaves = [];
         self::flatten($this->document, [], $leaves);
@@ -127,13 +121,49 @@ final class SourceMapRecorder
     }
 
     /**
-     * Remembers the action behind the operation at `$pointer` (`/paths/~1users/get`).
+     * Remembers the action behind the operation at `$pointer` (`/paths/~1users/get`), and the
+     * operation as it was built.
+     *
+     * @throws RuntimeException if the operation cannot be serialised
      */
-    public function recordOperation(string $pointer, OperationOrigin $origin): void
+    public function recordOperation(string $pointer, OperationOrigin $origin, OA\Operation $built): void
     {
-        if ($this->recording) {
-            $this->operations[$pointer] = $origin;
+        if (!$this->recording) {
+            return;
         }
+
+        $this->operations[$pointer] = $origin;
+        $this->builtOperations[$pointer] = self::decode($built, 'building ' . $pointer);
+    }
+
+    /**
+     * Notes which members of the operation its transformers changed.
+     *
+     * Transformers run inside the stage that builds the operation, so the snapshot taken after
+     * that stage cannot tell their writes from the builder's. The field records describe the
+     * builder's value only, and would otherwise be reported as the source of a transformed one.
+     *
+     * @throws RuntimeException if the operation cannot be serialised
+     */
+    public function recordTransformedOperation(string $pointer, OA\Operation $transformed): void
+    {
+        $origin = $this->operations[$pointer] ?? null;
+
+        if (!$this->recording || $origin === null) {
+            return;
+        }
+
+        $before = $this->builtOperations[$pointer] ?? [];
+        $after = self::decode($transformed, 'transforming ' . $pointer);
+        $changed = [];
+
+        foreach ([...array_keys($before), ...array_keys($after)] as $member) {
+            if (($before[$member] ?? null) !== ($after[$member] ?? null)) {
+                $changed[(string) $member] = true;
+            }
+        }
+
+        $this->operations[$pointer] = $origin->withTransformedMembers(array_keys($changed));
     }
 
     /**
@@ -153,6 +183,32 @@ final class SourceMapRecorder
             componentProvenance: $componentProvenance,
             componentClasses: $componentClasses,
         );
+    }
+
+    /**
+     * Serialises an annotation the way the document will be, and decodes it to plain arrays.
+     *
+     * @return array<array-key, mixed>
+     *
+     * @throws RuntimeException
+     */
+    private static function decode(OA\AbstractAnnotation $annotation, string $moment): array
+    {
+        try {
+            $decoded = json_decode(
+                json_encode($annotation, JSON_THROW_ON_ERROR),
+                associative: true,
+                flags: JSON_THROW_ON_ERROR,
+            );
+        } catch (JsonException $exception) {
+            // Skipping the snapshot would silently attribute these writes to whatever runs next.
+            throw new RuntimeException(
+                sprintf('Could not serialise the document after %s: %s', $moment, $exception->getMessage()),
+                previous: $exception,
+            );
+        }
+
+        return is_array($decoded) ? $decoded : [];
     }
 
     /**

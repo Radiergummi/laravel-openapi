@@ -33,8 +33,10 @@ final readonly class SourceMapEntry
      *                                                            operation.
      * @param ?FieldProvenance                    $field          Source of the derived operation
      *                                                            field the pointer falls in.
-     * @param ?class-string<SpecStage>            $fieldChangedBy Later stage that rewrote the field,
-     *                                                            making that record describe a
+     * @param ?string                             $fieldChangedBy What rewrote the field after that
+     *                                                            record was taken: a later stage's
+     *                                                            class, or the operation-transformer
+     *                                                            label. The record then describes a
      *                                                            value the document no longer has.
      * @param ?string                             $componentKey   Enclosing component schema's name.
      * @param ?class-string                       $componentClass Class that schema was built from.

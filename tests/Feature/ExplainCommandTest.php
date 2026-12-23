@@ -7,12 +7,15 @@ namespace Radiergummi\OpenApi\Tests\Feature;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route as RouteFacade;
+use OpenApi\Annotations as OA;
 use Radiergummi\OpenApi\Attributes\Summary;
+use Radiergummi\OpenApi\Extensions\OpenApiExtensions;
 use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
 use Radiergummi\OpenApi\Support\Generator\Stages\ComponentsStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\OverridesStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
 use Radiergummi\OpenApi\Support\Generator\Stages\RootStage;
+use Radiergummi\OpenApi\Support\Provenance\SourceMap;
 use Radiergummi\OpenApi\Support\Provenance\SourceMapRecorder;
 use Radiergummi\OpenApi\Tests\Fixtures\AddressFixtureData;
 
@@ -98,6 +101,24 @@ it('attributes a config override to the overrides stage and marks the built reco
         ->and($entry['earlierStages'])->toBe([PathsStage::class])
         ->and($entry['field']['changedBy'])->toBe(OverridesStage::class)
         ->and($text)->toContain('Field summary (as built, before OverridesStage changed it):');
+});
+
+it('marks the built record stale when an operation transformer rewrote the field', function (): void {
+    OpenApiExtensions::transformOperation(static function (OA\Operation $operation): void {
+        $operation->summary = 'Summary from a transformer';
+    });
+
+    try {
+        $entry = explainJson('/paths/api/addresses/{address}/get/summary');
+        $text = explain('/paths/api/addresses/{address}/get/summary')['output'];
+    } finally {
+        OpenApiExtensions::flush();
+    }
+
+    expect($entry['value'])->toBe('Summary from a transformer')
+        ->and($entry['stages'])->toBe([['stage' => PathsStage::class, 'values' => 1]])
+        ->and($entry['field']['changedBy'])->toBe(SourceMap::OPERATION_TRANSFORMER)
+        ->and($text)->toContain('Field summary (as built, before an operation transformer changed it):');
 });
 
 it('explains a component schema by its producer and source class', function (): void {

@@ -47,6 +47,18 @@ it('prefers the longest key, so a path is not mistaken for a shorter sibling', f
         ->toBe(['paths', '/api/users', 'get', 'summary']);
 });
 
+it('follows a correctly escaped pointer exactly, even where shorthand would pick a longer key', function (): void {
+    $document = ['paths' => [
+        '/api/users' => ['get' => ['summary' => 'List']],
+        '/api/users/get' => ['get' => ['summary' => 'Odd']],
+    ]];
+
+    expect(JsonPointer::resolve($document, JsonPointer::tokens('/paths/~1api~1users/get')))
+        ->toBe(['paths', '/api/users', 'get'])
+        ->and(JsonPointer::resolve($document, JsonPointer::tokens('/paths/~1api~1users~1get/get/summary')))
+        ->toBe(['paths', '/api/users/get', 'get', 'summary']);
+});
+
 it('resolves list indices and keys holding null', function (): void {
     $document = ['tags' => [['name' => 'a'], ['name' => 'b']], 'example' => null];
 

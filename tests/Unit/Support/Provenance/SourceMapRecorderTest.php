@@ -34,6 +34,20 @@ function sourceMapOperation(string $summary): OA\PathItem
     ]);
 }
 
+function sourceMapOrigin(): OperationOrigin
+{
+    return new OperationOrigin(
+        action: 'App\Http\Controllers\UserController::index',
+        file: '/app/Http/Controllers/UserController.php',
+        line: 12,
+        routeName: 'users.index',
+        fields: [
+            new FieldProvenance('summary', 'List users', 'convention', 'index → List'),
+            new FieldProvenance('status', '200', 'default', 'no explicit status'),
+        ],
+    );
+}
+
 /**
  * Runs three stages by hand: the root, an operation, then a rewrite of its summary.
  */
@@ -47,16 +61,7 @@ function recordedSourceMap(): SourceMap
 
     $document->paths = [sourceMapOperation('List users')];
     $recorder->recordStage(PathsStage::class, $document);
-    $recorder->recordOperation('/paths/~1api~1users/get', new OperationOrigin(
-        action: 'App\Http\Controllers\UserController::index',
-        file: '/app/Http/Controllers/UserController.php',
-        line: 12,
-        routeName: 'users.index',
-        fields: [
-            new FieldProvenance('summary', 'List users', 'convention', 'index → List'),
-            new FieldProvenance('status', '200', 'default', 'no explicit status'),
-        ],
-    ));
+    $recorder->recordOperation('/paths/~1api~1users/get', sourceMapOrigin(), $document->paths[0]->get);
 
     $document->paths = [sourceMapOperation('Summary from config')];
     $recorder->recordStage(OverridesStage::class, $document);
@@ -70,7 +75,11 @@ function recordedSourceMap(): SourceMap
 it('records nothing until it is enabled', function (): void {
     $recorder = new SourceMapRecorder();
     $recorder->recordStage(RootStage::class, sourceMapDocument());
-    $recorder->recordOperation('/paths/~1api~1users/get', new OperationOrigin(null, null, null, null, []));
+    $recorder->recordOperation(
+        '/paths/~1api~1users/get',
+        new OperationOrigin(null, null, null, null, []),
+        new OA\Get([]),
+    );
 
     $entry = $recorder->build([], [])->explain('/info/title');
 
@@ -102,6 +111,45 @@ it('flags a field record that a later stage has overtaken', function (): void {
 
     expect($entry->field?->source)->toBe('convention')
         ->and($entry->fieldChangedBy)->toBe(OverridesStage::class);
+});
+
+it('flags a field record that one of the operation\'s own transformers overtook', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+
+    $recorder->recordOperation('/paths/~1api~1users/get', sourceMapOrigin(), $operation);
+    $operation->summary = 'Summary from a transformer';
+    $recorder->recordTransformedOperation('/paths/~1api~1users/get', $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    $map = $recorder->build([], []);
+    $summary = $map->explain('/paths/api/users/get/summary');
+    $status = $map->explain('/paths/api/users/get/responses/200');
+
+    expect($summary->stages)->toBe([PathsStage::class => 1])
+        ->and($summary->field?->source)->toBe('convention')
+        ->and($summary->fieldChangedBy)->toBe(SourceMap::OPERATION_TRANSFORMER)
+        ->and($status->field?->field)->toBe('status')
+        ->and($status->fieldChangedBy)->toBeNull();
+});
+
+it('does not flag a field a transformer left alone', function (): void {
+    $recorder = new SourceMapRecorder();
+    $recorder->enable();
+
+    $document = sourceMapDocument();
+    $document->paths = [sourceMapOperation('List users')];
+    $operation = $document->paths[0]->get;
+
+    $recorder->recordOperation('/paths/~1api~1users/get', sourceMapOrigin(), $operation);
+    $recorder->recordTransformedOperation('/paths/~1api~1users/get', $operation);
+    $recorder->recordStage(PathsStage::class, $document);
+
+    expect($recorder->build([], [])->explain('/paths/api/users/get/summary')->fieldChangedBy)->toBeNull();
 });
 
 it('leaves a value an unchanged stage passed over with its original writer', function (): void {

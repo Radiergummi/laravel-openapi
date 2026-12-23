@@ -17,11 +17,14 @@ use function array_find;
 final readonly class OperationOrigin
 {
     /**
-     * @param ?string               $action    `Controller::method`, or null for a closure route.
-     * @param ?string               $file      File declaring the action.
-     * @param ?int                  $line      Line the action starts on.
-     * @param ?string               $routeName Route name, when the route has one.
-     * @param list<FieldProvenance> $fields    One record per derived operation field.
+     * @param ?string               $action             `Controller::method`, or null for a closure.
+     * @param ?string               $file               File declaring the action.
+     * @param ?int                  $line               Line the action starts on.
+     * @param ?string               $routeName          Route name, when the route has one.
+     * @param list<FieldProvenance> $fields             One record per derived operation field.
+     * @param list<string>          $transformedMembers Operation members (`summary`, `responses`)
+     *                                                  an operation transformer changed after the
+     *                                                  field records were taken.
      */
     public function __construct(
         public ?string $action,
@@ -29,7 +32,23 @@ final readonly class OperationOrigin
         public ?int $line,
         public ?string $routeName,
         public array $fields,
+        public array $transformedMembers = [],
     ) {}
+
+    /**
+     * @param list<string> $members
+     */
+    public function withTransformedMembers(array $members): self
+    {
+        return new self(
+            action: $this->action,
+            file: $this->file,
+            line: $this->line,
+            routeName: $this->routeName,
+            fields: $this->fields,
+            transformedMembers: $members,
+        );
+    }
 
     /**
      * @param list<FieldProvenance> $fields

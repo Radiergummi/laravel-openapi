@@ -62,9 +62,10 @@ final class JsonPointer
     /**
      * Resolves tokens against a decoded document, returning the canonical tokens of the node found.
      *
-     * Path keys contain slashes, and nobody types `~1` for them, so where a token is not a key of
-     * the current node the longest run of following tokens that joins into one is taken instead:
-     * `/paths/api/users/get` finds the `/api/users` path item.
+     * The tokens are followed as written first, so a correctly escaped pointer always means what
+     * RFC 6901 says it means. Only when that finds nothing are they read as shorthand: path keys
+     * contain slashes, and nobody types `~1` for them, so `/paths/api/users/get` finds the
+     * `/api/users` path item.
      *
      * @param array<array-key, mixed> $document
      * @param list<string>            $tokens
@@ -72,6 +73,39 @@ final class JsonPointer
      * @return ?list<string> Null when no node matches.
      */
     public static function resolve(array $document, array $tokens): ?array
+    {
+        return self::exists($document, $tokens) ? $tokens : self::resolveShorthand($document, $tokens);
+    }
+
+    /**
+     * @param array<array-key, mixed> $document
+     * @param list<string>            $tokens
+     */
+    private static function exists(array $document, array $tokens): bool
+    {
+        $node = $document;
+
+        foreach ($tokens as $token) {
+            if (!is_array($node) || !array_key_exists($token, $node)) {
+                return false;
+            }
+
+            $node = $node[$token];
+        }
+
+        return true;
+    }
+
+    /**
+     * Matches the longest run of tokens that joins into one key of the current node, with or
+     * without the leading slash a path key carries.
+     *
+     * @param array<array-key, mixed> $document
+     * @param list<string>            $tokens
+     *
+     * @return ?list<string>
+     */
+    private static function resolveShorthand(array $document, array $tokens): ?array
     {
         if ($tokens === []) {
             return [];
@@ -88,17 +122,17 @@ final class JsonPointer
                 $rest = array_slice($tokens, $length);
 
                 if ($rest === []) {
-                    return [(string) $key];
+                    return [$key];
                 }
 
                 if (!is_array($document[$key])) {
                     continue;
                 }
 
-                $resolved = self::resolve($document[$key], $rest);
+                $resolved = self::resolveShorthand($document[$key], $rest);
 
                 if ($resolved !== null) {
-                    return [(string) $key, ...$resolved];
+                    return [$key, ...$resolved];
                 }
             }
         }

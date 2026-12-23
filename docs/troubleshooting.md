@@ -160,8 +160,9 @@ from coarse to fine:
 - **For a derived operation field** (`summary`, `description`, `tags`,
   `operationId`, `deprecated`, `externalDocs`, `security`, and the primary
   response's status), the source that won and the candidates it superseded,
-  the same record `openapi:why --fields` prints. If a later stage rewrote the
-  field, the record is labelled as describing the value *as built*.
+  the same record `openapi:why --fields` prints. If a later stage or one of
+  your operation transformers rewrote the field, the record is labelled as
+  describing the value *as built*, and names what changed it.
 - **For anything inside a component schema**, the builder that produced the
   schema, the class it was built from, and whether the build was degraded.
 

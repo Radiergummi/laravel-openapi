@@ -158,19 +158,29 @@ final readonly class PathsStage implements SpecStage
 
             $context->bindAction($operationSchema, $verbAction);
 
-            if ($this->sourceMap->recording) {
-                $this->sourceMap->recordOperation(
-                    JsonPointer::fromTokens($pathItem instanceof OA\Webhook
-                        ? ['webhooks', (string) $pathItem->webhook, $method->value]
-                        : ['paths', (string) $pathItem->path, $method->value]),
-                    OperationOrigin::fromDescriptor($verbAction, $resolved->provenance),
-                );
+            $operationContext = new OperationContext($verbAction, $method);
+
+            if (!$this->sourceMap->recording) {
+                OpenApiExtensions::applyOperationTransformers($operationSchema, $operationContext);
+
+                continue;
             }
 
-            OpenApiExtensions::applyOperationTransformers(
+            $pointer = JsonPointer::fromTokens($pathItem instanceof OA\Webhook
+                ? ['webhooks', (string) $pathItem->webhook, $method->value]
+                : ['paths', (string) $pathItem->path, $method->value]);
+
+            // The records describe the operation as built, so they are taken on either side of
+            // the transformers: what those change is no longer what the builder derived.
+            $this->sourceMap->recordOperation(
+                $pointer,
+                OperationOrigin::fromDescriptor($verbAction, $resolved->provenance),
                 $operationSchema,
-                new OperationContext($verbAction, $method),
             );
+
+            OpenApiExtensions::applyOperationTransformers($operationSchema, $operationContext);
+
+            $this->sourceMap->recordTransformedOperation($pointer, $operationSchema);
         }
     }
 

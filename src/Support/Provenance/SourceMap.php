@@ -35,6 +35,9 @@ use function trim;
  */
 final readonly class SourceMap
 {
+    /** Named as the changer of a field that one of the operation's own transformers rewrote. */
+    public const string OPERATION_TRANSFORMER = 'an operation transformer';
+
     /** Operation members whose value one {@see FieldProvenance} record explains. */
     private const array DERIVED_OPERATION_FIELDS = [
         'deprecated',
@@ -83,8 +86,6 @@ final readonly class SourceMap
         $stages = $this->lastWritersUnder($canonical);
         $writers = $this->writers[$canonical] ?? [];
 
-        // The field records are taken when the operation is built, so a later stage that rewrites
-        // the value (a config override, a transformer) leaves the record describing the old one.
         $field = $this->fieldFor($tokens);
 
         return new SourceMapEntry(
@@ -97,14 +98,37 @@ final readonly class SourceMap
             reference: $this->referenceOnPath($tokens),
             operation: $this->operationFor($tokens),
             field: $field,
-            fieldChangedBy: $field === null ? null : array_find(
-                array_keys($stages),
-                static fn(string $stage): bool => $stage !== PathsStage::class,
-            ),
+            fieldChangedBy: $field === null ? null : $this->changerOf($tokens, $stages),
             componentKey: $this->componentKeyFor($tokens),
             componentClass: $this->componentClasses[$this->componentKeyFor($tokens) ?? ''] ?? null,
             component: $this->componentProvenance[$this->componentKeyFor($tokens) ?? ''] ?? null,
         );
+    }
+
+    /**
+     * What rewrote a derived field after its record was taken, if anything did.
+     *
+     * The records are taken when the operation is built. A later stage (a config override, a
+     * document transformer) or one of the operation's own transformers can replace the value
+     * afterwards, leaving the record to describe one the document no longer has.
+     *
+     * @param list<string>                        $tokens
+     * @param array<class-string<SpecStage>, int> $stages
+     */
+    private function changerOf(array $tokens, array $stages): ?string
+    {
+        $laterStage = array_find(
+            array_keys($stages),
+            static fn(string $stage): bool => $stage !== PathsStage::class,
+        );
+
+        if ($laterStage !== null) {
+            return $laterStage;
+        }
+
+        $transformed = $this->operationFor($tokens)->transformedMembers ?? [];
+
+        return in_array($tokens[3] ?? null, $transformed, strict: true) ? self::OPERATION_TRANSFORMER : null;
     }
 
     /**

@@ -19,6 +19,7 @@ use UnexpectedValueException;
 use function array_keys;
 use function array_map;
 use function class_basename;
+use function class_exists;
 use function count;
 use function implode;
 use function is_string;
@@ -172,7 +173,9 @@ class ExplainCommand extends Command
             : sprintf(
                 'Field %s (as built, before %s changed it):',
                 $field->field,
-                class_basename($entry->fieldChangedBy),
+                class_exists($entry->fieldChangedBy)
+                    ? class_basename($entry->fieldChangedBy)
+                    : $entry->fieldChangedBy,
             ));
         $this->line("    source: {$field->source} ({$field->reason})");
 
