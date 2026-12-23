@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Filesystem\FilesystemServiceProvider;
 use Illuminate\Foundation\Configuration\ApplicationBuilder;
 use Illuminate\Foundation\Http\HealthCheck;
+use Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\RouteFileRegistrar;
 use Illuminate\Routing\ViewController;
@@ -115,33 +116,19 @@ it('skips the cached file-serving routes', function (string $method): void {
         ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
 })->with(['GET', 'PUT']);
 
-it('skips the cached health check closure', function (): void {
-    CachedRoutes::registerThroughApplicationBuilder(health: '/up');
+it('keeps the cached health check closure, which shares its scope with application closures', function (
+    string $health,
+): void {
+    CachedRoutes::registerThroughApplicationBuilder(health: $health);
     CachedRoutes::cache();
 
-    $route = CachedRoutes::route('up');
+    $route = CachedRoutes::route(trim($health, '/'));
 
     expect($route->getAction('uses'))->toBeString()
         ->and(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
-        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
-})->skip(class_exists(HealthCheck::class), 'This Laravel version registers the health check as a controller.');
-
-it('skips the cached health check closure at a custom URI only', function (string $health): void {
-    CachedRoutes::registerThroughApplicationBuilder(
-        health: $health,
-        channels: CachedRoutes::routeFile("Route::get('/channel-closure', static fn() => null);"),
-    );
-    CachedRoutes::cache();
-
-    $healthRoute = CachedRoutes::route('status/up');
-    $channelRoute = CachedRoutes::route('channel-closure');
-
-    expect(cachedScopeClass($healthRoute))->toBe(ApplicationBuilder::class)
-        ->and(cachedScopeClass($channelRoute))->toBe(ApplicationBuilder::class)
-        ->and(new SkipFrameworkRoutes()->shouldSkip($healthRoute))->toBeTrue()
-        ->and(new SkipFrameworkRoutes()->shouldSkip($channelRoute))->toBeFalse();
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
 })
-    ->with(['/status/up', 'status/up', '/status/up/'])
+    ->with(['/up', '/status/up'])
     ->skip(class_exists(HealthCheck::class), 'This Laravel version registers the health check as a controller.');
 
 it('skips the cached health check controller', function (): void {
@@ -154,8 +141,7 @@ it('skips the cached health check controller', function (): void {
         ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeTrue();
 })->skip(!class_exists(HealthCheck::class), 'This Laravel version registers the health check as a closure.');
 
-it('keeps a cached closure at the health URI where the health check is a controller', function (): void {
-    // Declared in `routes/channels.php`, it replaces the health route and shares its URI and scope.
+it('keeps a cached closure that replaces the health route from the channels file', function (): void {
     CachedRoutes::registerThroughApplicationBuilder(
         health: '/status/up',
         channels: CachedRoutes::routeFile("Route::get('/status/up', static fn() => null);"),
@@ -164,9 +150,27 @@ it('keeps a cached closure at the health URI where the health check is a control
 
     $route = CachedRoutes::route('status/up');
 
-    expect(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
+    expect($route->getAction('uses'))->toBeString()
+        ->and(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
         ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
-})->skip(!class_exists(HealthCheck::class), 'This Laravel version registers the health check as a closure.');
+});
+
+it('keeps a cached channels file closure at a path excluded from maintenance mode', function (): void {
+    PreventRequestsDuringMaintenance::except('/channel-closure');
+
+    CachedRoutes::registerThroughApplicationBuilder(
+        health: '/up',
+        channels: CachedRoutes::routeFile("Route::get('/channel-closure', static fn() => null);"),
+    );
+    CachedRoutes::cache();
+
+    $route = CachedRoutes::route('channel-closure');
+
+    expect(app(PreventRequestsDuringMaintenance::class)->getExcludedPaths())
+        ->toContain('/channel-closure')
+        ->and(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
+        ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
+});
 
 it('keeps a cached closure declared in the broadcasting channels file', function (): void {
     CachedRoutes::registerThroughApplicationBuilder(
@@ -176,7 +180,7 @@ it('keeps a cached closure declared in the broadcasting channels file', function
 
     $route = CachedRoutes::route('channel-closure');
 
-    // The builder includes the file itself, so the closure shares the health route's scope.
+    // The builder includes the file itself, so the closure shares the health closure's scope.
     expect(cachedScopeClass($route))->toBe(ApplicationBuilder::class)
         ->and(new SkipFrameworkRoutes()->shouldSkip($route))->toBeFalse();
 });
