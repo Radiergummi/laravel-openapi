@@ -745,6 +745,37 @@ it('leaves a nullable untyped column carrying only a length bound unwrapped', fu
         ->and(is_undefined($property->oneOf))->toBeTrue();
 });
 
+it('widens a nullable uncast json column in place', function (): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), 'payload');
+
+    expect($property->type)->toBe(['object', 'null'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+});
+
+it('leaves no inapplicable keyword anywhere in a nullable array-cast property', function (
+    string $name,
+): void {
+    // string($n) contributes a maxLength no array or object can carry. A check of the outer node
+    // alone cannot fail: it also holds when a oneOf split has merely moved the keyword into a
+    // branch, so every branch is read as well.
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), $name);
+    $nodes = [$property, ...(is_undefined($property->oneOf) ? [] : $property->oneOf)];
+
+    foreach ($nodes as $node) {
+        expect(is_undefined($node->maxLength))->toBeTrue();
+    }
+})->with(['labels', 'tags']);
+
+it('widens a nullable array-cast property in place', function (string $name, string $type): void {
+    $property = modelProperty(buildModelSchema(NullableColumnArticle::class), $name);
+
+    expect($property->type)->toBe([$type, 'null'])
+        ->and(is_undefined($property->oneOf))->toBeTrue();
+})->with([
+    'a list the tag declares' => ['labels', 'array'],
+    'a map with no tag' => ['tags', 'object'],
+]);
+
 it('fills the property default from the model $attributes array', function (): void {
     $schema = buildModelSchema(AttributesDefaultArticle::class);
 
