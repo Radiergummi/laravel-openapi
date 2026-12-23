@@ -229,7 +229,7 @@ If you've reached for an OpenAPI tool in Laravel before, here's where this one s
 - **vs. L5-Swagger / handwritten `#[OA\]` attributes:** those make you *write* the spec as annotations, a second
   source of truth maintained by hand; here it's *derived* from code you already write. The SwaggerPhp plugin can even
   import your existing `#[OA\]` / `@OA` annotations and the linter flags the ones inference now covers, so you can
-  migrate off them incrementally.
+  migrate off them incrementally. See [Migrating from L5-Swagger](docs/migrating-from-l5-swagger.md) for the path.
 - **vs. Scribe:** Scribe is annotation- and config-driven and renders its own HTML; this leans on your existing types
   and PHPDoc, emits standard OpenAPI 3.1, and lets you bring your own renderer (Scalar ships wired up).
 - **vs. Scramble:** both generate without annotations and both read controller bodies. The difference is depth versus
