@@ -7,6 +7,7 @@ use Radiergummi\OpenApi\Lint\CoverageSummary;
 use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\Formatters\CliFormatter;
 use Radiergummi\OpenApi\Lint\LintResult;
+use Radiergummi\OpenApi\Tests\Support\FindingOriginFactory;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 uses()->group('openapi', 'lint');
@@ -164,4 +165,40 @@ it('omits the coverage line when coverage is null', function (): void {
     );
 
     expect($output->fetch())->not->toContain('Coverage:');
+});
+
+it('prints one origin line per known part under the finding', function (): void {
+    $output = new BufferedOutput();
+    new CliFormatter()->render(
+        new LintResult(findings: [
+            new Finding(
+                ruleId: 'rule.a',
+                severity: Severity::Broken,
+                message: 'msg',
+                fixHint: 'fix it',
+                origin: FindingOriginFactory::staleSummary(),
+            ),
+        ], level: 0, exitCode: 1),
+        $output,
+    );
+
+    $text = preg_replace('/\\s+/', ' ', $output->fetch());
+
+    expect($text)
+        ->toContain('origin: App\\Http\\UserController::index, app/Http/UserController.php:12')
+        ->toContain('origin: summary from #[Summary] (method) (author override), as built, before OverridesStage changed it')
+        ->toContain('origin: written by OverridesStage')
+        ->and(strpos((string) $text, 'origin: '))->toBeLessThan(strpos((string) $text, 'Suggested Fix:'));
+});
+
+it('prints no origin line for a finding without one', function (): void {
+    $output = new BufferedOutput();
+    new CliFormatter()->render(
+        new LintResult(findings: [
+            new Finding(ruleId: 'rule.a', severity: Severity::Broken, message: 'msg'),
+        ], level: 0, exitCode: 1),
+        $output,
+    );
+
+    expect($output->fetch())->not->toContain('origin');
 });

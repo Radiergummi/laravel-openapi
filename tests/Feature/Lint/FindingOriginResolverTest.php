@@ -1,0 +1,249 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Radiergummi\OpenApi\Tests\Feature\Lint;
+
+use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Route as RouteFacade;
+use OpenApi\Annotations as OA;
+use OpenApi\Generator;
+use Radiergummi\OpenApi\Attributes\Summary;
+use Radiergummi\OpenApi\Contracts\Lint\Rule;
+use Radiergummi\OpenApi\Contracts\Lint\Severity;
+use Radiergummi\OpenApi\Enums\HttpMethod;
+use Radiergummi\OpenApi\Extensions\OpenApiExtensions;
+use Radiergummi\OpenApi\Lint\Finding;
+use Radiergummi\OpenApi\Lint\FindingLocation;
+use Radiergummi\OpenApi\Lint\FindingOriginResolver;
+use Radiergummi\OpenApi\Lint\RuleRegistry;
+use Radiergummi\OpenApi\Lint\Visitors\OperationRule;
+use Radiergummi\OpenApi\Support\Generator\OpenApiGenerationOrchestrator;
+use Radiergummi\OpenApi\Support\Generator\Stages\PathsStage;
+use Radiergummi\OpenApi\Support\Provenance\SourceMap;
+use Radiergummi\OpenApi\Tests\Fixtures\AddressFixtureData;
+
+use function array_keys;
+use function array_map;
+use function data_get;
+
+uses()->group('openapi', 'lint');
+
+class ResolverFixtureController extends Controller
+{
+    /**
+     * @deprecated
+     */
+    #[Summary('List the things')]
+    public function index(): AddressFixtureData
+    {
+        return AddressFixtureData::from(['street' => 'x', 'city' => 'y']);
+    }
+
+    public function nested(): AddressFixtureData
+    {
+        return AddressFixtureData::from(['street' => 'x', 'city' => 'y']);
+    }
+}
+
+beforeEach(function (): void {
+    RouteFacade::get('/resolver/things', [ResolverFixtureController::class, 'index']);
+    RouteFacade::get('/resolver/nested', [ResolverFixtureController::class, 'nested']);
+    // No route exists at `/resolver/lone`: its `get` operation pointer, read as shorthand, is
+    // this path item.
+    RouteFacade::get('/resolver/lone/get', [ResolverFixtureController::class, 'nested']);
+});
+
+afterEach(function (): void {
+    OpenApiExtensions::flush();
+});
+
+function resolverMap(): SourceMap
+{
+    return app(OpenApiGenerationOrchestrator::class)->explainOne('default');
+}
+
+/**
+ * @return ?array<string, mixed>
+ */
+function resolveOrigin(
+    string $ruleId,
+    ?string $uri = null,
+    ?string $pointer = null,
+    ?HttpMethod $method = HttpMethod::Get,
+): ?array {
+    $finding = new Finding(
+        ruleId: $ruleId,
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            routeMethod: $uri === null ? null : $method,
+            routeUri: $uri,
+            jsonPointer: $pointer,
+        ),
+    );
+
+    return new FindingOriginResolver()->resolve($finding, resolverMap())?->toArray();
+}
+
+const THINGS_OPERATION = '/paths/~1resolver~1things/get';
+
+// region The finding's own pointer
+
+it('resolves the finding\'s own pointer, in the fragment form the lint tree writes', function (): void {
+    $origin = resolveOrigin('any.rule', pointer: '#/paths/~1resolver~1things/get/summary');
+
+    expect(data_get($origin, 'pointer'))->toBe(THINGS_OPERATION . '/summary')
+        ->and(data_get($origin, 'stages'))->toBe([PathsStage::class])
+        ->and(data_get($origin, 'operation.action'))->toBe(ResolverFixtureController::class . '::index')
+        ->and(data_get($origin, 'field.source'))->toBe('#[Summary] (method)');
+});
+
+it('prefers the finding\'s own pointer over the member its rule is listed under', function (): void {
+    $origin = resolveOrigin(
+        'summary.missing',
+        uri: '/resolver/things',
+        pointer: '#/paths/~1resolver~1things/get/deprecated',
+    );
+
+    expect(data_get($origin, 'pointer'))->toBe(THINGS_OPERATION . '/deprecated')
+        ->and(data_get($origin, 'field.field'))->toBe('deprecated');
+});
+
+it('treats a pointer that only resolves as shorthand as a miss', function (): void {
+    // Unescaped, this reads as the tokens `paths`, `resolver`, `things`, `get`, `summary`, which
+    // `openapi:explain` would resolve to the operation for a person typing it.
+    expect(resolveOrigin('any.rule', pointer: '/paths/resolver/things/get/summary'))->toBeNull();
+});
+
+it('cites nothing for a pointer to a component the map has no record of', function (): void {
+    expect(resolveOrigin('ref.broken', pointer: '#/components/schemas/NoSuchSchema'))->toBeNull();
+});
+
+it('cites the component for a pointer below a recorded schema that does not resolve', function (): void {
+    $origin = resolveOrigin(
+        'any.rule',
+        pointer: '#/components/schemas/AddressFixtureData/properties/no-such-property',
+    );
+
+    expect(data_get($origin, 'component.class'))->toBe(AddressFixtureData::class)
+        ->and(data_get($origin, 'stages'))->toBe([])
+        ->and(data_get($origin, 'field'))->toBeNull();
+});
+
+it('cites the operation alone for an absent pointer inside it, without the record of a removed field', function (): void {
+    OpenApiExtensions::transformDocument(static function (OA\OpenApi $document): void {
+        foreach ($document->paths as $pathItem) {
+            if ($pathItem->path === '/resolver/things') {
+                $pathItem->get->summary = Generator::UNDEFINED;
+            }
+        }
+    });
+
+    $map = resolverMap();
+    $origin = new FindingOriginResolver()->resolve(
+        new Finding(
+            ruleId: 'any.rule',
+            severity: Severity::Improvable,
+            message: 'message',
+            location: new FindingLocation(jsonPointer: '#/paths/~1resolver~1things/get/summary'),
+        ),
+        $map,
+    )?->toArray();
+
+    // The map still holds the record of the summary that was built and then removed.
+    expect($map->explain(THINGS_OPERATION . '/summary'))
+        ->exists->toBeFalse()
+        ->field->not->toBeNull()
+        ->and(data_get($origin, 'operation.action'))->toBe(ResolverFixtureController::class . '::index')
+        ->and(data_get($origin, 'field'))->toBeNull()
+        ->and(data_get($origin, 'stages'))->toBe([]);
+});
+
+it('falls back to the route when the pointer leads nowhere, citing the operation only', function (): void {
+    $origin = resolveOrigin(
+        'summary.missing',
+        uri: '/resolver/things',
+        pointer: '#/no/such/pointer',
+    );
+
+    expect(data_get($origin, 'pointer'))->toBe(THINGS_OPERATION)
+        ->and(data_get($origin, 'operation.action'))->toBe(ResolverFixtureController::class . '::index')
+        ->and(data_get($origin, 'field'))->toBeNull()
+        ->and(data_get($origin, 'stages'))->toBe([]);
+});
+
+// endregion
+
+// region The route
+
+it('finds the operation for either form of the route URI', function (string $uri): void {
+    $origin = resolveOrigin('any.rule', uri: $uri);
+
+    expect(data_get($origin, 'pointer'))->toBe(THINGS_OPERATION)
+        ->and(data_get($origin, 'operation.action'))->toBe(ResolverFixtureController::class . '::index')
+        ->and(data_get($origin, 'field'))->toBeNull()
+        ->and(data_get($origin, 'stages'))->toBe([]);
+})->with(['/resolver/things', 'resolver/things']);
+
+it('cites nothing for a route the document has no operation for', function (string $uri, HttpMethod $method): void {
+    expect(resolveOrigin('any.rule', uri: $uri, method: $method))->toBeNull();
+})->with([
+    'another verb' => ['/resolver/things', HttpMethod::Post],
+    'no such path' => ['/resolver/nowhere', HttpMethod::Get],
+    'a path whose operation pointer reads like another path item' => ['resolver/lone', HttpMethod::Get],
+]);
+
+it('cites nothing for a finding with neither pointer nor route', function (): void {
+    expect(resolveOrigin('any.rule'))->toBeNull()
+        ->and(resolveOrigin('any.rule', uri: '/resolver/things', method: null))->toBeNull();
+});
+
+// endregion
+
+// region The member a rule is about
+
+it('cites the member a listed rule is about', function (): void {
+    $origin = resolveOrigin('deprecated.no-replacement', uri: '/resolver/things');
+
+    expect(data_get($origin, 'pointer'))->toBe(THINGS_OPERATION . '/deprecated')
+        ->and(data_get($origin, 'stages'))->toBe([PathsStage::class])
+        ->and(data_get($origin, 'field'))->toMatchArray(['field' => 'deprecated', 'source' => 'docblock']);
+});
+
+it('cites the action only when the member a listed rule is about is missing', function (): void {
+    $origin = resolveOrigin('summary.missing', uri: '/resolver/nested');
+
+    expect(data_get($origin, 'pointer'))->toBe('/paths/~1resolver~1nested/get')
+        ->and(data_get($origin, 'operation.action'))->toBe(ResolverFixtureController::class . '::nested')
+        ->and(data_get($origin, 'field'))->toBeNull()
+        ->and(data_get($origin, 'stages'))->toBe([]);
+});
+
+it('cites the action only for a rule that is not listed, whatever its name suggests', function (string $ruleId): void {
+    // Both operations have the member these names point at, with a record.
+    $origin = resolveOrigin($ruleId, uri: '/resolver/things');
+
+    expect(data_get($origin, 'pointer'))->toBe(THINGS_OPERATION)
+        ->and(data_get($origin, 'field'))->toBeNull()
+        ->and(data_get($origin, 'stages'))->toBe([]);
+})->with(['deprecated.attribute', 'summary.some-later-rule', 'externaldocs.invalid-url']);
+
+it('lists only registered operation rules, each under a derived operation field', function (): void {
+    $operationRules = array_map(
+        static fn(Rule $rule): string => $rule->id,
+        array_filter(
+            app(RuleRegistry::class)->all(),
+            static fn(Rule $rule): bool => $rule instanceof OperationRule,
+        ),
+    );
+
+    expect(array_keys(FindingOriginResolver::OPERATION_MEMBERS))
+        ->toHaveCount(13)
+        ->each->toBeIn($operationRules)
+        ->and(FindingOriginResolver::OPERATION_MEMBERS)
+        ->each->toBeIn(['summary', 'description', 'operationId', 'tags', 'security', 'deprecated'])
+        ->not->toHaveKeys(['deprecated.attribute', 'externaldocs.invalid-url']);
+});
+
+// endregion

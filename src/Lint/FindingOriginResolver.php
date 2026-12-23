@@ -1,0 +1,99 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Radiergummi\OpenApi\Lint;
+
+use Illuminate\Support\Str;
+use Radiergummi\OpenApi\Support\Provenance\JsonPointer;
+use Radiergummi\OpenApi\Support\Provenance\SourceMap;
+use Radiergummi\OpenApi\Support\Provenance\SourceMapEntry;
+
+/**
+ * Matches a finding to the {@see SourceMap} entry of the value it reports on.
+ *
+ * The finding's own pointer comes first, then the operation its route names. A lookup that does
+ * not land on exactly the pointer asked for is a miss: citing less is fine, citing another
+ * node's origin is not.
+ *
+ * @internal
+ */
+final readonly class FindingOriginResolver
+{
+    /**
+     * The operation member each rule reports on, for the rules that carry no pointer.
+     *
+     * Exact rule IDs only. A rule that is not listed cites its action and nothing finer, so a
+     * new or renamed rule can lose precision here but never gain a wrong origin.
+     *
+     * @var array<string, string>
+     */
+    public const array OPERATION_MEMBERS = [
+        'summary.missing' => 'summary',
+        'operation.summary-equals-description' => 'summary',
+        'operation.description-missing' => 'description',
+        'operation.id-missing' => 'operationId',
+        'operation.id-invalid-chars' => 'operationId',
+        'operation.id-naming-inconsistent' => 'operationId',
+        'operation.id-duplicate' => 'operationId',
+        'operation.tag-missing' => 'tags',
+        'operation.security-missing' => 'security',
+        'security.invalid-scope' => 'security',
+        'security.scheme-undefined' => 'security',
+        'deprecated.no-replacement' => 'deprecated',
+        'deprecated.no-sunset-date' => 'deprecated',
+    ];
+
+    public function resolve(Finding $finding, SourceMap $map): ?FindingOrigin
+    {
+        $location = $finding->location;
+
+        if ($location->jsonPointer !== null) {
+            $entry = self::exact($map, JsonPointer::tokens($location->jsonPointer));
+            $origin = $entry === null ? null : FindingOrigin::fromEntry($entry);
+
+            if ($origin !== null) {
+                return $origin;
+            }
+        }
+
+        if ($location->routeMethod === null || $location->routeUri === null) {
+            return null;
+        }
+
+        // The key the paths stage files the operation under, whichever form the URI was given in.
+        $operation = ['paths', Str::start($location->routeUri, '/'), $location->routeMethod->value];
+        $entry = self::exact($map, $operation);
+
+        if ($entry?->operation === null) {
+            return null;
+        }
+
+        $member = $location->jsonPointer === null
+            ? self::OPERATION_MEMBERS[$finding->ruleId] ?? null
+            : null;
+
+        $memberEntry = $member === null ? null : self::exact($map, [...$operation, $member]);
+
+        // A member the document does not have has no value to trace: the action is all there is.
+        return $memberEntry?->exists === true
+            ? FindingOrigin::fromEntry($memberEntry)
+            : FindingOrigin::fromEntry($entry, operationOnly: true);
+    }
+
+    /**
+     * Looks the tokens up, accepting the entry only when it is for that very pointer.
+     *
+     * The map also reads its input as shorthand (`/paths/users/get` for `/paths/~1users/get`),
+     * which is made for a pointer typed by hand and can land on a different node.
+     *
+     * @param list<string> $tokens
+     */
+    private static function exact(SourceMap $map, array $tokens): ?SourceMapEntry
+    {
+        $pointer = JsonPointer::fromTokens($tokens);
+        $entry = $map->explain($pointer);
+
+        return $entry->pointer === $pointer ? $entry : null;
+    }
+}

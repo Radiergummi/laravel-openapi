@@ -59,4 +59,67 @@ final readonly class SourceMapEntry
         public ?string $componentClass = null,
         public ?SchemaProvenance $component = null,
     ) {}
+
+    /**
+     * The enclosing operation's action as plain data, shared by every JSON output of the map.
+     *
+     * @return ?array{action: ?string, file: ?string, line: ?int, route: ?string}
+     */
+    public function operationRecord(): ?array
+    {
+        return $this->operation === null ? null : [
+            'action' => $this->operation->action,
+            'file' => $this->operation->file,
+            'line' => $this->operation->line,
+            'route' => $this->operation->routeName,
+        ];
+    }
+
+    /**
+     * The derived-field record as plain data.
+     *
+     * @return ?array{
+     *     field: string,
+     *     value: string,
+     *     source: string,
+     *     reason: string,
+     *     supersededBy: list<string>,
+     *     changedBy: ?string,
+     * }
+     */
+    public function fieldRecord(): ?array
+    {
+        return $this->field === null ? null : [
+            'field' => $this->field->field,
+            'value' => $this->field->value,
+            'source' => $this->field->source,
+            'reason' => $this->field->reason,
+            'supersededBy' => $this->field->supersededBy,
+            'changedBy' => $this->fieldChangedBy,
+        ];
+    }
+
+    /**
+     * The enclosing component schema's record as plain data.
+     *
+     * @return ?array{
+     *     key: string,
+     *     class: ?class-string,
+     *     producer: ?class-string,
+     *     degraded: ?bool,
+     *     reason: ?string,
+     *     supersededBy: list<class-string>,
+     * }
+     */
+    public function componentRecord(): ?array
+    {
+        return $this->componentKey === null ? null : [
+            'key' => $this->componentKey,
+            'class' => $this->componentClass,
+            'producer' => $this->component?->producer,
+            'degraded' => $this->component?->degraded,
+            'reason' => $this->component?->reason,
+            'supersededBy' => $this->component->supersededBy ?? [],
+        ];
+    }
 }

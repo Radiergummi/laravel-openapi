@@ -73,6 +73,9 @@ php artisan openapi:lint --no-suppress
 php artisan openapi:lint --format=json
 php artisan openapi:lint --format=github
 
+# Cite where the value each finding reports on comes from (see "Finding origins" below)
+php artisan openapi:lint --explain
+
 # Print the rule catalog instead of linting
 php artisan openapi:lint --list
 
@@ -117,6 +120,56 @@ The `lcov` format emits an [LCOV](https://github.com/linux-test-project/lcov) tr
 (`.lcov` / `.info`) keyed to the same controller source lines as Cobertura. Consumed
 natively by `genhtml`, VS Code coverage gutters, and GitLab / Bitbucket integrations.
 Same data, different wire format — use whichever your tooling prefers.
+
+### Finding origins (`--explain`)
+
+A finding says what is wrong and where the route is declared. With `--explain` it also says
+where the value it reports on came from, so you do not have to run
+[`openapi:explain`](troubleshooting.md#where-does-this-value-in-the-spec-come-from) by hand:
+
+```text
+app/Http/Controllers/FlightController.php (1)
+ │
+ ╰─ ℹ️ operation.summary-equals-description
+      Operation GET /api/flights/{flight} has a description identical to its summary
+      at app/Http/Controllers/FlightController.php:41 (GET /api/flights/{flight})
+      origin: App\Http\Controllers\FlightController::show, /srv/app/Http/Controllers/FlightController.php:41
+      origin: summary from #[Summary] (method) (author override)
+      origin: written by PathsStage
+```
+
+What is cited depends on what the finding points at, and never goes beyond what was recorded:
+
+- **A finding on an operation** cites the controller action with file and line.
+- **A finding about one derived operation field** (`summary`, `description`, `operationId`,
+  `tags`, `security`, `deprecated`) also cites the source that won for that field and the stage
+  that last wrote it. If a later stage or an operation transformer rewrote the field, the line
+  ends in `as built, before <stage> changed it`.
+- **A finding inside a component schema** cites the schema's name, the class it was built from,
+  and the builder that produced it (marked `degraded` when the build was).
+- **Any other finding that carries a pointer the document resolves** cites the stage that wrote
+  the value.
+- A finding the source map cannot place is printed as usual, with no origin. That includes
+  configuration findings, which are not about a value in the document.
+
+The limits are those of the source map. A finding on a request-body property, a response-body
+field or a parameter cites the operation only. A rule that reports a *missing* field has no value
+to trace and cites the action only. A rule that checks more than the winning source of a field
+(`externaldocs.invalid-url`, `deprecated.attribute`) cites the action only as well.
+
+| Format | With `--explain` |
+|---|---|
+| `cli` | One `origin:` line per known part, under the finding's location. |
+| `json` | An `origin` object on the finding: `pointer`, `stages`, `operation` (`action`, `file`, `line`, `route`), `field` (`field`, `value`, `source`, `reason`, `supersededBy`, `changedBy`) and `component` (`key`, `class`, `producer`, `degraded`, `reason`, `supersededBy`), each `null` when unknown. These are the member shapes `openapi:explain --json` prints. The key is absent on a finding without an origin. |
+| `github` | ` Origin: …` appended to the annotation text, parts separated by `;`. |
+| `markdown` | ` Origin: …` appended to the Message cell. The table's columns do not change. |
+| `cobertura`, `lcov` | Not shown: coverage reports carry no finding text. |
+
+`--explain` is opt-in because it costs something: the generator serialises the whole document
+after every pipeline stage to see what each one wrote. For the same reason a run with `--explain`
+fails where an ordinary one does not if the document cannot be serialised after a stage. Without
+the flag nothing is recorded and the output of every format is exactly what it was before. The
+flag has no effect with `--list`, `--fix` or `--check`, which print no findings.
 
 ## Auto-fixing findings
 

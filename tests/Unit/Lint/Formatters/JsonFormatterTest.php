@@ -8,6 +8,7 @@ use Radiergummi\OpenApi\Lint\Finding;
 use Radiergummi\OpenApi\Lint\FindingLocation;
 use Radiergummi\OpenApi\Lint\Formatters\JsonFormatter;
 use Radiergummi\OpenApi\Lint\LintResult;
+use Radiergummi\OpenApi\Tests\Support\FindingOriginFactory;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 uses()->group('openapi', 'lint');
@@ -90,4 +91,27 @@ it('omits the coverage block when coverage is null', function (): void {
     $decoded = json_decode($output->fetch(), true, flags: JSON_THROW_ON_ERROR);
 
     expect($decoded)->not->toHaveKey('coverage');
+});
+
+it('adds an origin object only to a finding that has one', function (): void {
+    $output = new BufferedOutput();
+
+    new JsonFormatter()->render(
+        new LintResult(findings: [
+            new Finding(ruleId: 'rule.a', severity: Severity::Broken, message: 'with'),
+            new Finding(
+                ruleId: 'rule.b',
+                severity: Severity::Broken,
+                message: 'without',
+                origin: FindingOriginFactory::staleSummary(),
+            ),
+        ], level: 0, exitCode: 1),
+        $output,
+    );
+
+    $decoded = json_decode($output->fetch(), true, flags: JSON_THROW_ON_ERROR);
+
+    expect($decoded['schema_version'])->toBe('1')
+        ->and($decoded['findings'][0])->not->toHaveKey('origin')
+        ->and($decoded['findings'][1]['origin'])->toBe(FindingOriginFactory::staleSummary()->toArray());
 });

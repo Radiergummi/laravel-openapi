@@ -179,8 +179,16 @@ operation fields listed above, the finest answer is the stage and the action:
 a single request-body property or parameter is not yet traced to the
 validation rule or type that produced it.
 
-Attribution is recorded only for this command. `openapi:generate`, the served
-spec, and `openapi:lint` do not pay for it.
+Attribution is recorded only when asked for. `openapi:generate`, the served
+spec, and an ordinary `openapi:lint` run do not pay for it.
+
+To get the same answer for every lint finding at once, run
+`php artisan openapi:lint --explain`: each finding then cites the action, the
+winning source of the derived field it is about, or the component builder,
+taken from the same source map. The limits above apply there too: a finding on
+a request-body property, a response-body field or a parameter cites the
+operation only, and a finding about a field that is missing has no value to
+trace. See [Finding origins](linting.md#finding-origins---explain).
 
 ## I changed a Data/FormRequest and the spec still shows the old shape
 

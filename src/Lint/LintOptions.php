@@ -29,6 +29,8 @@ final class LintOptions
      * @param bool            $validateSpec      Whether OAS 3.1 meta-schema validation runs.
      * @param ?float          $minCoverage       Minimum coverage gate (--min-coverage). Null uses config.
      * @param ?int            $maxFindings       Maximum finding count (--max-findings). Null uses config.
+     * @param bool            $explainOrigins    Whether findings cite where the reported value came
+     *                                           from (--explain). Records a source map per spec.
      */
     public function __construct(
         public readonly int|string|null $level = null,
@@ -42,5 +44,6 @@ final class LintOptions
         public readonly ?string $spec = null,
         public readonly ?float $minCoverage = null,
         public readonly ?int $maxFindings = null,
+        public readonly bool $explainOrigins = false,
     ) {}
 }
