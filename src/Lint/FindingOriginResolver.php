@@ -83,14 +83,53 @@ final readonly class FindingOriginResolver
     }
 
     /**
-     * Whether the finding names a source location other than the action the operation was built
-     * from.
+     * Resolves a finding that names no spec, against the maps of every spec the run built.
+     *
+     * Such a finding comes from a rule that reads the routes before any spec is built. It is about
+     * an action, which no spec, one, or several may hold, so there is no map that is its own. An
+     * origin is cited only when the route and the action prove the match: the finding must name a
+     * file and a line, which {@see self::resolve()} then requires to be those of the action the
+     * operation was built from, and the operation must have been built from the finding's own
+     * route. Every map that passes cites the same thing, so the first one is taken. A pointer says
+     * nothing without the document it points into, so a finding carrying one is not placed.
+     *
+     * @param iterable<SourceMap> $maps
+     */
+    public function resolveWithoutSpec(Finding $finding, iterable $maps): ?FindingOrigin
+    {
+        $location = $finding->location;
+
+        if ($location->jsonPointer !== null || $location->file === null || $location->line === null) {
+            return null;
+        }
+
+        foreach ($maps as $map) {
+            $origin = $this->resolve($finding, $map);
+
+            // These locations are built from the route itself, so a missing name is an unnamed
+            // route and not a name left out: it only matches an operation built from one.
+            if ($origin !== null && $origin->routeName() === $location->routeName) {
+                return $origin;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether the finding names a route or a source location other than the one the operation was
+     * built from.
      *
      * Routes that differ only in what the document does not key on (their domain) share one
-     * operation, built from one of them. A finding raised for the other is not about that action.
+     * operation, built from one of them. A finding raised for the other is not about that route,
+     * even where both run the same action, and the origin would name a route that is not its own.
      */
     private static function declaredElsewhere(FindingLocation $location, OperationOrigin $operation): bool
     {
+        if ($location->routeName !== null && $location->routeName !== $operation->routeName) {
+            return true;
+        }
+
         if ($location->file === null || $location->line === null) {
             return false;
         }

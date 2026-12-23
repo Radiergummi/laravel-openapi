@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Radiergummi\OpenApi\Tests\Feature\Lint;
 
+use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Route as RouteFacade;
 use OpenApi\Annotations as OA;
@@ -269,6 +270,108 @@ it('cites nothing when the finding names a source location other than the operat
     'a file without a line' => [__FILE__, null, true],
     'no location' => [null, null, true],
 ]);
+
+it('places a finding without a spec only when its file and line prove the action', function (
+    ?string $file,
+    ?int $line,
+    ?string $pointer,
+    bool $cited,
+): void {
+    // Discovery names every route it reads, so the map comes first and the finding names the
+    // route as a rule reading the routes would.
+    $map = resolverMap();
+    $method = new ReflectionMethod(ResolverFixtureController::class, 'index');
+    $finding = new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: $file,
+            line: $line === null ? null : $method->getStartLine() + $line,
+            routeName: RouteFacade::getRoutes()->match(Request::create('/resolver/things'))->getName(),
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/things',
+            jsonPointer: $pointer,
+        ),
+    );
+
+    $origin = new FindingOriginResolver()->resolveWithoutSpec($finding, ['default' => $map]);
+
+    expect($origin?->toArray()['pointer'] ?? null)->toBe($cited ? THINGS_OPERATION : null);
+})->with([
+    'the action itself' => [__FILE__, 0, null, true],
+    'another method of the file' => [__FILE__, 9, null, false],
+    'another file' => [__DIR__ . '/LintOriginTest.php', 0, null, false],
+    // Without both there is nothing to hold against the action, in whichever spec.
+    'a file without a line' => [__FILE__, null, null, false],
+    'a line without a file' => [null, 0, null, false],
+    'no location' => [null, null, null, false],
+    // A pointer says nothing without the document it points into.
+    'a pointer the map resolves' => [__FILE__, 0, '#' . THINGS_OPERATION . '/summary', false],
+]);
+
+it('places a finding without a spec in none of no maps', function (): void {
+    $finding = new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: __FILE__,
+            line: 1,
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/things',
+        ),
+    );
+
+    expect(new FindingOriginResolver()->resolveWithoutSpec($finding, []))->toBeNull();
+});
+
+it('places a finding without a spec only in a map that built the operation from its route', function (): void {
+    // One action behind two routes of one path, each in a spec of its own: the maps name
+    // different routes for the operation. A finding built from a route names it, so one that
+    // names none is about an unnamed route, which neither operation was built from.
+    RouteFacade::domain('one.example.test')
+        ->get('/resolver/shared', [ResolverFixtureController::class, 'nested'])
+        ->middleware('resolver.one')
+        ->name('resolver.one');
+    RouteFacade::domain('two.example.test')
+        ->get('/resolver/shared', [ResolverFixtureController::class, 'nested'])
+        ->middleware('resolver.two')
+        ->name('resolver.two');
+    config()->set('openapi.specs', [
+        'one' => ['match' => ['middleware' => 'resolver.one']],
+        'two' => ['match' => ['middleware' => 'resolver.two']],
+    ]);
+    app()->forgetScopedInstances();
+
+    $orchestrator = app(OpenApiGenerationOrchestrator::class);
+    $maps = ['one' => $orchestrator->explainOne('one'), 'two' => $orchestrator->explainOne('two')];
+    $method = new ReflectionMethod(ResolverFixtureController::class, 'nested');
+    $finding = static fn(?string $routeName): Finding => new Finding(
+        ruleId: 'any.rule',
+        severity: Severity::Improvable,
+        message: 'message',
+        location: new FindingLocation(
+            file: __FILE__,
+            line: (int) $method->getStartLine(),
+            routeName: $routeName,
+            routeMethod: HttpMethod::Get,
+            routeUri: 'resolver/shared',
+        ),
+    );
+    $resolver = new FindingOriginResolver();
+    $route = static fn(?string $routeName, array $maps): ?string => data_get(
+        $resolver->resolveWithoutSpec($finding($routeName), $maps)?->toArray(),
+        'operation.route',
+    );
+
+    expect($route(null, ['one' => $maps['one']]))->toBeNull()
+        ->and($route(null, $maps))->toBeNull()
+        ->and($route('resolver.one', $maps))->toBe('resolver.one')
+        ->and($route('resolver.two', $maps))->toBe('resolver.two')
+        ->and($route('resolver.two', ['one' => $maps['one']]))->toBeNull()
+        ->and($route('resolver.elsewhere', $maps))->toBeNull();
+});
 
 it('looks a listed rule up under the member it reports on', function (string $ruleId, string $member): void {
     expect(data_get(resolveOrigin($ruleId, uri: '/resolver/complete'), 'pointer'))
