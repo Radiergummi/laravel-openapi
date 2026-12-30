@@ -116,6 +116,48 @@ it('keeps required=true when required follows nullable (OAPI-003, rule order)', 
         ->and($d->nullable)->toBeTrue();
 });
 
+it('reads nullable inside Rule::when() without evaluating the condition', function (): void {
+    $d = field($this->mapper, [
+        Rule::when(static fn(): bool => throw new RuntimeException('must not evaluate'), ['nullable']),
+        'integer',
+    ]);
+
+    expect($d->type)->toBe('integer')
+        ->and($d->nullable)->toBeTrue();
+});
+
+it('reads nullable from the pipe-string form inside Rule::when()', function (): void {
+    $d = field($this->mapper, [Rule::when(true, 'nullable'), 'integer']);
+
+    expect($d->nullable)->toBeTrue();
+});
+
+it('reads nullable from the default rules of Rule::when()', function (): void {
+    $d = field($this->mapper, [Rule::when(false, ['integer'], ['nullable']), 'integer']);
+
+    expect($d->nullable)->toBeTrue();
+});
+
+it('does not evaluate closure rules inside Rule::when()', function (): void {
+    $d = field($this->mapper, [
+        Rule::when(true, static fn(): array => throw new RuntimeException('must not evaluate')),
+        'integer',
+    ]);
+
+    expect($d->type)->toBe('integer')
+        ->and($d->nullable)->toBeFalse();
+});
+
+it('reads nullable inside Rule::when() under a wildcard key', function (): void {
+    $result = $this->mapper->process([
+        'meta.*' => [Rule::when(true, ['nullable']), 'integer'],
+    ]);
+
+    expect($result['fields']['meta']->items)->not->toBeNull()
+        ->and($result['fields']['meta']->items->type)->toBe('integer')
+        ->and($result['fields']['meta']->items->nullable)->toBeTrue();
+});
+
 it('sets required=false for sometimes rule', function (): void {
     $d = field($this->mapper, 'sometimes');
 

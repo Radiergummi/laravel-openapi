@@ -151,7 +151,8 @@ OpenAPI 3.1 removed the `nullable` keyword: nullability is part of a schema's
 type, not a flag beside it. One rule shapes the nullable schemas that come from
 a `?Dto` return type, a nullable Spatie `Data` property, an Eloquent `?T`
 `@property` tag, an API-resource field, a path or query parameter, a `nullable`
-validation rule, an explicit `nullable: true` on a field attribute, and a
+validation rule (including one nested in `Rule::when()`, whose condition is
+never evaluated), an explicit `nullable: true` on a field attribute, and a
 nullable migration column that no cast or tag types:
 
 | The schema being made nullable | Result |
