@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Support\Extraction;
 
 use BackedEnum;
 use Illuminate\Container\Attributes\Scoped;
+use Illuminate\Validation\ConditionalRules;
 use Illuminate\Validation\Rules\Dimensions;
 use Illuminate\Validation\Rules\Email;
 use Illuminate\Validation\Rules\Enum;
@@ -318,6 +319,12 @@ final readonly class ValidationRulesToSchema
             return;
         }
 
+        if ($rule instanceof ConditionalRules) {
+            $this->applyConditionalRules($rule, $field);
+
+            return;
+        }
+
         if ($rule instanceof SelfDocumentingRule) {
             $this->applySelfDocumentingRule($rule, $field, $sourceClass);
 
@@ -379,6 +386,65 @@ final readonly class ValidationRulesToSchema
 
         /** @var class-string<BackedEnum> $enumClass */
         return $this->schemaFromType->backedEnumComponentReference($enumClass);
+    }
+
+    /**
+     * Reads `nullable` out of a `Rule::when()` conditional.
+         *
+     * The condition is never evaluated, and neither are closure rules: only
+     * literal string/list rules are inspected. `nullable` is the one rule
+     * whose presence widens what a field accepts, so missing it would make
+     * the schema stricter than the validator whenever the condition holds;
+     * every other conditional rule only narrows, and leaving it unread is
+     * merely loose. A `nullable` in either branch therefore admits null.
+     */
+    private function applyConditionalRules(ConditionalRules $rule, FieldDescriptor $field): void
+    {
+        try {
+            $reflection = new ReflectionObject($rule);
+
+            foreach (['rules', 'defaultRules'] as $property) {
+                if ($this->conditionalRulesContainNullable($reflection->getProperty($property)->getValue($rule))) {
+                    $this->applyNullable($field);
+
+                    return;
+                }
+            }
+        } catch (ReflectionException) {
+            // The rule's internals are not shaped as expected; leave the field as-is.
+        }
+    }
+
+    private function conditionalRulesContainNullable(mixed $rules): bool
+    {
+        if (is_string($rules)) {
+            $rules = explode('|', $rules);
+        }
+
+        if (!is_array($rules)) {
+            return false;
+        }
+
+        foreach ($rules as $rule) {
+            if (is_string($rule) && strtolower($this->ruleName($rule)) === 'nullable') {
+                return true;
+            }
+
+            if ($rule instanceof ConditionalRules) {
+                $nested = new FieldDescriptor();
+                $this->applyConditionalRules($rule, $nested);
+
+                if ($nested->nullable) {
+                    return true;
+                }
+            }
+
+            if (is_array($rule) && $this->conditionalRulesContainNullable($rule)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function applyStringRule(
