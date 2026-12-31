@@ -122,6 +122,34 @@ it('sets required=false for sometimes rule', function (): void {
     expect($d->required)->toBeFalse();
 });
 
+it('is not required when a conditional rule admits an absent key', function (array $rules): void {
+    expect(field($this->mapper, $rules)->required)->toBeFalse();
+})->with([
+    'sometimes after required' => [['required', Rule::when(true, ['sometimes']), 'integer']],
+    'sometimes before required' => [[Rule::when(true, ['sometimes']), 'required', 'integer']],
+    'sometimes in the default rules' => [['required', Rule::when(false, [], 'sometimes')]],
+    'sometimes in Rule::unless()' => [['required', Rule::unless(false, ['sometimes'])]],
+    'sometimes in array form' => [['required', Rule::when(true, [['sometimes']])]],
+    'exclude before required' => [[Rule::when(true, ['exclude']), 'required', 'integer']],
+    'exclude before present' => [[Rule::when(true, 'exclude'), 'present']],
+]);
+
+it('stays required when a conditional rule does not admit an absent key', function (array $rules): void {
+    expect(field($this->mapper, $rules)->required)->toBeTrue();
+})->with([
+    'exclude after required' => [['required', Rule::when(true, ['exclude'])]],
+    'exclude after required in the same branch' => [[Rule::when(true, ['required', 'exclude']), 'required']],
+    'an unrelated conditional rule' => [['required', Rule::when(true, ['max:5'])]],
+    'sometimes as an argument' => [['required', Rule::when(true, [['in', 'sometimes']])]],
+]);
+
+it('evaluates neither the condition nor closure rules to decide presence', function (): void {
+    $throw = static fn(): never => throw new RuntimeException('must not evaluate');
+
+    expect(field($this->mapper, ['required', Rule::when($throw, ['sometimes'])])->required)->toBeFalse()
+        ->and(field($this->mapper, ['required', Rule::when(true, $throw)])->required)->toBeTrue();
+});
+
 it('sets required=true but NOT nullable for present rule (OAPI-007)', function (): void {
     $d = field($this->mapper, 'present');
 

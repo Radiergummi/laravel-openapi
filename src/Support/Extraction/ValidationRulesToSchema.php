@@ -6,6 +6,7 @@ namespace Radiergummi\OpenApi\Support\Extraction;
 
 use BackedEnum;
 use Illuminate\Container\Attributes\Scoped;
+use Illuminate\Validation\ConditionalRules;
 use Illuminate\Validation\Rules\Dimensions;
 use Illuminate\Validation\Rules\Email;
 use Illuminate\Validation\Rules\Enum;
@@ -226,6 +227,11 @@ final readonly class ValidationRulesToSchema
             $this->applyQuantifierRule($rule['name'], $rule['arg'], $descriptor);
         }
 
+        // Decided last: a `required` listed after the conditional would otherwise win.
+        if ($this->conditionalRulesAdmitAbsence($rules)) {
+            $descriptor->required = false;
+        }
+
         // Laravel's `array` rule accepts a keyed array as readily as a list, and only a keyed one
         // can satisfy a key allowlist. Decided last, since the rules come in any order.
         if ($descriptor->type === 'array' && $descriptor->propertyNames !== null) {
@@ -240,6 +246,93 @@ final readonly class ValidationRulesToSchema
         }
 
         return $descriptor;
+    }
+
+    /**
+     * Whether a `Rule::when()` conditional lets the key be absent in one of its branches.
+     *
+     * The condition is never evaluated. A `sometimes` admits absence wherever it stands; an
+     * `exclude` stops validation at its position, so only ahead of any `required` / `present`.
+     *
+     * @param list<mixed> $rules
+     */
+    private function conditionalRulesAdmitAbsence(array $rules): bool
+    {
+        $presenceDemanded = false;
+
+        foreach ($rules as $rule) {
+            if (!$rule instanceof ConditionalRules) {
+                $presenceDemanded = $presenceDemanded || $this->demandsPresence($rule);
+
+                continue;
+            }
+
+            foreach ($this->conditionalBranches($rule) as $branch) {
+                $branchDemandsPresence = $presenceDemanded;
+
+                foreach ($branch as $conditionalRule) {
+                    $name = $this->literalRuleName($conditionalRule);
+
+                    if ($name === 'sometimes' || ($name === 'exclude' && !$branchDemandsPresence)) {
+                        return true;
+                    }
+
+                    $branchDemandsPresence = $branchDemandsPresence
+                        || $this->demandsPresence($conditionalRule);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function demandsPresence(mixed $rule): bool
+    {
+        return in_array($this->literalRuleName($rule), ['required', 'present'], strict: true);
+    }
+
+    /**
+     * Returns the lower-cased name of a string or array-form rule, or null for anything else.
+     */
+    private function literalRuleName(mixed $rule): ?string
+    {
+        // Laravel's array form names the rule first; the other elements are its arguments.
+        $name = is_array($rule) ? ($rule[0] ?? null) : $rule;
+
+        return is_string($name) ? strtolower($this->ruleName($name)) : null;
+    }
+
+    /**
+     * Returns the literal branches of a conditional, leaving out closures and other rule objects.
+     *
+     * @return list<array<mixed>>
+     */
+    private function conditionalBranches(ConditionalRules $rule): array
+    {
+        try {
+            $reflection = new ReflectionObject($rule);
+            $branches = [
+                $reflection->getProperty('rules')->getValue($rule),
+                $reflection->getProperty('defaultRules')->getValue($rule),
+            ];
+        } catch (ReflectionException) {
+            // The rule's internals are not shaped as expected; treat it as unreadable.
+            return [];
+        }
+
+        $literalBranches = [];
+
+        foreach ($branches as $branch) {
+            if (is_string($branch)) {
+                $branch = explode('|', $branch);
+            }
+
+            if (is_array($branch)) {
+                $literalBranches[] = $branch;
+            }
+        }
+
+        return $literalBranches;
     }
 
     /**

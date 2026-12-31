@@ -250,6 +250,19 @@ class InlineValidationFixtureController extends Controller
         ]);
     }
 
+    public function conditionalRules(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'whenever' => ['required', Rule::when($request->isMethod('PATCH'), ['sometimes']), 'integer'],
+            'unless' => ['required', Rule::unless($request->isMethod('POST'), 'sometimes'), 'integer'],
+            'partial' => ['required', Rule::when(true, ['sometimes', Rule::unique('posts')]), 'integer'],
+            'dynamic' => ['required', Rule::when(true, static fn(): array => ['sometimes']), 'integer'],
+            'bare' => Rule::when(true, ['sometimes', 'integer']),
+        ]);
+
+        return new JsonResponse($validated);
+    }
+
     public function withoutValidation(): JsonResponse
     {
         return new JsonResponse([]);
