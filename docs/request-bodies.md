@@ -183,7 +183,8 @@ Boundaries, by design (no dataflow analysis):
   generation log notes the action; document it with `#[RequestBody]` /
   `#[RequestField]` instead. A single dynamic *entry* inside an otherwise
   literal rules array only drops that entry (a `Rule::unique(...)` object next
-  to literal rules keeps the literal rest). A class constant
+  to literal rules keeps the literal rest). `Rule::when()` / `Rule::unless()`
+  is read [from its literal branches](#conditional-rules). A class constant
   (`RuleSets::TITLE`) counts as literal: it resolves to its value, as long as
   that value is itself a scalar or array — enum cases are objects and stay
   dynamic.
@@ -397,6 +398,20 @@ conflicting scalar rule on the same key — `['a' => 'string', 'a.*.b' => 'integ
 array of objects, since `a.*` means `a` is a list. For Spatie `Data` classes the PHP-type pass
 remains authoritative — rule-derived nesting only fills gaps it leaves (e.g., the element type of a
 scalar array), never overriding a typed nested `Data` `$ref`.
+
+### Conditional rules
+
+The condition of a `Rule::when()` / `Rule::unless()` is never evaluated, and
+neither are closure rules. From rules given as a literal string or list, in
+either branch, the generator reads what lets a client omit the key:
+
+- `sometimes` makes the field optional, wherever the conditional stands.
+- `exclude` does so only ahead of any `required` / `present` rule, because
+  Laravel stops validating the field at that point.
+
+This holds for `FormRequest` rules, Spatie `Data` rules, and an inline
+`validate()` call. Constraints inside a conditional (`max:5`, say) are not
+documented, since they apply only some of the time.
 
 ### Custom Rule objects
 

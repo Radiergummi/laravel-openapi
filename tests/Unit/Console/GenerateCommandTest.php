@@ -263,6 +263,10 @@ it('runs the validation pass by default, rejecting an invalid document', functio
 
 it('accepts a fractional multipleOf, which JSON Schema allows', function (): void {
     $path = generateCommandTmpPath();
+    // Newer swagger-php releases declare `number` themselves; pin the older type so that the
+    // restore stays observable on every supported version.
+    $declaredType = OA\Schema::$_types['multipleOf'];
+    OA\Schema::$_types['multipleOf'] = 'integer';
     config(['openapi.output_path' => $path]);
 
     OpenApiExtensions::transformDocument(static function (OA\OpenApi $document): void {
@@ -281,6 +285,7 @@ it('accepts a fractional multipleOf, which JSON Schema allows', function (): voi
     expect(file_get_contents($path))->toContain('multipleOf: 0.01')
         ->and(OA\Schema::$_types['multipleOf'])->toBe('integer');
 
+    OA\Schema::$_types['multipleOf'] = $declaredType;
     @unlink($path);
 });
 
